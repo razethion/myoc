@@ -31,7 +31,12 @@ import {
     parseHeightChartJson as parseCharacterHeightChartJson,
 } from '../../lib/media/heightChart'
 import {type GalleryImageMetadata, readGalleryImageMetadata} from '../../lib/media/imageMetadata'
-import {type CompletedGalleryJobSource, createGalleryImageUploadJob, ImageUploadCapacityError} from '../../lib/media/imageUploadJobs'
+import {
+    assertUploadCapacityForNewJob,
+    type CompletedGalleryJobSource,
+    createGalleryImageUploadJob,
+    ImageUploadCapacityError,
+} from '../../lib/media/imageUploadJobs'
 import {tagPngWithSrgbFixedLength} from '../../lib/media/pngColorSpace'
 import {
     GALLERY_NSFW_BLUR_CONTENT_TYPE,
@@ -1649,6 +1654,12 @@ async function completeQueuedGalleryUpload(
     const completedKeys: string[] = []
 
     try {
+        await assertUploadCapacityForNewJob(c.env, currentUser.id, idempotencyKey)
+    } catch (error) {
+        return mediaCompletionErrorResponse(c, error, crypto.randomUUID())
+    }
+
+    try {
         const sources = await completeQueuedGallerySources(c.env, currentUser.id, characterId, mediaId, complete, completedKeys)
         const job = await createGalleryImageUploadJob(c.env, {
             userId: currentUser.id,
@@ -2901,6 +2912,11 @@ function mediaCompletionFailure(error: unknown, referenceId: string): {message: 
 
 function mediaCompletionErrorResponse(c: CharacterRouteContext, error: unknown, referenceId: string): Response {
     const failure = mediaCompletionFailure(error, referenceId)
+
+    if (failure.status === 429) {
+        c.header('Retry-After', '60')
+    }
+
     return jsonResponse(c, ErrorResponseSchema, {error: failure.message}, failure.status)
 }
 

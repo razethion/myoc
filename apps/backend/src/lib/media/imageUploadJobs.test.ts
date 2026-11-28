@@ -6,12 +6,14 @@ import {createMockR2Bucket} from '../../test/mockR2'
 import type {Bindings} from '../../types/bindings'
 import type {ImageProcessingFailureMessage, ImageUploadProcessingMessage} from '../../types/imageProcessing'
 import {
+    assertUploadCapacityForNewJob,
     cancelImageUploadJob,
     consumeImageUploadProcessingMessage,
     createGalleryImageUploadJob,
     createSquareImageUploadJob,
     getImageUploadBatchStatus,
     getImageUploadStatus,
+    ImageUploadCapacityError,
     ImageUploadConflictError,
     ImageUploadValidationError,
     reconcileImageUploads,
@@ -281,6 +283,167 @@ describe('image upload jobs', () => {
         expect(await queryOne('SELECT id FROM image_cleanup_tasks WHERE id = ?', ['old-cleanup'])).toBeNull()
         expect(await queryOne('SELECT id FROM image_upload_jobs WHERE id = ?', [recentJob.id])).not.toBeNull()
         expect(await queryOne('SELECT state FROM image_upload_jobs WHERE id = ?', [activeJob.id])).toMatchObject({state: 'processing'})
+    })
+
+    it('bounds cleanup-row deletion to one retention batch per run', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        const staleText = new Date(now.getTime() - 31 * 24 * 60 * 60 * 1_000).toISOString().replace('T', ' ').slice(0, 19)
+        const statements = []
+        for (let index = 0; index < 101; index += 1) {
+            statements.push(
+                db
+                    .prepare(
+                        `INSERT INTO image_cleanup_tasks (id, job_id, bucket, object_key, state, not_before, created_at, updated_at)
+                     VALUES (?, NULL, 'source', ?, 'done', ?, ?, ?)`,
+                    )
+                    .bind(`bulk-cleanup-${index}`, `bulk/object-${index}`, staleText, staleText, staleText),
+            )
+        }
+        await db.batch(statements)
+
+        await reconcileImageUploads(setup.env, now)
+
+        const remaining = await queryAll<{id: string}>(`SELECT id FROM image_cleanup_tasks WHERE state = 'done'`, [], db)
+        expect(remaining).toHaveLength(1)
+    })
+
+    it('rejects a retry that would exceed the active-job cap', async () => {
+        await seedUser({id: 'user-1'})
+        await seedCharacter({id: 'character-1', userId: 'user-1'})
+        const setup = createEnv()
+        const activeJob = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'cap-active',
+            bytes: await pngBytes(),
+            now,
+        })
+        const failedJob = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'character-profile',
+            targetId: 'character-1',
+            idempotencyKey: 'cap-failed',
+            bytes: await pngBytes(),
+            now,
+        })
+        setup.env.IMAGE_UPLOAD_MAX_ACTIVE_JOBS = '1'
+        await db.batch([
+            db.prepare(`UPDATE image_upload_jobs SET state = 'failed', error_code = 'deadline_exceeded' WHERE id = ?`).bind(failedJob.id),
+            db.prepare(`UPDATE image_processing_tasks SET state = 'failed' WHERE job_id = ?`).bind(failedJob.id),
+        ])
+
+        await expect(retryImageUploadJob(setup.env, 'user-1', failedJob.id, 'retry-over-cap', now)).rejects.toBeInstanceOf(
+            ImageUploadCapacityError,
+        )
+        expect(await getImageUploadStatus(db, 'user-1', activeJob.id)).toMatchObject({state: 'waiting'})
+        expect(await getImageUploadStatus(db, 'user-1', failedJob.id)).toMatchObject({state: 'failed'})
+
+        setup.env.IMAGE_UPLOAD_MAX_ACTIVE_JOBS = '5'
+        await expect(retryImageUploadJob(setup.env, 'user-1', failedJob.id, 'retry-under-cap', now)).resolves.toMatchObject({
+            state: 'waiting',
+        })
+    })
+
+    it('rejects a gallery-capacity retry that would exceed the active-job cap', async () => {
+        await seedUser({id: 'user-1'})
+        await seedCharacter({id: 'character-1', userId: 'user-1'})
+        const setup = createEnv()
+        await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'gallery-cap-active',
+            bytes: await pngBytes(),
+            now,
+        })
+        const failedJob = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'character-profile',
+            targetId: 'character-1',
+            idempotencyKey: 'gallery-cap-failed',
+            bytes: await pngBytes(),
+            now,
+        })
+        setup.env.IMAGE_UPLOAD_MAX_ACTIVE_JOBS = '1'
+        await db.batch([
+            db
+                .prepare(`UPDATE image_upload_jobs SET state = 'failed', error_code = 'gallery_capacity_exceeded' WHERE id = ?`)
+                .bind(failedJob.id),
+            db.prepare(`UPDATE image_processing_tasks SET state = 'ready' WHERE job_id = ?`).bind(failedJob.id),
+        ])
+
+        await expect(retryImageUploadJob(setup.env, 'user-1', failedJob.id, 'gallery-cap-retry', now)).rejects.toBeInstanceOf(
+            ImageUploadCapacityError,
+        )
+        expect(await getImageUploadStatus(db, 'user-1', failedJob.id)).toMatchObject({state: 'failed'})
+    })
+
+    it('reserves capacity before consuming a gallery completion only for new idempotency keys', async () => {
+        await seedUser({id: 'user-1'})
+        await seedCharacter({id: 'character-1', userId: 'user-1'})
+        const setup = createEnv()
+        const created = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'precheck-existing',
+            bytes: await pngBytes(),
+            now,
+        })
+        setup.env.IMAGE_UPLOAD_MAX_ACTIVE_JOBS = '1'
+        await expect(assertUploadCapacityForNewJob(setup.env, 'user-1', 'precheck-existing', now)).resolves.toBeUndefined()
+        await expect(assertUploadCapacityForNewJob(setup.env, 'user-1', 'precheck-new-key', now)).rejects.toThrow(
+            'Too many image uploads are in progress. Wait for some to finish and try again.',
+        )
+        expect(created.state).toBe('waiting')
+    })
+
+    it('reports the daily quota in the capacity pre-check', async () => {
+        await seedUser({id: 'user-1'})
+        await seedCharacter({id: 'character-1', userId: 'user-1'})
+        const setup = createEnv()
+        setup.env.IMAGE_UPLOAD_DAILY_QUOTA = '1'
+        await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'precheck-daily',
+            bytes: await pngBytes(),
+            now,
+        })
+        await expect(assertUploadCapacityForNewJob(setup.env, 'user-1', 'precheck-daily-new', now)).rejects.toThrow(
+            'Daily image upload limit reached. Try again later.',
+        )
+    })
+
+    it('deletes the staged source when a square upload is rejected by the quota guard', async () => {
+        await seedUser({id: 'user-1'})
+        await seedCharacter({id: 'character-1', userId: 'user-1'})
+        const setup = createEnv()
+        const occupant = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'guard-occupant',
+            bytes: await pngBytes(),
+            now,
+        })
+        setup.env.IMAGE_UPLOAD_MAX_ACTIVE_JOBS = '1'
+        await expect(
+            createSquareImageUploadJob(setup.env, {
+                userId: 'user-1',
+                kind: 'character-profile',
+                targetId: 'character-1',
+                idempotencyKey: 'guard-reject',
+                bytes: await pngBytes(),
+                now,
+            }),
+        ).rejects.toBeInstanceOf(ImageUploadCapacityError)
+        const keys = (await setup.mediaBucket.list()).objects.map((object) => object.key)
+        expect(keys).toHaveLength(1)
+        expect(keys[0]).toContain(occupant.id)
     })
 
     it('does not process a task whose lease is revoked during its claim', async () => {

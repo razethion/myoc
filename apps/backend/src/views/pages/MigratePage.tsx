@@ -413,7 +413,9 @@ function ToyhouseClientImportScript({csrfToken, importPlan}: {csrfToken: string;
                 if (error && error.retryable === false) break;
                 if (attempt >= maxAttempts) break;
                 setProgress(label + ' failed, retrying ' + attempt + ' of ' + (maxAttempts - 1), error && error.message ? error.message : String(error), completedImages, importPlan.totalImages);
-                await sleep([1500, 5000, 10000][attempt - 1] || 10000);
+                var backoffMs = [1500, 5000, 10000][attempt - 1] || 10000;
+                if (error && error.retryAfterMs) backoffMs = Math.max(backoffMs, error.retryAfterMs);
+                await sleep(backoffMs);
             }
         }
         throw lastError || new Error(label + ' failed.');
@@ -467,6 +469,10 @@ function ToyhouseClientImportScript({csrfToken, importPlan}: {csrfToken: string;
                 }
                 const error = new Error(body && body.error ? body.error : 'Request failed with status ' + xhr.status);
                 error.retryable = xhr.status === 429 || xhr.status >= 500;
+                if (xhr.status === 429) {
+                    const retryAfter = Number.parseInt(xhr.getResponseHeader('Retry-After') || '', 10);
+                    if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfterMs = retryAfter * 1000;
+                }
                 reject(error);
             };
             xhr.onerror = (event) => reject(createUploadNetworkError(label, new Error('Network request failed'), event.type, {size: chunk.size}));
@@ -492,6 +498,10 @@ function ToyhouseClientImportScript({csrfToken, importPlan}: {csrfToken: string;
             } catch {}
             const error = new Error(message);
             error.retryable = response.status === 429 || response.status >= 500;
+            if (response.status === 429) {
+                const retryAfter = Number.parseInt(response.headers.get('Retry-After') || '', 10);
+                if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfterMs = retryAfter * 1000;
+            }
             throw error;
         }
         if (response.status === 204) return null;

@@ -644,6 +644,21 @@ jobs:
                 namespace_id: `6${process.env.PR_NUMBER}04`,
                 simple: { limit: 10, period: 60 },
               },
+              {
+                name: 'UPLOAD_NETWORK_RATE_LIMITER',
+                namespace_id: `6${process.env.PR_NUMBER}05`,
+                simple: { limit: 30, period: 60 },
+              },
+              {
+                name: 'UPLOAD_IDENTITY_BURST_RATE_LIMITER',
+                namespace_id: `6${process.env.PR_NUMBER}06`,
+                simple: { limit: 20, period: 10 },
+              },
+              {
+                name: 'UPLOAD_IDENTITY_SUSTAINED_RATE_LIMITER',
+                namespace_id: `6${process.env.PR_NUMBER}07`,
+                simple: { limit: 120, period: 60 },
+              },
             ],
             r2_buckets: [
               {

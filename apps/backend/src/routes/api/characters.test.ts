@@ -5097,8 +5097,22 @@ describe('character media uploads', () => {
         )
 
         expect(response.status).toBe(429)
+        expect(response.headers.get('Retry-After')).toBe('60')
         expect(await response.json()).toEqual({error: 'Too many image uploads are in progress. Wait for some to finish and try again.'})
         expect(await queryOne('SELECT id FROM image_upload_jobs WHERE id = ?', ['capped-job'], db)).not.toBeNull()
+
+        await db.prepare(`DELETE FROM image_upload_jobs WHERE id = 'capped-job'`).run()
+        const retryResponse = await apiRoutes.request(
+            `https://example.com/characters/${character.id}/media/chunked/complete`,
+            {
+                method: 'POST',
+                body: JSON.stringify({mediaId: init.mediaId, sfwUpload: {...init.uploads.sfw, parts: [part]}}),
+                headers: {...headers, 'content-type': 'application/json', 'idempotency-key': 'gallery-capped'},
+            },
+            routeEnv,
+            testExecutionContext,
+        )
+        expect(retryResponse.status).toBe(202)
     })
 
     it('aborts an asynchronous gallery upload under its staging key', async () => {
