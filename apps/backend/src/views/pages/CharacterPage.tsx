@@ -790,7 +790,17 @@ function SettingsLink({characterId}: {characterId: string}) {
     )
 }
 
-function GalleryImage({allowNsfwToggle, deferMediaLoad, media}: {allowNsfwToggle: boolean; deferMediaLoad: boolean; media: DisplayMedia}) {
+function GalleryImage({
+    allowNsfwToggle,
+    deferMediaLoad,
+    media,
+    priority,
+}: {
+    allowNsfwToggle: boolean
+    deferMediaLoad: boolean
+    media: DisplayMedia
+    priority?: 'eager' | 'high'
+}) {
     const aspect = media.displayWidth / media.displayHeight
     const style = `--media-width:${media.displayWidth};--media-height:${media.displayHeight};--media-aspect:${aspect};`
     const revealWidth = media.nsfwDisplayWidth ?? media.displayWidth
@@ -816,8 +826,9 @@ function GalleryImage({allowNsfwToggle, deferMediaLoad, media}: {allowNsfwToggle
                 data-title={media.artist}
                 decoding="async"
                 draggable={false}
+                fetchpriority={priority === 'high' ? 'high' : undefined}
                 height={media.displayHeight}
-                loading="lazy"
+                loading={priority ? 'eager' : 'lazy'}
                 {...sourceAttributes}
                 width={media.displayWidth}
             />
@@ -2500,6 +2511,7 @@ function CharacterGallery({
                     deferMediaLoad={tabs.length > 1 && tabIndex > 0}
                     hidden={tabIndex > 0}
                     mediaById={mediaById}
+                    priorityFirstRow={tabIndex === 0}
                     tab={tab}
                 />
             ))}
@@ -2544,22 +2556,29 @@ function GalleryTabPanel({
     deferMediaLoad,
     hidden,
     mediaById,
+    priorityFirstRow,
     tab,
 }: {
     allowNsfwToggle: boolean
     deferMediaLoad: boolean
     hidden: boolean
     mediaById: Map<string, DisplayMedia | null>
+    priorityFirstRow: boolean
     tab: CharacterPageGalleryTab
 }) {
     const rows = visualRowsForTab(tab, mediaById)
 
     return (
         <section class="gallery-tab-panel justified-gallery" data-gallery-tab-panel={tab.name} hidden={hidden}>
-            {rows.map((row) => (
+            {rows.map((row, rowIndex) => (
                 <div class={`justified-row ${row.forceFullWidth ? 'row-force-full-width' : ''}`}>
-                    {row.mediaItems.map((item) => (
-                        <GalleryImage allowNsfwToggle={allowNsfwToggle} deferMediaLoad={deferMediaLoad} media={item} />
+                    {row.mediaItems.map((item, itemIndex) => (
+                        <GalleryImage
+                            allowNsfwToggle={allowNsfwToggle}
+                            deferMediaLoad={deferMediaLoad}
+                            media={item}
+                            priority={priorityFirstRow && rowIndex === 0 ? (itemIndex === 0 ? 'high' : 'eager') : undefined}
+                        />
                     ))}
                 </div>
             ))}

@@ -72,7 +72,48 @@ function renderRecentMediaPage({
     }).toString()
 }
 
+function renderRecentMediaImages(html: string): string[] {
+    return [...html.matchAll(/<img[^>]*data-recent-media-image[^>]*>/g)].map((match) => match[0])
+}
+
 describe('RecentMediaPage', () => {
+    it('prioritizes the first feed row and keeps later rows lazy', () => {
+        const items = Array.from({length: 10}, (_, index) => mediaItem(`tile-${index}`))
+        const html = renderRecentMediaPage({page: recentPage({items})})
+        const images = renderRecentMediaImages(html)
+
+        expect(images).toHaveLength(10)
+        expect(images[0]).toContain('loading="eager"')
+        expect(images[0]).toContain('fetchpriority="high"')
+
+        for (const image of images.slice(1, 5)) {
+            expect(image).toContain('loading="eager"')
+            expect(image).not.toContain('fetchpriority')
+        }
+
+        for (const image of images.slice(5)) {
+            expect(image).toContain('loading="lazy"')
+            expect(image).not.toContain('fetchpriority')
+        }
+    })
+
+    it('prioritizes the visible card of a stacked upload in the first row', () => {
+        const items = [
+            mediaItem('stack-top', 'shared-upload'),
+            mediaItem('stack-hidden', 'shared-upload'),
+            mediaItem('solo-one'),
+            mediaItem('solo-two'),
+        ]
+        const html = renderRecentMediaPage({page: recentPage({items})})
+        const images = renderRecentMediaImages(html)
+
+        expect(images).toHaveLength(3)
+        expect(images[0]).toContain('loading="eager"')
+        expect(images[0]).toContain('fetchpriority="high"')
+        expect(images[1]).toContain('loading="eager"')
+        expect(images[2]).toContain('loading="eager"')
+    })
+
     it('shows an empty feed and disabled filter states to a guest', () => {
         const html = renderRecentMediaPage({showUnapproved: false})
 

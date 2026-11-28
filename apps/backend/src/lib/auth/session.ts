@@ -114,7 +114,31 @@ export function revokeOtherSessionsStatement(db: D1Database, userId: string, kee
         .bind(userId, keepSessionId, keepSessionId, userId)
 }
 
+// A page view reads the session twice today: the passkey-prompt middleware resolves the
+// visitor, then the route handler asks again. Each read is a D1 round trip in front of the
+// response, so the first lookup per request is cached on the Hono context and shared.
+// The cache lives for exactly one request; a failed lookup is not cached.
+const currentUserByRequest = new WeakMap<object, Promise<CurrentUser | null>>()
+
 export async function getCurrentUser(c: Context<{Bindings: Bindings}>): Promise<CurrentUser | null> {
+    const cached = currentUserByRequest.get(c)
+
+    if (cached) {
+        return await cached
+    }
+
+    const pending = loadCurrentUser(c)
+    currentUserByRequest.set(c, pending)
+
+    try {
+        return await pending
+    } catch (error) {
+        currentUserByRequest.delete(c)
+        throw error
+    }
+}
+
+async function loadCurrentUser(c: Context<{Bindings: Bindings}>): Promise<CurrentUser | null> {
     const sessionToken = getCookie(c, SESSION_COOKIE)
 
     if (!sessionToken) {

@@ -79,6 +79,96 @@ describe('session renewal', () => {
     })
 })
 
+describe('current user lookup memoization', () => {
+    function countingDb(target: D1Database, counts: {prepare: number}): D1Database {
+        return new Proxy(target, {
+            get(receiverTarget, property, receiver) {
+                if (property === 'prepare') {
+                    return (sql: string) => {
+                        counts.prepare += 1
+                        return receiverTarget.prepare(sql)
+                    }
+                }
+                const value = Reflect.get(receiverTarget, property, receiver)
+                return typeof value === 'function' ? value.bind(receiverTarget) : value
+            },
+        }) as D1Database
+    }
+
+    function memoProbeApp() {
+        const app = new Hono<{Bindings: Bindings}>()
+        app.get('/probe', async (c) => {
+            const [first, second] = await Promise.all([getCurrentUser(c), getCurrentUser(c)])
+            return c.json({firstId: first?.id ?? null, sameUser: first !== null && first === second})
+        })
+        return app
+    }
+
+    it('reads the session once per request when asked twice', async () => {
+        const token = 'memoized-read'
+        await seedUser({id: 'user-20'})
+        await seedSession({userId: 'user-20', token, expiresAt: toSqlTimestamp(new Date(Date.now() + 29 * DAY_MS + HOUR_MS))})
+
+        const counts = {prepare: 0}
+        const response = await memoProbeApp().request('https://example.com/probe', {headers: {cookie: `myoc_session=${token}`}}, {
+            DB: countingDb(db, counts),
+        } as Bindings)
+
+        expect(await response.json()).toEqual({firstId: 'user-20', sameUser: true})
+        expect(counts.prepare).toBe(1)
+    })
+
+    it('reads again for a separate request', async () => {
+        const token = 'memoized-per-request'
+        await seedUser({id: 'user-21'})
+        await seedSession({userId: 'user-21', token, expiresAt: toSqlTimestamp(new Date(Date.now() + 29 * DAY_MS + HOUR_MS))})
+
+        const counts = {prepare: 0}
+        const app = memoProbeApp()
+        const env = {DB: countingDb(db, counts)} as Bindings
+
+        await app.request('https://example.com/probe', {headers: {cookie: `myoc_session=${token}`}}, env)
+        await app.request('https://example.com/probe', {headers: {cookie: `myoc_session=${token}`}}, env)
+
+        expect(counts.prepare).toBe(2)
+    })
+
+    it('does not cache a failed lookup', async () => {
+        const token = 'failed-then-recovered'
+        await seedUser({id: 'user-22'})
+        await seedSession({userId: 'user-22', token})
+
+        let attempts = 0
+        const flakyDb = {
+            prepare(sql: string) {
+                attempts += 1
+                if (attempts === 1) {
+                    throw new Error('transient lookup failure')
+                }
+                return db.prepare(sql)
+            },
+        } as unknown as D1Database
+
+        const app = new Hono<{Bindings: Bindings}>()
+        app.get('/probe', async (c) => {
+            let firstError = 'none'
+            try {
+                await getCurrentUser(c)
+            } catch (error) {
+                firstError = error instanceof Error ? error.message : 'unknown'
+            }
+            const user = await getCurrentUser(c)
+            return c.json({firstError, secondId: user?.id ?? null})
+        })
+
+        const response = await app.request('https://example.com/probe', {headers: {cookie: `myoc_session=${token}`}}, {
+            DB: flakyDb,
+        } as Bindings)
+
+        expect(await response.json()).toEqual({firstError: 'transient lookup failure', secondId: 'user-22'})
+    })
+})
+
 describe('step-up authentication window', () => {
     const now = new Date('2026-06-10T12:05:00Z')
 
