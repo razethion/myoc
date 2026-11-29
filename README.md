@@ -70,11 +70,12 @@ Start the development server:
 npm run dev
 ```
 
-Wrangler prints the local URL, usually `http://localhost:8787`.
+Wrangler prints the local URL, usually `http://localhost:5173`. Use `npm run dev -- --local` to use local R2 bindings.
 
-This command reads four production galleries. It clears local D1 and the remote `myoc-dev` R2 bucket before it copies
-the selected content. It uses your existing `wrangler login` session and the R2 credentials in `.dev.vars`. All media
-copies use native R2 `CopyObject` requests, so media stays in Cloudflare. GitHub deployments use per-PR R2 buckets.
+`npm run db:prepare:local` reads four production galleries. It clears local D1 and the remote `myoc-dev` R2 bucket before
+copying the selected content. It uses your existing `wrangler login` session and the R2 credentials in `.dev.vars`.
+The remote media copy uses native R2 `CopyObject`. The command then copies those objects into Wrangler's local R2 state
+for `--local` mode. GitHub deployments use per-PR R2 buckets.
 Configure `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` as secrets in the GitHub `development` environment.
 
 The production profiles are view-only. The only development login is:
