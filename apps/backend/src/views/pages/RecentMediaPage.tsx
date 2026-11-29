@@ -145,14 +145,18 @@ function MediaCredit({item, owner = false, overlay = false}: {item: RecentMediaI
     )
 }
 
+type RecentMediaImagePriority = 'eager' | 'high'
+
 function RecentMediaCard({
     inStack = false,
     item,
+    priority,
     stackId,
     stackSize = 1,
 }: {
     inStack?: boolean
     item: RecentMediaItem
+    priority?: RecentMediaImagePriority
     stackId?: string
     stackSize?: number
 }) {
@@ -184,8 +188,9 @@ function RecentMediaCard({
                     data-preview-src={item.previewSrc}
                     data-recent-media-image
                     decoding="async"
+                    fetchpriority={priority === 'high' ? 'high' : undefined}
                     height={item.height}
-                    loading="lazy"
+                    loading={priority ? 'eager' : 'lazy'}
                     src={item.previewSrc}
                     width={item.width}
                 />
@@ -217,9 +222,9 @@ function serializeRecentMediaItems(items: RecentMediaItem[]): string {
     return JSON.stringify(items).replaceAll('&', '\\u0026').replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')
 }
 
-function RecentMediaGroupCard({group}: {group: RecentMediaGroup}) {
+function RecentMediaGroupCard({group, priority}: {group: RecentMediaGroup; priority?: RecentMediaImagePriority}) {
     if (group.items.length === 1) {
-        return <RecentMediaCard item={group.items[0]} />
+        return <RecentMediaCard item={group.items[0]} priority={priority} />
     }
 
     const firstItem = group.items[0]
@@ -240,7 +245,7 @@ function RecentMediaGroupCard({group}: {group: RecentMediaGroup}) {
             style={style}
         >
             <div class="h-full w-full md:absolute md:inset-0" data-recent-stack-content>
-                <RecentMediaCard inStack item={firstItem} stackId={stackId} stackSize={group.items.length} />
+                <RecentMediaCard inStack item={firstItem} priority={priority} stackId={stackId} stackSize={group.items.length} />
             </div>
         </div>
     )
@@ -369,8 +374,7 @@ function RecentMediaScript() {
                 skeleton?.classList.add('hidden');
             };
 
-            image.addEventListener('load', reveal);
-            image.addEventListener('error', () => {
+            const useOriginalImage = () => {
                 const originalSrc = image.dataset.originalSrc;
                 if (originalSrc && image.dataset.fallbackAttempted !== 'true' && image.src !== originalSrc) {
                     image.dataset.fallbackAttempted = 'true';
@@ -378,9 +382,15 @@ function RecentMediaScript() {
                     return;
                 }
                 reveal();
-            });
+            };
 
-            if (image.complete && image.naturalWidth > 0) reveal();
+            image.addEventListener('load', reveal);
+            image.addEventListener('error', useOriginalImage);
+
+            if (image.complete) {
+                if (image.naturalWidth > 0) reveal();
+                else if (image.src) useOriginalImage();
+            }
         }
 
         function recentAvatar(url, initial, alt, deferImage) {
@@ -1295,15 +1305,18 @@ export function RecentMediaPage({currentUser, guestInitial, mediaBaseUrl, page, 
                     data-show-unapproved={showUnapproved ? 'true' : 'false'}
                     id="recent-media-feed"
                 >
-                    {rows.map((row) => (
+                    {rows.map((row, rowIndex) => (
                         <div
                             class="recent-media-row min-w-0 max-w-full contents md:flex"
                             data-recent-layout-group="0"
                             data-recent-row
                             data-recent-row-size={row.length}
                         >
-                            {row.map((group) => (
-                                <RecentMediaGroupCard group={group} />
+                            {row.map((group, groupIndex) => (
+                                <RecentMediaGroupCard
+                                    group={group}
+                                    priority={rowIndex === 0 ? (groupIndex === 0 ? 'high' : 'eager') : undefined}
+                                />
                             ))}
                         </div>
                     ))}

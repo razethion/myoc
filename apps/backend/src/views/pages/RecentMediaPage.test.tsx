@@ -72,7 +72,48 @@ function renderRecentMediaPage({
     }).toString()
 }
 
+function renderRecentMediaImages(html: string): string[] {
+    return [...html.matchAll(/<img[^>]*data-recent-media-image[^>]*>/g)].map((match) => match[0])
+}
+
 describe('RecentMediaPage', () => {
+    it('prioritizes the first feed row and keeps later rows lazy', () => {
+        const items = Array.from({length: 10}, (_, index) => mediaItem(`tile-${index}`))
+        const html = renderRecentMediaPage({page: recentPage({items})})
+        const images = renderRecentMediaImages(html)
+
+        expect(images).toHaveLength(10)
+        expect(images[0]).toContain('loading="eager"')
+        expect(images[0]).toContain('fetchpriority="high"')
+
+        for (const image of images.slice(1, 5)) {
+            expect(image).toContain('loading="eager"')
+            expect(image).not.toContain('fetchpriority')
+        }
+
+        for (const image of images.slice(5)) {
+            expect(image).toContain('loading="lazy"')
+            expect(image).not.toContain('fetchpriority')
+        }
+    })
+
+    it('prioritizes the visible card of a stacked upload in the first row', () => {
+        const items = [
+            mediaItem('stack-top', 'shared-upload'),
+            mediaItem('stack-hidden', 'shared-upload'),
+            mediaItem('solo-one'),
+            mediaItem('solo-two'),
+        ]
+        const html = renderRecentMediaPage({page: recentPage({items})})
+        const images = renderRecentMediaImages(html)
+
+        expect(images).toHaveLength(3)
+        expect(images[0]).toContain('loading="eager"')
+        expect(images[0]).toContain('fetchpriority="high"')
+        expect(images[1]).toContain('loading="eager"')
+        expect(images[2]).toContain('loading="eager"')
+    })
+
     it('shows an empty feed and disabled filter states to a guest', () => {
         const html = renderRecentMediaPage({showUnapproved: false})
 
@@ -178,5 +219,165 @@ describe('RecentMediaPage', () => {
         const html = renderRecentMediaPage({page: recentPage({items})})
 
         expect(html.match(/aria-label="View [^"]+&#39;s character page"/g)).toHaveLength(6)
+    })
+})
+
+type FakeClassList = {
+    add(...names: string[]): void
+    contains(name: string): boolean
+    remove(...names: string[]): void
+    toggle(): void
+}
+
+type FakeElement = {
+    addEventListener(): void
+    classList: FakeClassList
+    classes: Set<string>
+    dataset: Record<string, string>
+    getBoundingClientRect(): {bottom: number; top: number}
+    querySelector(): FakeElement
+    querySelectorAll(): FakeElement[]
+    setAttribute(): void
+    textContent: string
+}
+
+type FakeImage = FakeElement & {
+    complete: boolean
+    naturalWidth: number
+    parentElement: {querySelector(): FakeElement}
+    src: string
+}
+
+function createFakeElement(): FakeElement {
+    const classes = new Set<string>()
+    return {
+        addEventListener() {},
+        classList: {
+            add(...names: string[]) {
+                for (const name of names) classes.add(name)
+            },
+            contains(name: string) {
+                return classes.has(name)
+            },
+            remove(...names: string[]) {
+                for (const name of names) classes.delete(name)
+            },
+            toggle() {},
+        },
+        classes,
+        dataset: {},
+        getBoundingClientRect: () => ({bottom: 1_000_000, top: 1_000_000}),
+        querySelector() {
+            return createFakeElement()
+        },
+        querySelectorAll: () => [],
+        setAttribute() {},
+        textContent: '',
+    }
+}
+
+function createFakeImage({
+    complete,
+    naturalWidth,
+    skeleton,
+    src,
+}: {
+    complete: boolean
+    naturalWidth: number
+    skeleton: FakeElement
+    src: string
+}): FakeImage {
+    return {
+        ...createFakeElement(),
+        complete,
+        naturalWidth,
+        parentElement: {
+            querySelector: () => skeleton,
+        },
+        src,
+    }
+}
+
+function extractRecentFeedScript(html: string): string {
+    for (const match of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script[^>]*>/gi)) {
+        const script = match[1]
+        if (script?.includes('bindRecentImage')) return script
+    }
+    throw new Error('Recent media page did not render its feed script')
+}
+
+function runRecentFeedScript(html: string, images: FakeImage[]): void {
+    const evaluate = new Function('document', 'window', 'fetch', extractRecentFeedScript(html)) as (...args: unknown[]) => void
+    const documentStub = {
+        addEventListener() {},
+        createElement: () => createFakeElement(),
+        querySelector: () => createFakeElement(),
+        querySelectorAll: (selector: unknown) => (selector === '[data-recent-media-image]' ? images : []),
+        visibilityState: 'visible',
+    }
+    const windowStub = {
+        addEventListener() {},
+        clearTimeout() {},
+        innerHeight: 900,
+        innerWidth: 1440,
+        matchMedia: () => ({addEventListener() {}}),
+        requestAnimationFrame: () => 0,
+        scrollBy() {},
+        setTimeout: () => 0,
+    }
+    const fetchStub = async () => ({json: async () => ({}), ok: true, status: 200})
+    evaluate(documentStub, windowStub, fetchStub)
+}
+
+describe('recent feed image binding', () => {
+    const html = renderRecentMediaPage({page: recentPage({items: [mediaItem('bind-1')]})})
+
+    it('reveals a preview that finished loading before the script bound its listeners', () => {
+        const skeleton = createFakeElement()
+        const image = createFakeImage({
+            complete: true,
+            naturalWidth: 120,
+            skeleton,
+            src: 'https://m.example.com/media/bind-1/preview.webp',
+        })
+
+        runRecentFeedScript(html, [image])
+
+        expect(image.classes.has('opacity-0')).toBe(false)
+        expect(skeleton.classes.has('hidden')).toBe(true)
+    })
+
+    it('falls back to the original image when the preview failed before the script bound its listeners', () => {
+        const skeleton = createFakeElement()
+        const image = createFakeImage({
+            complete: true,
+            naturalWidth: 0,
+            skeleton,
+            src: 'https://m.example.com/media/bind-1/preview.webp',
+        })
+        image.dataset.originalSrc = 'https://m.example.com/media/bind-1/original.webp'
+
+        runRecentFeedScript(html, [image])
+
+        expect(image.src).toBe('https://m.example.com/media/bind-1/original.webp')
+        expect(image.dataset.fallbackAttempted).toBe('true')
+        expect(skeleton.classes.has('hidden')).toBe(false)
+    })
+
+    it('leaves images without a source untouched until their deferred load starts', () => {
+        const skeleton = createFakeElement()
+        const image = createFakeImage({
+            complete: true,
+            naturalWidth: 0,
+            skeleton,
+            src: '',
+        })
+        image.dataset.originalSrc = 'https://m.example.com/media/bind-1/original.webp'
+
+        runRecentFeedScript(html, [image])
+
+        expect(image.src).toBe('')
+        expect(image.dataset.fallbackAttempted).toBeUndefined()
+        expect(skeleton.classes.has('hidden')).toBe(false)
     })
 })

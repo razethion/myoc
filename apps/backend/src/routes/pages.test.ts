@@ -5040,6 +5040,115 @@ describe('GET /u/:username', () => {
         expect(html).toContain('references')
     })
 
+    it('prioritizes the first gallery row and keeps later rows lazy', async () => {
+        const response = await getProfilePath(
+            '/u/demo/RAZETH',
+            await seedPageDatabase({
+                profileUser: {
+                    id: 'profile-user',
+                    username: 'demo',
+                    profile_photo_key: 'profile-photo-key',
+                    bio: 'Bio.',
+                },
+                characterSettings: {
+                    id: 'character-1',
+                    user_id: 'profile-user',
+                    name: 'RAZETH',
+                    profile_image_key: 'character-profile-key',
+                    description: 'Character page description.',
+                },
+                characterMedia: [
+                    {
+                        id: 'first-media',
+                        sfw_image_key: 'first-key',
+                        nsfw_image_key: null,
+                        sfw_preview_image_key: 'first-preview-key',
+                        nsfw_preview_image_key: null,
+                        sfw_artist: 'First Artist',
+                        nsfw_artist: '',
+                        sfw_width: 640,
+                        sfw_height: 480,
+                        nsfw_width: null,
+                        nsfw_height: null,
+                    },
+                    {
+                        id: 'second-media',
+                        sfw_image_key: 'second-key',
+                        nsfw_image_key: null,
+                        sfw_preview_image_key: 'second-preview-key',
+                        nsfw_preview_image_key: null,
+                        sfw_artist: 'Second Artist',
+                        nsfw_artist: '',
+                        sfw_width: 800,
+                        sfw_height: 600,
+                        nsfw_width: null,
+                        nsfw_height: null,
+                    },
+                    {
+                        id: 'third-media',
+                        sfw_image_key: 'third-key',
+                        nsfw_image_key: null,
+                        sfw_preview_image_key: 'third-preview-key',
+                        nsfw_preview_image_key: null,
+                        sfw_artist: 'Third Artist',
+                        nsfw_artist: '',
+                        sfw_width: 900,
+                        sfw_height: 700,
+                        nsfw_width: null,
+                        nsfw_height: null,
+                    },
+                ],
+                galleryTabs: [
+                    {
+                        id: 'tab-1',
+                        name: 'default',
+                        sort_order: 0,
+                    },
+                ],
+                galleryRows: [
+                    {
+                        row_id: 'row-1',
+                        tab_id: 'tab-1',
+                        row_sort_order: 0,
+                        force_full_width: 0,
+                        media_id: 'first-media',
+                        media_sort_order: 0,
+                    },
+                    {
+                        row_id: 'row-1',
+                        tab_id: 'tab-1',
+                        row_sort_order: 0,
+                        force_full_width: 0,
+                        media_id: 'second-media',
+                        media_sort_order: 1,
+                    },
+                    {
+                        row_id: 'row-2',
+                        tab_id: 'tab-1',
+                        row_sort_order: 1,
+                        force_full_width: 0,
+                        media_id: 'third-media',
+                        media_sort_order: 0,
+                    },
+                ],
+            }),
+        )
+        const html = await response.text()
+        const galleryImages = [...html.matchAll(/<img[^>]*class="gallery-image"[^>]*>/g)].map((match) => match[0])
+
+        expect(response.status).toBe(200)
+        expect(galleryImages).toHaveLength(3)
+        expect(galleryImages[0]).toContain(
+            'src="https://m.myoc.art/characters/profile-user/character-1/media/first-media/sfw/preview/first-preview-key.webp"',
+        )
+        expect(galleryImages[0]).toContain('loading="eager"')
+        expect(galleryImages[0]).toContain('fetchpriority="high"')
+        expect(galleryImages[1]).toContain('loading="eager"')
+        expect(galleryImages[1]).not.toContain('fetchpriority')
+        expect(galleryImages[2]).toContain('loading="lazy"')
+        expect(galleryImages[2]).not.toContain('fetchpriority')
+    })
+
     it('uses the stored height-chart presence flag on a character page', async () => {
         const db = await seedPageDatabase({
             profileUser: {
