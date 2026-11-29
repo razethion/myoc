@@ -12,6 +12,7 @@
     }
   ],
   "dev": {
+    "port": 5173,
     "enable_containers": false
   },
   "observability": {
