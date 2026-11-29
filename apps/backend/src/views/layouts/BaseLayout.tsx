@@ -22,6 +22,7 @@ export function BaseLayout({title, head, mediaBaseUrl, children}: BaseLayoutProp
                     <title>{title}</title>
                     <link href={FAVICON_DATA_URL} rel="icon" type="image/svg+xml" />
                     <link href={mediaBaseUrl} rel="preconnect" />
+                    <link crossOrigin="anonymous" href={mediaBaseUrl} rel="preconnect" />
                     <link as="font" crossOrigin="anonymous" href="/assets/Nohemi.woff2" rel="preload" type="font/woff2" />
                     <link href="/app.css" rel="stylesheet" />
                     {head}

@@ -22,6 +22,17 @@ describe('BaseLayout', () => {
         expect(preconnect?.index).toBeLessThan(stylesheet)
     })
 
+    it('preconnects anonymously for media fetched with CORS and without it for plain media', () => {
+        const html = renderBaseLayout()
+
+        const anonymous =
+            /<link(?=[^>]*crossorigin="anonymous")(?=[^>]*href="https:\/\/m\.example\.com")(?=[^>]*rel="preconnect")[^>]*>/.exec(html)
+        const plain = /<link(?![^>]*crossorigin)(?=[^>]*href="https:\/\/m\.example\.com")(?=[^>]*rel="preconnect")[^>]*>/.exec(html)
+
+        expect(anonymous).not.toBeNull()
+        expect(plain).not.toBeNull()
+    })
+
     it('preloads the Nohemi font with CORS mode before the stylesheet loads', () => {
         const html = renderBaseLayout()
 
