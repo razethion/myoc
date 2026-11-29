@@ -1672,7 +1672,9 @@ async function completeQueuedGalleryUpload(
         })
         return jsonResponse(c, QueuedMediaResponseSchema, {job, statusUrl: `/api/image-uploads/${encodeURIComponent(job.id)}`}, 202)
     } catch (error) {
-        await deleteR2Objects(c.env.MEDIA_BUCKET, completedKeys)
+        if (!(error instanceof ImageUploadCapacityError)) {
+            await deleteR2Objects(c.env.MEDIA_BUCKET, completedKeys)
+        }
         return mediaCompletionErrorResponse(c, error, crypto.randomUUID())
     }
 }
@@ -4997,15 +4999,22 @@ async function completeChunkedGalleryUpload(
         characterMediaImageObjectKey(userId, characterId, mediaId, upload.imageKey, rating, upload.contentType),
         staged,
     )
-    const multipartUpload = bucket.resumeMultipartUpload(objectKey, upload.uploadId)
-    const completedObject = await multipartUpload.complete(upload.parts)
+    const stagedObject = await bucket.head(objectKey)
+    let completedSize: number
 
-    if (completedObject.size <= 0) {
+    if (stagedObject) {
+        completedSize = stagedObject.size
+    } else {
+        const multipartUpload = bucket.resumeMultipartUpload(objectKey, upload.uploadId)
+        completedSize = (await multipartUpload.complete(upload.parts)).size
+    }
+
+    if (completedSize <= 0) {
         await deleteR2Objects(bucket, [objectKey])
         throw new GalleryUploadValidationError(`${label} is empty`)
     }
 
-    if (completedObject.size > GALLERY_IMAGE_MAX_BYTES) {
+    if (completedSize > GALLERY_IMAGE_MAX_BYTES) {
         await deleteR2Objects(bucket, [objectKey])
         throw new GalleryUploadValidationError(`${label} must be 200 MB or smaller`)
     }
@@ -5022,7 +5031,7 @@ async function completeChunkedGalleryUpload(
         throw new GalleryUploadValidationError(`${label} must be ${GALLERY_IMAGE_MAX_PIXELS.toLocaleString('en-US')} pixels or smaller`)
     }
 
-    let byteSize = completedObject.size
+    let byteSize = completedSize
 
     if (!staged && upload.contentType === 'image/png') {
         try {

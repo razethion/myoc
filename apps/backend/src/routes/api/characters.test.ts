@@ -5115,6 +5115,85 @@ describe('character media uploads', () => {
         expect(retryResponse.status).toBe(202)
     })
 
+    it('keeps a lost concurrent gallery completion retryable without re-uploading', async () => {
+        const sessionToken = 'session-token'
+        const mediaBucket = createMockR2Bucket()
+        const character = createCharacterRecord()
+        const queue = {send: vi.fn(async () => undefined)} as unknown as Queue
+        await seedCurrentUser(sessionToken)
+        await seedCharacterRecord(character)
+        const routeEnv = {
+            ...requestEnv(db, mediaBucket),
+            IMAGE_PROCESSING_QUEUE: queue,
+            IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
+            IMAGE_UPLOAD_MAX_ACTIVE_JOBS: '1',
+        }
+        const csrfToken = await createCsrfToken(sessionToken)
+        const headers = {cookie: `myoc_session=${sessionToken}`, 'x-csrf-token': csrfToken}
+
+        const staged = await Promise.all(
+            ['race-winner', 'race-loser'].map(async (idempotencyKey) => {
+                const initResponse = await apiRoutes.request(
+                    `https://example.com/characters/${character.id}/media/chunked/init`,
+                    {method: 'POST', body: JSON.stringify({ratings: ['sfw']}), headers: {...headers, 'content-type': 'application/json'}},
+                    routeEnv,
+                    testExecutionContext,
+                )
+                const init = (await initResponse.json()) as ChunkedSfwInitBody
+                const partResponse = await apiRoutes.request(
+                    `https://example.com/characters/${character.id}/media/chunked/${init.mediaId}/sfw/${encodeURIComponent(init.uploads.sfw.uploadId)}/1?imageKey=${init.uploads.sfw.imageKey}&contentType=image%2Fpng`,
+                    {method: 'PUT', body: createPngFile(800, 600), headers},
+                    routeEnv,
+                    testExecutionContext,
+                )
+                const part = (await partResponse.json()) as R2UploadedPart
+                return {idempotencyKey, init, part}
+            }),
+        )
+
+        const outcomes = await Promise.all(
+            staged.map(async (entry) => ({
+                entry,
+                response: await apiRoutes.request(
+                    `https://example.com/characters/${character.id}/media/chunked/complete`,
+                    {
+                        method: 'POST',
+                        body: JSON.stringify({mediaId: entry.init.mediaId, sfwUpload: {...entry.init.uploads.sfw, parts: [entry.part]}}),
+                        headers: {...headers, 'content-type': 'application/json', 'idempotency-key': entry.idempotencyKey},
+                    },
+                    routeEnv,
+                    testExecutionContext,
+                ),
+            })),
+        )
+
+        expect(outcomes.map(({response}) => response.status).sort()).toEqual([202, 429])
+        expect(await queryOne<{count: number}>('SELECT COUNT(*) AS count FROM image_upload_jobs', [], db)).toEqual({count: 1})
+
+        for (const {entry, response} of outcomes) {
+            if (response.status === 202) {
+                continue
+            }
+
+            expect(response.headers.get('Retry-After')).toBe('60')
+            const loserStagedKey = `image-staging/characters/current-user/${character.id}/media/${entry.init.mediaId}/sfw/${entry.init.uploads.sfw.imageKey}.png`
+            expect(await mediaBucket.get(loserStagedKey)).not.toBeNull()
+
+            await db.prepare(`DELETE FROM image_upload_jobs WHERE user_id = 'current-user'`).run()
+            const retryResponse = await apiRoutes.request(
+                `https://example.com/characters/${character.id}/media/chunked/complete`,
+                {
+                    method: 'POST',
+                    body: JSON.stringify({mediaId: entry.init.mediaId, sfwUpload: {...entry.init.uploads.sfw, parts: [entry.part]}}),
+                    headers: {...headers, 'content-type': 'application/json', 'idempotency-key': entry.idempotencyKey},
+                },
+                routeEnv,
+                testExecutionContext,
+            )
+            expect(retryResponse.status).toBe(202)
+        }
+    })
+
     it('aborts an asynchronous gallery upload under its staging key', async () => {
         const sessionToken = 'session-token'
         const mediaBucket = createMockR2Bucket()
