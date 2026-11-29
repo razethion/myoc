@@ -8,6 +8,7 @@ const backendDevConfigPath = resolve(projectRoot, 'apps/backend/wrangler.hono-de
 const legacyTypesPath = resolve(projectRoot, 'worker-configuration.d.ts')
 const wranglerRunnerPath = resolve(projectRoot, 'scripts/run-wrangler.mjs')
 const npmCliPath = process.env.npm_execpath
+const devArgs = process.argv.slice(2)
 
 if (!npmCliPath) {
     throw new Error('Run this script through npm.')
@@ -33,6 +34,14 @@ if (buildExitCode !== 0) {
 
     const backendConfig = JSON.parse(await readFile(backendConfigPath, 'utf8'))
     delete backendConfig.containers
+
+    // Wrangler only applies --local to the first worker in a multi-worker session.
+    if (devArgs.some((arg) => ['--local', '--local=true', '-l'].includes(arg))) {
+        for (const bucket of backendConfig.r2_buckets) {
+            bucket.remote = false
+        }
+    }
+
     await writeFile(backendDevConfigPath, `${JSON.stringify(backendConfig, null, 2)}\n`)
 
     try {
@@ -43,13 +52,11 @@ if (buildExitCode !== 0) {
             'apps/web/wrangler.jsonc',
             '--config',
             'apps/backend/wrangler.hono-dev.jsonc',
-            '--port',
-            '5173',
             '--persist-to',
             '.wrangler/state',
             '--env-file',
             '.dev.vars',
-            ...process.argv.slice(2),
+            ...devArgs,
         ])
     } finally {
         await rm(backendDevConfigPath, {force: true})
