@@ -374,8 +374,7 @@ function RecentMediaScript() {
                 skeleton?.classList.add('hidden');
             };
 
-            image.addEventListener('load', reveal);
-            image.addEventListener('error', () => {
+            const useOriginalImage = () => {
                 const originalSrc = image.dataset.originalSrc;
                 if (originalSrc && image.dataset.fallbackAttempted !== 'true' && image.src !== originalSrc) {
                     image.dataset.fallbackAttempted = 'true';
@@ -383,9 +382,15 @@ function RecentMediaScript() {
                     return;
                 }
                 reveal();
-            });
+            };
 
-            if (image.complete && image.naturalWidth > 0) reveal();
+            image.addEventListener('load', reveal);
+            image.addEventListener('error', useOriginalImage);
+
+            if (image.complete) {
+                if (image.naturalWidth > 0) reveal();
+                else if (image.src) useOriginalImage();
+            }
         }
 
         function recentAvatar(url, initial, alt, deferImage) {
