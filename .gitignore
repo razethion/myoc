@@ -9,6 +9,7 @@ dist/
 .agents/
 .codex/
 AGENTS.md
+!/AGENTS.md
 skills-lock.json
 !.vscode/launch.json
 !.vscode/*.code-snippets
