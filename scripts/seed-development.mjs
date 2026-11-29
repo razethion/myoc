@@ -1,7 +1,8 @@
 import {execFile} from 'node:child_process'
 import {createHash, createHmac, randomUUID} from 'node:crypto'
 import {existsSync, readFileSync} from 'node:fs'
-import {readdir, readFile} from 'node:fs/promises'
+import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
 import {dirname, resolve} from 'node:path'
 import process from 'node:process'
 import {fileURLToPath} from 'node:url'
@@ -16,7 +17,8 @@ import {
 } from './seed-development-helpers.mjs'
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const localD1StateDir = resolve(rootDir, '.wrangler', 'state', 'v3', 'd1', 'miniflare-D1DatabaseObject')
+const localStateDir = resolve(rootDir, '.wrangler', 'state', 'v3')
+const localD1StateDir = resolve(localStateDir, 'd1', 'miniflare-D1DatabaseObject')
 const wranglerConfigFile = resolve(rootDir, 'apps', 'backend', 'wrangler.jsonc')
 const defaultWrangler = resolve(rootDir, 'node_modules', '.bin', 'wrangler')
 const pageSize = 500
@@ -47,7 +49,7 @@ const config = {
 if (process.argv.includes('--help') || process.argv.includes('-h')) {
     console.log(`Seed development from selected production accounts.
 
-Local target (local D1 and remote myoc-dev R2):
+Local target (local D1, remote myoc-dev R2, and its local R2 mirror):
   npm run db:prepare:local
 
 Remote PR target:
@@ -55,8 +57,8 @@ Remote PR target:
     --target-d1-id=<uuid> --target-d1-name=myoc-pr-123 --target-r2=myoc-pr-123-media
 
 The source account list is fixed in source code. Production D1 and R2 are read-only.
-The command clears all data and objects in the selected development target.
-All R2 seeds use S3 CopyObject, so media stays in Cloudflare.`)
+The command clears D1 and the remote destination bucket before seeding.
+Remote R2 copies use S3 CopyObject. Local media is downloaded from the development bucket.`)
     process.exit(0)
 }
 
@@ -288,6 +290,41 @@ async function replaceTargetR2(keys) {
     console.log(`R2 seed complete: ${destinationKeys.length} cleared and ${copied} copied.`)
 }
 
+async function seedLocalMedia(keys) {
+    const {getPlatformProxy} = await import('wrangler')
+    const directory = await mkdtemp(resolve(tmpdir(), 'myoc-r2-seed-'))
+    try {
+        const configPath = resolve(directory, 'wrangler.json')
+        await writeFile(configPath, JSON.stringify({r2_buckets: [{binding: 'MEDIA_BUCKET', bucket_name: config.targetR2}]}))
+        const proxy = await getPlatformProxy({configPath, remoteBindings: false, persist: {path: localStateDir}})
+        try {
+            for (const group of chunks(keys, config.concurrency)) {
+                const results = await Promise.allSettled(
+                    group.map(async (key) => {
+                        const response = await r2Request({method: 'GET', bucket: config.targetR2, key})
+                        const customMetadata = Object.fromEntries(
+                            [...response.headers]
+                                .filter(([name]) => name.startsWith('x-amz-meta-'))
+                                .map(([name, value]) => [name.slice('x-amz-meta-'.length), value]),
+                        )
+                        await proxy.env.MEDIA_BUCKET.put(key, await response.arrayBuffer(), {
+                            httpMetadata: response.headers,
+                            customMetadata,
+                        })
+                    }),
+                )
+                const failure = results.find((result) => result.status === 'rejected')
+                if (failure) throw failure.reason
+            }
+        } finally {
+            await proxy.dispose()
+        }
+    } finally {
+        await rm(directory, {recursive: true, force: true})
+    }
+    console.log(`Local R2 seed complete: ${keys.length} copied.`)
+}
+
 async function listAllR2Keys(bucket) {
     const keys = []
     let continuationToken = ''
@@ -498,6 +535,7 @@ async function main() {
 
     await clearTargetD1()
     await replaceTargetR2(objectKeys)
+    if (!remote) await seedLocalMedia(objectKeys)
     await writeTargetD1(tables)
     console.log('Development seed complete.')
 }
