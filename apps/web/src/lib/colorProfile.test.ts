@@ -1,6 +1,6 @@
 import {deflateSync} from 'node:zlib'
 import {describe, expect, it} from 'vitest'
-import {inspectColorFile, MAX_COLOR_FILE_BYTES} from './colorProfile'
+import {inspectColorFile} from './colorProfile'
 
 const bytes = (...parts: Uint8Array[]) => new Uint8Array(Buffer.concat(parts))
 const text = (value: string) => new Uint8Array(Buffer.from(value, 'latin1'))
@@ -211,7 +211,7 @@ describe('browser color metadata inspection', () => {
         await expect(inspect(text('GIF89a'))).rejects.toThrow('PNG and JPEG')
         await expect(
             inspectColorFile({
-                size: MAX_COLOR_FILE_BYTES + 1,
+                size: 51 * 1024 * 1024,
                 arrayBuffer: () => {
                     throw new Error('Should not read')
                 },

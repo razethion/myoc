@@ -1,4 +1,4 @@
-export const MAX_COLOR_FILE_BYTES = 50 * 1024 * 1024
+const MAX_COLOR_FILE_BYTES = 50 * 1024 * 1024
 const MAX_PROFILE_BYTES = 4 * 1024 * 1024
 const INTENTS = ['Perceptual', 'Relative colorimetric', 'Saturation', 'Absolute colorimetric']
 
