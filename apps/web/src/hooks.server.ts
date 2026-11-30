@@ -16,7 +16,7 @@ const STRICT_TRANSPORT_SECURITY = 'max-age=31536000; includeSubDomains'
 
 export const handle: Handle = async ({event, resolve}) => {
     const startedAt = performance.now()
-    const handler = event.route.id === '/search' ? 'sveltekit' : 'hono'
+    const handler = event.route.id === '/search' || event.route.id === '/color' ? 'sveltekit' : 'hono'
 
     try {
         let response: Response

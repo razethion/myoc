@@ -30,6 +30,7 @@ export default defineConfig({
             'apps/backend/src/**/*.test.mjs',
             'apps/backend/src/**/*.test.ts',
             'apps/backend/src/**/*.test.tsx',
+            'apps/web/src/**/*.test.ts',
         ],
         reporters: ['dot'],
         silent: 'passed-only',
