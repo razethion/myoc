@@ -479,10 +479,6 @@ export async function retryImageUploadJob(
         throw new ImageUploadConflictError('Only a failed upload can be retried')
     }
 
-    if ((await countActiveUploadJobs(env.DB, userId)) >= IMAGE_UPLOAD_ACTIVE_JOB_LIMIT) {
-        throw activeUploadJobLimitError()
-    }
-
     await reportPendingImageTaskFailures(env, {jobId})
     const unreportedFailure = await env.DB.prepare(
         `SELECT 1
@@ -517,7 +513,11 @@ export async function retryImageUploadJob(
                 `UPDATE image_upload_jobs
                  SET state = 'queued', generation = generation + 1, last_retry_idempotency_key = ?, result_json = NULL,
                      error_code = NULL, error_message = NULL, deadline_at = ?, updated_at = ?
-                 WHERE id = ? AND user_id = ? AND state = 'failed' AND generation = ?`,
+                 WHERE id = ? AND user_id = ? AND state = 'failed' AND generation = ?
+                      AND (
+                          SELECT COUNT(*) FROM image_upload_jobs AS active
+                          WHERE active.user_id = ? AND active.state IN (${IMAGE_UPLOAD_ACTIVE_STATES_SQL})
+                      ) < ?`,
             )
                 .bind(
                     idempotencyKey,
@@ -526,11 +526,13 @@ export async function retryImageUploadJob(
                     jobId,
                     userId,
                     job.generation,
+                    userId,
+                    IMAGE_UPLOAD_ACTIVE_JOB_LIMIT,
                 )
                 .run()
 
             if (result.meta.changes === 0) {
-                return await concurrentRetryStatus(env.DB, userId, jobId, idempotencyKey)
+                return await retryActivationStatus(env.DB, userId, jobId, idempotencyKey, job.generation)
             }
 
             await publishGalleryJobIfReady(env, jobId, now)
@@ -542,13 +544,27 @@ export async function retryImageUploadJob(
 
     const nowText = toSqlTimestamp(now)
     const nextGeneration = job.generation + 1
+    // Enforce the active-job limit inside the activation UPDATE so concurrent retries cannot exceed the cap.
     const statements: D1PreparedStatement[] = [
         env.DB.prepare(
             `UPDATE image_upload_jobs
              SET state = 'queued', generation = generation + 1, last_retry_idempotency_key = ?, result_json = NULL,
                  error_code = NULL, error_message = NULL, deadline_at = ?, updated_at = ?
-             WHERE id = ? AND user_id = ? AND state = 'failed' AND generation = ?`,
-        ).bind(idempotencyKey, toSqlTimestamp(new Date(now.getTime() + IMAGE_UPLOAD_DEADLINE_MS)), nowText, jobId, userId, job.generation),
+             WHERE id = ? AND user_id = ? AND state = 'failed' AND generation = ?
+                  AND (
+                      SELECT COUNT(*) FROM image_upload_jobs AS active
+                      WHERE active.user_id = ? AND active.state IN (${IMAGE_UPLOAD_ACTIVE_STATES_SQL})
+                  ) < ?`,
+        ).bind(
+            idempotencyKey,
+            toSqlTimestamp(new Date(now.getTime() + IMAGE_UPLOAD_DEADLINE_MS)),
+            nowText,
+            jobId,
+            userId,
+            job.generation,
+            userId,
+            IMAGE_UPLOAD_ACTIVE_JOB_LIMIT,
+        ),
     ]
 
     for (const task of tasks.results) {
@@ -581,11 +597,26 @@ export async function retryImageUploadJob(
     const results = await env.DB.batch(statements)
 
     if ((results as [D1Result, ...D1Result[]])[0].meta.changes === 0) {
-        return await concurrentRetryStatus(env.DB, userId, jobId, idempotencyKey)
+        return await retryActivationStatus(env.DB, userId, jobId, idempotencyKey, job.generation)
     }
 
     await dispatchImageUploadOutbox(env, now)
     return await getImageUploadStatus(env.DB, userId, jobId)
+}
+
+async function retryActivationStatus(
+    db: D1Database,
+    userId: string,
+    jobId: string,
+    idempotencyKey: string,
+    expectedGeneration: number,
+): Promise<ImageUploadStatus> {
+    const current = await getOwnedImageUploadJob(db, userId, jobId)
+    if (current?.last_retry_idempotency_key === idempotencyKey) return statusFromRow(current)
+    if (current?.state === 'failed' && current.generation === expectedGeneration) {
+        throw activeUploadJobLimitError()
+    }
+    throw new ImageUploadConflictError('The image upload retry changed. Reload the upload status and try again.')
 }
 
 async function concurrentRetryStatus(
@@ -774,11 +805,11 @@ export async function reconcileImageUploads(env: Bindings, now = new Date()): Pr
 }
 
 async function countActiveUploadJobs(db: D1Database, userId: string): Promise<number> {
-    const row = await db
+    const count = await db
         .prepare(`SELECT COUNT(*) AS count FROM image_upload_jobs WHERE user_id = ? AND state IN (${IMAGE_UPLOAD_ACTIVE_STATES_SQL})`)
         .bind(userId)
-        .first<{count: number}>()
-    return Number(row?.count ?? 0)
+        .first<number>('count')
+    return Number(count)
 }
 
 function activeUploadJobLimitError(): ImageUploadQuotaError {
@@ -797,6 +828,8 @@ async function uploadLimitError(db: D1Database, userId: string): Promise<ImageUp
 
 async function purgeExpiredTerminalUploadJobs(db: D1Database, now: Date): Promise<void> {
     const cutoff = toSqlTimestamp(new Date(now.getTime() - IMAGE_UPLOAD_TERMINAL_RETENTION_MS))
+    const nowText = toSqlTimestamp(now)
+    const notBefore = toSqlTimestamp(new Date(now.getTime() + IMAGE_CLEANUP_GRACE_MS))
     const expiredJobIds = `
          SELECT jobs.id
          FROM image_upload_jobs AS jobs
@@ -818,6 +851,21 @@ async function purgeExpiredTerminalUploadJobs(db: D1Database, now: Date): Promis
          SELECT sources.id
          FROM image_upload_sources AS sources
          WHERE sources.job_id IN (${expiredJobIds})`
+    // Schedule cleanup for staged sources that never received a cleanup row, so the purge does not orphan R2 objects.
+    // Scheduled rows make those jobs await cleanup, so their rows go on a later pass once the objects are deleted.
+    await db
+        .prepare(
+            `INSERT OR IGNORE INTO image_cleanup_tasks (id, job_id, bucket, object_key, state, not_before, created_at, updated_at)
+             SELECT lower(hex(randomblob(16))), sources.job_id, 'source', sources.object_key, 'pending', ?, ?, ?
+             FROM image_upload_sources AS sources
+             WHERE sources.job_id IN (${expiredJobIds})
+               AND NOT EXISTS (
+                   SELECT 1 FROM image_cleanup_tasks AS cleanup
+                   WHERE cleanup.bucket = 'source' AND cleanup.object_key = sources.object_key
+               )`,
+        )
+        .bind(notBefore, nowText, nowText, cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT)
+        .run()
     await db.batch([
         db.prepare(`DELETE FROM image_queue_outbox WHERE task_id IN (${expiredTaskIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
         db.prepare(`DELETE FROM image_processing_attempts WHERE task_id IN (${expiredTaskIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
@@ -825,7 +873,7 @@ async function purgeExpiredTerminalUploadJobs(db: D1Database, now: Date): Promis
         db.prepare(`DELETE FROM image_upload_parts WHERE source_id IN (${expiredSourceIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
         db.prepare(`DELETE FROM image_upload_sources WHERE job_id IN (${expiredJobIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
         db.prepare(`DELETE FROM image_upload_jobs WHERE id IN (${expiredJobIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
-        db.prepare(`DELETE FROM image_cleanup_tasks WHERE state IN ('done', 'failed') AND updated_at <= ?`).bind(cutoff),
+        db.prepare(`DELETE FROM image_cleanup_tasks WHERE state = 'done' AND updated_at <= ?`).bind(cutoff),
     ])
 }
 
