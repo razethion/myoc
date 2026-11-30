@@ -1,25 +1,46 @@
 <script lang="ts">
+import ColorProfileDetector from '#lib/components/ColorProfileDetector.svelte'
 import Navbar from '#lib/components/Navbar.svelte'
+import {page} from '$app/state'
 import type {PageData} from './$types'
 
 let {data}: {data: PageData} = $props()
 
-const pageTitle = 'How color spaces work'
+const pageTitle = 'Why does my art look different when I upload it?'
+const metaTitle = 'Art colors look weird after uploading? Here’s why! | MyOC'
+const metaDescription =
+    'Your art looked vibrant until you uploaded it. Here’s why colors turn dull or washed out—and how sRGB, Display P3, and export settings can help.'
+const socialImageAlt = 'CIE 1931 chromaticity diagram showing visible colors, wavelengths, and color temperatures'
+let canonicalUrl = $derived(new URL('/color', page.url.origin).toString())
+let socialImageUrl = $derived(new URL('/assets/color-gamut.jpg', page.url.origin).toString())
 </script>
 
 <svelte:head>
-    <title>{pageTitle} | MyOC</title>
-    <meta name="description" content="Learn why artwork can change color after upload, how to choose a color profile, and how MyOC preserves color in gallery images." />
-</svelte:head>
+    <title>{metaTitle}</title>
+    <meta name="description" content={metaDescription} />
+    <meta name="keywords" content="art colors change after upload, washed out artwork, color profiles, sRGB, Display P3, color management" />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    <meta name="application-name" content="MyOC" />
+    <link rel="canonical" href={canonicalUrl} />
 
-{#snippet placeholder(description: string)}
-    <figure class="card my-6 rounded-box border border-dashed border-base-content/30 bg-base-200">
-        <figcaption class="mx-auto grid min-h-36 max-w-lg place-content-center gap-2 p-6 text-center sm:min-h-44">
-            <span class="text-sm font-semibold text-base-content/70">Image placeholder</span>
-            <span>{description}</span>
-        </figcaption>
-    </figure>
-{/snippet}
+    <meta property="og:title" content={metaTitle} />
+    <meta property="og:description" content={metaDescription} />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:site_name" content="MyOC" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:image" content={socialImageUrl} />
+    <meta property="og:image:width" content="693" />
+    <meta property="og:image:height" content="774" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:alt" content={socialImageAlt} />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={metaTitle} />
+    <meta name="twitter:description" content={metaDescription} />
+    <meta name="twitter:image" content={socialImageUrl} />
+    <meta name="twitter:image:alt" content={socialImageAlt} />
+</svelte:head>
 
 <Navbar shell={data.shell} />
 
@@ -27,194 +48,86 @@ const pageTitle = 'How color spaces work'
     <article aria-labelledby="article-title">
         <header class="rounded-box border border-base-300 bg-base-200 p-6 sm:p-10 lg:p-12">
             <h1 id="article-title" class="max-w-3xl text-4xl font-bold tracking-tight sm:text-6xl">{pageTitle}</h1>
-            <p class="mt-4 max-w-2xl text-lg leading-relaxed text-base-content/80 sm:text-xl">
-                Why your art can look different after you post it, what your screen has to do with it, and how to share colors you feel good about.
-            </p>
         </header>
-
-        <div class="mt-9 grid gap-10 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-16">
-            <nav aria-label="On this page" class="self-start border-b border-base-300 pb-6 lg:sticky lg:top-36 lg:border-b-0 lg:pb-0">
-                <h2 class="text-sm font-semibold">On this page</h2>
-                <ul class="mt-3 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-1">
-                    <li><a class="link" href="#after-upload">Why colors shift after upload</a></li>
-                    <li><a class="link" href="#color-spaces">What a color space does</a></li>
-                    <li><a class="link" href="#choose-a-profile">Choose a color profile</a></li>
-                    <li><a class="link" href="#myoc">How MyOC handles color</a></li>
-                </ul>
-            </nav>
-
-            <div class="max-w-prose space-y-12 text-lg leading-relaxed">
-                <section id="after-upload" class="scroll-mt-48 md:scroll-mt-36 space-y-4" aria-labelledby="after-upload-title">
-                    <h2 id="after-upload-title" class="text-2xl font-bold tracking-tight sm:text-3xl">Why colors shift after upload</h2>
-                    <p>
-                        Have you ever uploaded your art to Twitter, Discord, or Toyhouse and thought, “Wait, where did my colors go?”
-                        Maybe the bright orange in your character’s jacket looks flatter in the upload, or the shadows you could see
-                        on your iPad almost disappear on your laptop.
-                    </p>
-                    <p>
-                        That color shift might come down to the color profile you used. A color profile tells apps how to read
-                        the colors in your image. If that profile gets dropped when you export or upload your art, another app might
-                        read the same file differently. That bright orange you picked can end up looking duller than you intended.
-                    </p>
-                    {@render placeholder('Side-by-side screenshots of the same artwork in the drawing app and after upload. Label the areas where the colors shifted.')}
+        <div class="mx-auto mt-9 max-w-prose space-y-12 text-lg leading-relaxed">
+                <section id="after-upload" class="scroll-mt-48 md:scroll-mt-36 space-y-4" aria-labelledby="article-title">
+                    <p>Have you ever uploaded your art to Twitter, Discord, or another app and thought, “Wait, where did my colors go? Why does this look so desaturated?” Maybe the bright orange in your character’s jacket looks flatter after uploading, or the detail in shadows you could see on your iPad practically disappear on your laptop.</p>
+                    <p>That color shift might come down to the color profile you used - or maybe didn’t use! A color profile tells apps how to interpret the colors in your image. If that profile gets dropped when you export or upload your art, or an app can’t interpret it properly, the same image can end up looking different. Your screen matters, too. Even when an app reads the file correctly, another screen might not be able to show all the colors you picked.</p>
+                    <div class="my-6 grid gap-4 sm:grid-cols-3">
+                        <figure class="card overflow-hidden border border-base-300 bg-base-200">
+                            <img src="/assets/color-display-p3.avif" alt="Display P3 original" width="800" height="800" class="aspect-square w-full" />
+                            <figcaption class="p-4 text-sm leading-relaxed">Display P3 original</figcaption>
+                        </figure>
+                        <figure class="card overflow-hidden border border-base-300 bg-base-200">
+                            <img src="/assets/color-srgb-converted.avif" alt="Correctly converted to sRGB" width="800" height="800" class="aspect-square w-full" />
+                            <figcaption class="p-4 text-sm leading-relaxed">Correctly converted to sRGB</figcaption>
+                        </figure>
+                        <figure class="card overflow-hidden border border-base-300 bg-base-200">
+                            <img src="/assets/color-srgb-misinterpreted.avif" alt="P3 opened without color management, then exported as sRGB" width="800" height="800" class="aspect-square w-full" />
+                            <figcaption class="p-4 text-sm leading-relaxed">P3 opened without color management, then exported as sRGB</figcaption>
+                        </figure>
+                    </div>
                 </section>
 
-                <section id="color-spaces" class="scroll-mt-48 md:scroll-mt-36 space-y-4 border-t border-base-300 pt-8" aria-labelledby="color-spaces-title">
-                    <h2 id="color-spaces-title" class="text-2xl font-bold tracking-tight sm:text-3xl">What a color space does</h2>
-                    <p>
-                        A <strong>color space</strong> gives color numbers a meaning. In an RGB image, each pixel mixes red, green,
-                        and blue. The color space defines the red, green, and blue you start with and how those mixtures look.
-                        The range of colors a space can describe is its <strong>gamut</strong>. Think of sRGB as a palette with
-                        enough colors for most web art. Display P3 can describe some stronger reds, oranges, and greens.
-                    </p>
-                    <p>
-                        Take <code class="rounded-field bg-base-200 px-1.5 py-0.5 text-base">#FF0000</code>. It reads as “all red,
-                        zero green, zero blue.” On the web, a CSS hex code refers to sRGB, so that code still means sRGB red on a P3 screen.
-                        Give those same channel values to a Display P3 canvas and you get a different, more saturated red.
-                        A color-managed browser or drawing app uses the image’s profile and the display’s own color information
-                        to show each red as accurately as the screen allows.
-                    </p>
-                    {@render placeholder('Two labeled swatches showing full red in sRGB and Display P3. Include a note that the display’s gamut can limit the visible difference.')}
-                    <h3 class="text-xl font-semibold">What happens when you convert an image?</h3>
-                    <p>
-                        Imagine you’ve painted a jacket in Display P3 and want to share it in sRGB. Your app reads the P3 profile
-                        to find the intended color of each pixel. Then it works out the sRGB numbers that will give you the same
-                        look wherever possible. A muted blue zipper might look the same after conversion even though its numbers change.
-                        If you <strong>assign</strong> sRGB instead, the app keeps the numbers and reads them using a different
-                        profile. That can change even the colors both spaces can show.
-                    </p>
-                    <p>
-                        Now imagine the jacket has two shades of vivid orange, and both are too saturated for sRGB. The app has to
-                        pick oranges that sRGB <em>can</em> describe. The <strong>rendering intent</strong> tells it what to prioritize
-                        when making that choice.
-                    </p>
+                <section id="color-spaces" class="scroll-mt-48 md:scroll-mt-36 space-y-4" aria-labelledby="color-spaces-title">
+                    <h2 id="color-spaces-title" class="text-2xl font-bold tracking-tight sm:text-3xl">What is a color space?</h2>
+                    <p>First, we need to understand what those color numbers actually mean. Displays mix red, green, and blue light to make the colors we see. In an RGB image, each pixel has numbers that describe how much of those three colors to use.</p>
+                    <p>But what even is “red”? How do we decide what “true red” looks like? Not every display produces exactly the same shade, and some screens can show vivid colors that others can’t. Even two monitors of the same model can differ slightly, and display brightness is extremely variable!</p>
+                    <p>A color space gives those numbers a defined meaning. It specifies the red, green, and blue they refer to, along with how the numbers relate to light intensity. Two common color spaces you’ll encounter when making digital art are sRGB and Display P3 (Sometimes called Image P3 in Adobe software).</p>
+                    <p>The range of colors a space can describe is called its gamut. Display P3 has a wider gamut than sRGB: it can describe some stronger reds, oranges, and greens that sRGB can’t.</p>
+                    <p>If you’re used to picking colors with hex codes, you already work with RGB numbers. In an sRGB image, #FF0000 means red at 255, with green and blue at zero. Convert that color to Display P3, and its values become approximately red at 234, green at 51, and blue at 35. The numbers change so that the intended color stays the same.</p>
+                    <div class="my-6 grid gap-4 sm:grid-cols-2">
+                        <figure class="card overflow-hidden border border-base-300 bg-base-200">
+                            <img src="/assets/color-swatch-p3.avif?v=green" alt="#00FF01 rendered as P3" width="320" height="180" class="aspect-video w-full" />
+                            <figcaption class="p-4 text-sm leading-relaxed">#00FF01 rendered as P3<span class="mt-2 block">Some users may not be able to see this color accurately.</span></figcaption>
+                        </figure>
+                        <figure class="card overflow-hidden border border-base-300 bg-base-200">
+                            <img src="/assets/color-swatch-srgb.avif?v=green" alt="#00FF01 rendered as sRGB" width="320" height="180" class="aspect-video w-full" />
+                            <figcaption class="p-4 text-sm leading-relaxed">#00FF01 rendered as sRGB</figcaption>
+                        </figure>
+                        <figure class="card overflow-hidden border border-base-300 bg-base-200">
+                            <img src="/assets/color-swatch-converted.avif?v=green" alt="Display P3 green correctly converted to sRGB" width="320" height="180" class="aspect-video w-full" />
+                            <figcaption class="p-4 text-sm leading-relaxed">Display P3 green correctly converted to sRGB</figcaption>
+                        </figure>
+                        <figure class="card overflow-hidden border border-base-300 bg-base-200">
+                            <img src="/assets/color-swatch-simulated.avif?v=green" alt="#87F570 rendered as sRGB (simulated saturation loss)" width="320" height="180" class="aspect-video w-full" />
+                            <figcaption class="p-4 text-sm leading-relaxed">#87F570 rendered as sRGB (simulated saturation loss)</figcaption>
+                        </figure>
+                    </div>
+                    <p>Keep the original numbers (255, 0, 0) but interpret them as Display P3 instead, and you get a different, more saturated red. The numbers alone aren’t enough; you also need to know which color space they belong to. That’s where a color profile comes in. An image’s embedded profile tells an app how to interpret its color numbers. A display profile describes how a particular screen reproduces color. A color-managed app uses those two profiles together to work out how to show your image as accurately as the screen allows.</p>
+                    <p>Calibration helps adjust a display toward chosen targets, such as brightness and white point. Profiling measures how it actually displays color. Together, they help give you a consistent screen to work on, although they can’t make a display show colors beyond its physical limits. While your computer monitor or drawing tablet might be capable of displaying 100% of the P3 color space, it might not actually be calibrated properly. Many cheap computer monitors tend to have a blue or green hue cast, which you’d want to correct for.</p>
+                    <p>There’s many different products on the market that allow you to calibrate your displays; Datacolor, x-rite, and Calibrite all make reliable display calibration products; just make sure you buy one that’s compatible with your monitor.</p>
+                    <p>There’s many other factors that can affect what colors look like on your display. The actual display technology itself is a big one - like having a backlit IPS display, or an OLED display. But brightness, color temperature, white point, glare, and even what angle you’re looking at your screen from all matter when it comes to how you see color. Additionally, having settings like night shift or true tone on can impact how you’re seeing colors.</p>
+                    <p>File type matters too! While basically all modern formats natively support embedded color profiles (also called ICC profiles), there’s a few exemptions. GIFs “technically” support this, but most websites do not interpret it properly, and you shouldn’t rely on it. It’s best to make GIFs in sRGB. BMP has versions, and only V5 BMPs support ICC profiles. Again, don’t expect a website to automatically work with these. And finally, SVGs are CSS color definitions, which are going to make color interpretation much more difficult.</p>
+                    <p>So, in one paragraph: Some displays are capable of emitting more vibrant colors than others. An iPad pro can display many more colors than a cheap chromebook can. Color spaces allow you to ensure that the colors in your art is interpreted the same everywhere.</p>
+                </section>
+
+                <section id="choose-a-profile" class="scroll-mt-48 md:scroll-mt-36 space-y-4" aria-labelledby="choose-a-profile-title">
+                    <h2 id="choose-a-profile-title" class="text-2xl font-bold tracking-tight sm:text-3xl">So why does my art get desaturated? How do I fix it?</h2>
+                    <ColorProfileDetector />
+                    <p>Typically, this happens for two reasons. If your software exported your artwork without an embedded color profile, the W3C standard is that the image should be interpreted as sRGB. If the image was drawn in a color space outside of sRGB, then the colors will convert improperly. The second reason this can happen is usually due to conversion and compression. When you upload an image to a website, they might generate multiple copies of it. Some modern websites generate over a dozen of them, for different rendering sizes. If the backend software that compresses and converts the image doesn’t take into account the color space of the image, the conversion can cause the image to display differently.</p>
+                    <p>If you’re a digital artist, doing commissions online and selling those products to people who will also use them online, always working in sRGB is a good starting point. Choose it for your canvas and leave the color profile embedded when you export. If you do that, you’ll basically never end up with weird color rendering issues. sRGB already contains a very wide color gamut that you’ll be happy with. However, if you find yourself wanting more, using a common profile like P3 is totally acceptable, if you export the images using the correct settings.</p>
+                    <p>Already have a Display P3 painting you love? Keep the original, convert a copy to sRGB, and check the brightest colors and smoothest gradients in that copy before you post.</p>
+                    <p>How to change the profile on all the major software section goes here</p>
+                    <p>When converting your artwork to another color space, you may be asked what “rendering intent” to use. This is most commonly seen when printing, because printers are generally highly restricted in what colors they can actually produce (all of this color jargon applies to printers too! Even your paper has a color profile! If you print your art yourself, you should look further into this!)</p>
+                    <p>Because color spaces aren’t 1:1, we have to decide what to do with out-of-gamut colors. For example, the brightest P3 red is far outside of sRGB’s color space. We decide how to interpret that using one of these four rendering intents:</p>
                     <ul class="list-disc space-y-3 pl-6">
-                        <li>
-                            <strong>Relative colorimetric</strong> generally keeps the colors that already fit. It might bring both
-                            vivid oranges down to a similar, less saturated orange. The zipper stays close to the original, but the
-                            difference between the jacket’s two shades can get harder to see. When different colors collapse to the same
-                            limit, that’s called <strong>clipping</strong>.
-                        </li>
-                        <li>
-                            <strong>Perceptual</strong> can shift colors that already fit, too. It might tone down a whole stretch of
-                            oranges so that the jacket’s highlight still looks stronger than the fabric around it. A few colors may
-                            shift a little more, but you can keep more of the visible steps in a gradient.
-                        </li>
+                        <li>Relative Colorimetric: Aims to preserve colors that already fit in the destination space, while adjusting for difference in white point. Out-of-gamut colors are brought within the available range. Two P3 vivid oranges might turn into the same orange in sRGB after conversion, making it harder to distinguish. This concept is called clipping.</li>
+                        <li>Perceptual: Aims to prioritize the overall appearance of the image, and the relationship of colors to eachother. Where supported, it can adjust colors that already fit as well, to make room for those that don’t. Two P3 vivid oranges might turn into two sRGB oranges, if it can also desaturate surrounding oranges so the highlight remains distinct. Individual colors may change more, but their relationships can be better preserved. It can be useful when converting artwork with many out-of-gamut colors or subtle gradients - however, perceptual may offer no difference when converting common profiles due to limitations in the profiles.</li>
+                        <li>Saturation: Aims to preserve vividness over precise color matching. It can change huge and lightness to maintain strong colorful results. This is best used when printing charts and graphics, for when you just want punchy colors instead of absolute accuracy.</li>
+                        <li>Absolute Colorimetric: Aims to preserve measurable colors, including the source’s whitepoint, rather than adapting to the whitepoint at the destination. Its main use is proofing: simulating how something will look under specific output conditions. For example, a print preview might show the cream color of the intended paper instead of treating the paper as neutral white. It still can’t reproduce colors outside the destination’s gamut, and it generally isn’t needed when preparing artwork for ordinary online viewing.</li>
                     </ul>
-                    <p>
-                        Exactly how the colors shift depends on the app and profiles. If your app lets you preview both intents,
-                        look at the areas that matter to you, like the edge of a highlight or the steps in a gradient.
-                    </p>
-                    {@render placeholder('Three crops of a jacket with a vivid orange gradient. Label the Display P3 original and the two sRGB conversions, and point out where neighboring shades merge or stay distinct.')}
-                    <h3 class="text-xl font-semibold">Why the same file looks different on two screens</h3>
-                    <p>
-                        A file’s gamut is the range it can <em>describe</em>. A display’s gamut is the range it can actually
-                        <em>show</em>. Apple uses P3 widely across its recent iPhones, iPads, and Macs. For example, the iPhone 17,
-                        iPad Air, and MacBook Air all list wide color (P3). That helps explain why an orange you picked on an iPad
-                        may look more vivid there than on a screen that mainly covers sRGB. Check the specs for your model,
-                        since coverage varies.
-                    </p>
-                    <p>
-                        <strong>OLED</strong> pixels make their own light and can turn off for black. That can make a night scene feel
-                        deeper, even when the screen is showing the same palette. <strong>IPS</strong> is a type of LCD that uses a
-                        backlight and color filters. Different backlights and filters produce different gamuts. For example, the OLED
-                        iPhone 17 and the IPS iPad Air both support P3. The panel type tells you how a screen makes light. Gamut
-                        coverage tells you how much of a color space it can show.
-                    </p>
-                    <p>
-                        Two screens with similar gamut coverage can still look different. Brightness changes how light and dark
-                        areas feel, and a screen with a warm <strong>white point</strong> (the shade of white it shows) can make a
-                        neutral gray look creamy. Night Shift warms the screen, and True Tone changes the display to suit the room’s
-                        lighting. Glare can make subtle shadow details harder to see. Those differences can happen with the exact
-                        same file open on both devices.
-                    </p>
-                    <p class="text-sm text-base-content/75">
-                        <a class="link" href="https://www.w3.org/TR/css-color-4/#predefined">W3C guide to RGB color spaces</a>,
-                        <a class="link" href="https://www.color.org/specifications/ICC.1-2022-05.pdf">ICC guide to rendering intents (PDF)</a>,
-                        and <a class="link" href="https://www.eizo.com/library/basics/oled/">EIZO’s guide to OLED and LCD</a>.
-                        Apple display specs for <a class="link" href="https://www.apple.com/iphone-17/specs/">iPhone 17</a>,
-                        <a class="link" href="https://www.apple.com/ipad-air/specs/">iPad Air</a>, and
-                        <a class="link" href="https://www.apple.com/macbook-air/specs/">MacBook Air</a>.
-                    </p>
+                    <p>For an sRGB copy intended to be shared online, we always recommend using Relative Colorimetric with Black Point Compensation enabled. That setting helps account for differences in the darkest tones the source and destination can reproduce.</p>
                 </section>
 
-                <section id="choose-a-profile" class="scroll-mt-48 md:scroll-mt-36 space-y-4 border-t border-base-300 pt-8" aria-labelledby="choose-a-profile-title">
-                    <h2 id="choose-a-profile-title" class="text-2xl font-bold tracking-tight sm:text-3xl">Choose a color profile</h2>
-                    <p>
-                        <strong>If you make art for the web, sRGB is a good starting point.</strong> Choose it for your canvas
-                        and leave the color profile embedded when you export, if your app offers that option. Already have a
-                        Display P3 painting you love? Keep the original, convert a copy to sRGB, and check the brightest colors
-                        and smoothest gradients in that copy before you post.
-                    </p>
-                    <p>
-                        Procreate on compatible iPads can default to Display P3 for the Screen Size preset. To make an sRGB
-                        canvas, open the Gallery, tap <strong>+</strong>, then tap the custom canvas icon. Open
-                        <strong>Color profile</strong> and choose <strong>sRGB IEC61966-2.1</strong>.
-                    </p>
-                    {@render placeholder('Screenshot of Procreate’s Custom Canvas settings on iPad with the Color profile tab open and sRGB IEC61966-2.1 selected.')}
-                    <h3 class="text-xl font-semibold">Give your monitor or drawing tablet a reliable baseline</h3>
-                    <p>
-                        If your drawing screen makes everything look blue, you might warm up your art to compensate.
-                        On another screen, the finished piece may then look too yellow. <strong>Calibration</strong> adjusts a
-                        screen toward a target, such as a set brightness and a neutral-looking white. <strong>Profiling</strong>
-                        measures how the screen actually shows colors so that color-managed apps can account for it.
-                    </p>
-                    <ol class="list-decimal space-y-3 pl-6">
-                        <li>
-                            <strong>Start with steady lighting and settings.</strong> Reduce glare, set a comfortable brightness,
-                            and turn off vivid presets and automatic changes like Night Shift or True Tone while judging color.
-                            Compatible iPad Pro models have a Reference Mode for color checks.
-                        </li>
-                        <li>
-                            <strong>Measure each screen you draw or review on if your setup supports it.</strong> A colorimeter is
-                            a small sensor that reads patches of color on your screen. Its software can guide the adjustments and
-                            create an ICC display profile. Use the profile for the screen it was made for. Your main monitor and
-                            your pen display each need their own measurements, and it helps to recheck them over time.
-                        </li>
-                        <li>
-                            <strong>Check your exported copy on another device.</strong> Look for the details you’d miss most,
-                            such as two similar skin tones or a line that disappears into a shadow. Calibration gives you a
-                            consistent screen to make decisions on. Each viewer’s screen still has its own limits and settings.
-                        </li>
-                    </ol>
-                    {@render placeholder('Photo of a colorimeter measuring a pen display, with a screenshot showing which display profile is assigned to the pen display and which is assigned to the monitor.')}
-                    <h3 class="text-xl font-semibold">If you’re printing your work</h3>
-                    <p>
-                        Print usually takes more planning. A screen makes light, while ink on paper reflects it. A glowing green
-                        that looks great on your tablet may come out softer on matte paper. Ask your print shop which profile and
-                        file format it expects. If it supplies a printer profile, your app’s <strong>soft proof</strong> can
-                        simulate the print on your screen so you can spot changes before ordering.
-                    </p>
-                    <p class="text-sm text-base-content/75">
-                        <a class="link" href="https://help.procreate.com/procreate/handbook/colors/colors-profiles">Procreate’s guide to color profiles</a>,
-                        <a class="link" href="https://www.color.org/displaycalibration/">ICC’s display calibration guide</a>,
-                        <a class="link" href="https://101.wacom.com/userhelp/en/ColorManager.htm">Wacom’s pen display calibration guide</a>,
-                        and <a class="link" href="https://support.apple.com/en-us/111792">Apple’s guide to Reference Mode</a>.
-                    </p>
-                </section>
-
-                <section id="myoc" class="scroll-mt-48 md:scroll-mt-36 space-y-4 border-t border-base-300 pt-8" aria-labelledby="myoc-title">
+                <section id="myoc" class="scroll-mt-48 md:scroll-mt-36 space-y-4" aria-labelledby="myoc-title">
                     <h2 id="myoc-title" class="text-2xl font-bold tracking-tight sm:text-3xl">How MyOC handles color</h2>
-                    <p>
-                        <strong>Your gallery original.</strong> If you upload a Display P3 PNG with its profile embedded, MyOC
-                        keeps that file and profile. If an RGB PNG arrives with no color information, MyOC adds an sRGB tag and
-                        leaves the pixel values alone. The tag tells the browser how to read the numbers that are already there.
-                    </p>
-                    <p>
-                        <strong>The gallery preview.</strong> MyOC makes a smaller AVIF for browsing. Still previews can preserve
-                        recognized embedded ICC profiles, including sRGB, Display P3, Rec. 2020, BT.601 (525- and 625-line),
-                        and BT.470 M. If you upload a file tagged Adobe RGB or ProPhoto RGB, for example, MyOC preserves the
-                        gallery original and converts the still preview to sRGB.
-                    </p>
-                    <p>
-                        <strong>When the profile is missing.</strong> The still preview encoder uses sRGB when it receives a file
-                        without an embedded ICC profile. If an export dropped the profile from a P3 painting, the preview can
-                        read those P3 numbers as sRGB and make a vivid red look flatter. To share that painting in P3, export
-                        it again with the Display P3 profile embedded. For an sRGB copy, convert it to sRGB before exporting.
-                    </p>
-                    {@render placeholder('A MyOC gallery screenshot beside the original Display P3 export, with the preview and original labeled.')}
+                    <p>MyOC aims to preserve your artwork’s intended colors while keeping gallery browsing fast. We store gallery originals in their uploaded format without recompressing or converting their image pixels, and retain their existing embedded color information. Use “Download original” to retrieve the stored gallery original.</p>
+                    <p>For eligible RGB PNGs that contain no color-space information, MyOC adds an sRGB tag without changing the pixel data. This change is non-destructive and only changes metadata in the file. PNGs that already declare color information are left unchanged. This tag tells the browser how to interpret the existing numbers; it cannot recover a missing profile. If your artwork was created in Display P3 but exported without its color information, MyOC cannot reliably identify that from the pixels alone. We therefore assume sRGB, consistent with the W3C requirement for interpreting untagged images on the web.</p>
+                    <p>For gallery browsing, MyOC generates a smaller AVIF preview and, where needed, a blurred version for NSFW content. Still previews preserve recognized embedded ICC profiles, including sRGB, Display P3, Rec. 2020, BT.601 (525- and 625-line), and BT.470 M. Other valid embedded profiles, including Adobe RGB and ProPhoto RGB, are converted to sRGB for the preview. This is a compatibility choice in our current preview pipeline. Colors outside sRGB may change during that conversion, while the gallery original retains its profile.</p>
+                    <p>GIFs use a separate preview pipeline. When possible, animated GIFs receive animated AVIF previews; otherwise, they receive a still preview. The animated preview path assumes sRGB rather than preserving and interpreting an embedded GIF profile, so export GIFs in sRGB for predictable results. The original GIF remains unchanged.</p>
+                    <p>Previews are resized and compressed, so they may differ slightly from the original even when their color profile is preserved. Your browser and display also affect the final appearance: a screen cannot reproduce colors outside its own gamut.</p>
                 </section>
-            </div>
         </div>
     </article>
 </main>
