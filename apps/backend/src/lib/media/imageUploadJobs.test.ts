@@ -2009,6 +2009,50 @@ describe('image upload jobs', () => {
         expect(await countRows('image_upload_sources')).toBe(0)
         expect(await queryAll<{state: string}>('SELECT state FROM image_cleanup_tasks', [], db)).toEqual([{state: 'done'}])
     })
+    it('deletes expired jobs only after every staged source has a cleanup row', async () => {
+        await seedUser({id: 'user-1'})
+        const {env} = createEnv()
+        await db.batch([
+            db.prepare(
+                `WITH RECURSIVE seq(n) AS (
+                     SELECT 1
+                     UNION ALL
+                     SELECT n + 1 FROM seq WHERE n < 51
+                 )
+                 INSERT INTO image_upload_jobs (
+                     id, user_id, target_type, target_id, state, idempotency_key, request_json, deadline_at, created_at, updated_at
+                 )
+                 SELECT 'bulk-' || n, 'user-1', 'user_profile', 'user-1', 'failed', 'bulk-key-' || n,
+                        '{"kind":"user-profile"}', '2026-09-04 12:15:00', '2026-08-01 00:00:00', '2026-08-20 00:00:00'
+                 FROM seq`,
+            ),
+            db.prepare(
+                `WITH RECURSIVE seq(n) AS (
+                     SELECT 1
+                     UNION ALL
+                     SELECT n + 1 FROM seq WHERE n < 51
+                 )
+                 INSERT INTO image_upload_sources (
+                     id, job_id, state, object_key, content_type, created_at, updated_at
+                 )
+                 SELECT 'bulk-src-' || n, 'bulk-' || n, 'ready', 'image-sources/bulk-' || n || '.png', 'image/png',
+                        '2026-08-01 00:00:00', '2026-08-20 00:00:00'
+                 FROM seq`,
+            ),
+        ])
+
+        await reconcileImageUploads(env, now)
+
+        expect(await countRows('image_upload_jobs')).toBe(51)
+        expect(await countRows('image_upload_sources')).toBe(51)
+        expect(await countRows('image_cleanup_tasks')).toBe(50)
+
+        await reconcileImageUploads(env, now)
+
+        expect(await countRows('image_upload_jobs')).toBe(51)
+        expect(await countRows('image_upload_sources')).toBe(51)
+        expect(await countRows('image_cleanup_tasks')).toBe(51)
+    })
 
     it('keeps terminal upload jobs within retention or awaiting cleanup', async () => {
         await seedUser({id: 'user-1'})

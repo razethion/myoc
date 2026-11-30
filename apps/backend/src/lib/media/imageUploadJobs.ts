@@ -830,7 +830,7 @@ async function purgeExpiredTerminalUploadJobs(db: D1Database, now: Date): Promis
     const cutoff = toSqlTimestamp(new Date(now.getTime() - IMAGE_UPLOAD_TERMINAL_RETENTION_MS))
     const nowText = toSqlTimestamp(now)
     const notBefore = toSqlTimestamp(new Date(now.getTime() + IMAGE_CLEANUP_GRACE_MS))
-    const expiredJobIds = `
+    const expiredJobSelection = `
          SELECT jobs.id
          FROM image_upload_jobs AS jobs
          WHERE jobs.state IN ('ready', 'failed', 'canceled')
@@ -840,17 +840,34 @@ async function purgeExpiredTerminalUploadJobs(db: D1Database, now: Date): Promis
                FROM image_cleanup_tasks AS cleanup
                WHERE cleanup.job_id = jobs.id
                  AND cleanup.state = 'pending'
+           )`
+    const expiredJobIds = `${expiredJobSelection}
+         ORDER BY jobs.updated_at, jobs.id
+         LIMIT ?`
+    // Every statement re-evaluates its subquery, so scheduling cleanup for the first page shifts the LIMIT window.
+    // Deleting from the shifted window would purge later jobs whose staged sources have no cleanup row and orphan
+    // their R2 objects, so deletions use this stricter set: every staged source must already have a cleanup row.
+    const deletableJobIds = `${expiredJobSelection}
+           AND NOT EXISTS (
+               SELECT 1
+               FROM image_upload_sources AS staged
+               WHERE staged.job_id = jobs.id
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM image_cleanup_tasks AS tracked
+                     WHERE tracked.bucket = 'source' AND tracked.object_key = staged.object_key
+                 )
            )
          ORDER BY jobs.updated_at, jobs.id
          LIMIT ?`
     const expiredTaskIds = `
          SELECT tasks.id
          FROM image_processing_tasks AS tasks
-         WHERE tasks.job_id IN (${expiredJobIds})`
+         WHERE tasks.job_id IN (${deletableJobIds})`
     const expiredSourceIds = `
          SELECT sources.id
          FROM image_upload_sources AS sources
-         WHERE sources.job_id IN (${expiredJobIds})`
+         WHERE sources.job_id IN (${deletableJobIds})`
     // Schedule cleanup for staged sources that never received a cleanup row, so the purge does not orphan R2 objects.
     // Scheduled rows make those jobs await cleanup, so their rows go on a later pass once the objects are deleted.
     await db
@@ -869,10 +886,10 @@ async function purgeExpiredTerminalUploadJobs(db: D1Database, now: Date): Promis
     await db.batch([
         db.prepare(`DELETE FROM image_queue_outbox WHERE task_id IN (${expiredTaskIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
         db.prepare(`DELETE FROM image_processing_attempts WHERE task_id IN (${expiredTaskIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
-        db.prepare(`DELETE FROM image_processing_tasks WHERE job_id IN (${expiredJobIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
+        db.prepare(`DELETE FROM image_processing_tasks WHERE job_id IN (${deletableJobIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
         db.prepare(`DELETE FROM image_upload_parts WHERE source_id IN (${expiredSourceIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
-        db.prepare(`DELETE FROM image_upload_sources WHERE job_id IN (${expiredJobIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
-        db.prepare(`DELETE FROM image_upload_jobs WHERE id IN (${expiredJobIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
+        db.prepare(`DELETE FROM image_upload_sources WHERE job_id IN (${deletableJobIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
+        db.prepare(`DELETE FROM image_upload_jobs WHERE id IN (${deletableJobIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
         db.prepare(`DELETE FROM image_cleanup_tasks WHERE state = 'done' AND updated_at <= ?`).bind(cutoff),
     ])
 }
