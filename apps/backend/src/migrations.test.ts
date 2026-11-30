@@ -118,3 +118,60 @@ describe('migration 0037_enforce_case_insensitive_usernames', () => {
         )
     })
 })
+
+describe('migration 0041_toyhouse_import_items_media_set_null', () => {
+    const setNullIndex = migrations.findIndex((migration) => migration.name.includes('0041_toyhouse_import_items_media_set_null'))
+    const setNullMigration = migrations[setNullIndex]
+
+    if (!setNullMigration) {
+        throw new Error('Expected TEST_MIGRATIONS to contain 0041_toyhouse_import_items_media_set_null')
+    }
+
+    beforeEach(async () => {
+        await reset()
+    })
+
+    it('clears the media link instead of deleting the import item', async () => {
+        await applyD1Migrations(testDb, migrations.slice(0, setNullIndex))
+
+        await testDb.batch([
+            insertUser('aaaaaaaa-0000-4000-8000-000000000000', 'importer', '2026-01-01 00:00:00'),
+            testDb.prepare(
+                `INSERT INTO characters (id, size_chart_id, user_id, name, profile_image_key, sort_order, description, height_chart_json, created_at, updated_at)
+                 VALUES ('cccccccc-0000-4000-8000-000000000000', X'000000000000', 'aaaaaaaa-0000-4000-8000-000000000000', 'Char', 'char-profile', 0, '', '', '2026-01-01 00:00:00', '2026-01-01 00:00:00')`,
+            ),
+            testDb.prepare(
+                `INSERT INTO character_media (id, character_id, user_id, sfw_image_key, created_at, updated_at)
+                 VALUES ('mmmmmmmm-0000-4000-8000-000000000000', 'cccccccc-0000-4000-8000-000000000000', 'aaaaaaaa-0000-4000-8000-000000000000', 'media-sfw.png', '2026-01-01 00:00:00', '2026-01-01 00:00:00')`,
+            ),
+            testDb.prepare(
+                `INSERT INTO toyhouse_import_jobs (id, user_id, status, total_images)
+                 VALUES ('jjjjjjjj-0000-4000-8000-000000000000', 'aaaaaaaa-0000-4000-8000-000000000000', 'complete', 1)`,
+            ),
+            testDb.prepare(
+                `INSERT INTO toyhouse_import_items (
+                    id, job_id, user_id, character_id, toyhouse_character_id, toyhouse_image_url,
+                    import_mode, rating, status, media_id, error, sort_order
+                ) VALUES (
+                    'iiiiiiii-0000-4000-8000-000000000000', 'jjjjjjjj-0000-4000-8000-000000000000',
+                    'aaaaaaaa-0000-4000-8000-000000000000', 'cccccccc-0000-4000-8000-000000000000',
+                    'th-char', 'https://example.test/image.png', 'existing', 'sfw', 'imported',
+                    'mmmmmmmm-0000-4000-8000-000000000000', '', 0
+                )`,
+            ),
+        ])
+
+        await applyD1Migrations(testDb, [setNullMigration])
+
+        await testDb.prepare(`DELETE FROM character_media WHERE id = 'mmmmmmmm-0000-4000-8000-000000000000'`).run()
+
+        // The import item survives its media deletion with a cleared media link.
+        expect(
+            await queryAll<{status: string; media_id: string | null}>(
+                'SELECT status, media_id FROM toyhouse_import_items WHERE id = ?',
+                ['iiiiiiii-0000-4000-8000-000000000000'],
+                testDb,
+            ),
+        ).toEqual([{status: 'imported', media_id: null}])
+    })
+})

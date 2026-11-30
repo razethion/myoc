@@ -181,15 +181,16 @@ function quotaGuard(): string {
 }
 
 async function uploadCounts(db: D1Database, userId: string, windowText: string): Promise<{activeCount: number; recentCount: number}> {
-    const [active, recent] = await db.batch([
+    const countResult = (result: D1Result): number => (result.results[0] as {count: number}).count
+    const [active, recent] = (await db.batch([
         db
             .prepare(`SELECT COUNT(*) AS count FROM image_upload_jobs WHERE user_id = ? AND state IN ${IMAGE_UPLOAD_ACTIVE_STATE_LIST}`)
             .bind(userId),
         db.prepare(`SELECT COUNT(*) AS count FROM image_upload_jobs WHERE user_id = ? AND created_at >= ?`).bind(userId, windowText),
-    ])
+    ])) as [D1Result, D1Result]
     return {
-        activeCount: (active?.results[0] as {count: number} | undefined)?.count ?? 0,
-        recentCount: (recent?.results[0] as {count: number} | undefined)?.count ?? 0,
+        activeCount: countResult(active),
+        recentCount: countResult(recent),
     }
 }
 

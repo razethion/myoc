@@ -5046,6 +5046,27 @@ describe('character media uploads', () => {
         expect(toyhouseResponse.status).toBe(429)
     })
 
+    it('returns the burst retry window when the identity burst limiter denies an upload request', async () => {
+        const sessionToken = 'session-token'
+        const csrfToken = await createCsrfToken(sessionToken)
+        await seedCurrentUser(sessionToken)
+        const limitedEnv = {...requestEnv(db), UPLOAD_IDENTITY_BURST_RATE_LIMITER: createMockRateLimit(false)}
+
+        const response = await apiRoutes.request(
+            'https://example.com/characters/toyhouse-import-items/item-id/complete',
+            {
+                method: 'POST',
+                body: JSON.stringify({}),
+                headers: {cookie: `myoc_session=${sessionToken}`, 'content-type': 'application/json', 'x-csrf-token': csrfToken},
+            },
+            limitedEnv,
+            testExecutionContext,
+        )
+
+        expect(response.status).toBe(429)
+        expect(response.headers.get('Retry-After')).toBe('10')
+    })
+
     it('rejects an asynchronous gallery completion when the account job cap is reached', async () => {
         const sessionToken = 'session-token'
         const mediaBucket = createMockR2Bucket()
@@ -7794,6 +7815,51 @@ describe('character media uploads', () => {
                 db,
             ),
         ).toEqual({status: 'imported', media_id: media.id})
+    })
+
+    it('does not skip a Toyhou.se import item whose linked media no longer exists', async () => {
+        const sessionToken = 'session-token'
+        const mediaBucket = createMockR2Bucket()
+        const character = createCharacterRecord()
+        const media = createMediaRecord({character_id: character.id})
+        await seedCurrentUser(sessionToken)
+        await seedCharacterRecord(character)
+        await seedMediaRecord(media)
+        await seedToyhouseImport({itemStatus: 'imported', jobStatus: 'complete', mediaId: media.id})
+        await db.prepare('DELETE FROM character_media WHERE id = ?').bind(media.id).run()
+
+        const response = await completeToyhouseImportItem('toyhouse-import-item', {}, db, {
+            mediaBucket,
+            sessionToken,
+            csrfToken: await createCsrfToken(sessionToken),
+        })
+
+        if (response.status !== 400) throw new Error('RESPFULL=' + response.status + ' ' + (await response.text()))
+        expect(await response.json()).toEqual({error: 'Media id is required'})
+    })
+
+    it('re-validates a Toyhou.se import item whose linked media id belongs to another user', async () => {
+        const sessionToken = 'session-token'
+        const mediaBucket = createMockR2Bucket()
+        const character = createCharacterRecord()
+        const media = createMediaRecord({character_id: character.id})
+        await seedCurrentUser(sessionToken)
+        await seedCharacterRecord(character)
+        await seedMediaRecord(media)
+        await seedToyhouseImport({itemStatus: 'imported', jobStatus: 'complete', mediaId: media.id})
+        await seedOtherUser()
+        await seedCharacter({id: 'other-character', userId: 'other-user', name: 'Other Character'}, db)
+        await seedMediaRecord(createMediaRecord({id: 'foreign-media-id', user_id: 'other-user', character_id: 'other-character'}))
+        await db.prepare('UPDATE toyhouse_import_items SET media_id = ?').bind('foreign-media-id').run()
+
+        const response = await completeToyhouseImportItem('toyhouse-import-item', {}, db, {
+            mediaBucket,
+            sessionToken,
+            csrfToken: await createCsrfToken(sessionToken),
+        })
+
+        if (response.status !== 400) throw new Error('RESPFULL=' + response.status + ' ' + (await response.text()))
+        expect(await response.json()).toEqual({error: 'Media id is required'})
     })
 
     it('initializes chunked replacement uploads for existing media', async () => {
