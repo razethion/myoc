@@ -153,10 +153,10 @@ let socialImageUrl = $derived(new URL('/assets/color-gamut.jpg', page.url.origin
                         <details class="collapse collapse-arrow border border-base-300 bg-base-200">
                             <summary class="collapse-title font-semibold">FireAlpaca</summary>
                             <div class="collapse-content space-y-3">
-                                <p>Open <strong>File → New</strong> and select the <strong>Color</strong> tab. Under <strong>RGB Profile</strong>, select an <strong>sRGB</strong> ICC profile before creating the image.</p>
+                                <p>Open <strong>File → New</strong> and choose an available <strong>Standard</strong>, <strong>Comic</strong>, or <strong>Animation</strong> tab. Under <strong>RGB Profile</strong>, select an <strong>sRGB</strong> ICC profile before creating the image.</p>
                                 <figure class="space-y-2">
                                     <a href="/assets/color-settings-firealpaca.avif" class="block">
-                                        <img src="/assets/color-settings-firealpaca.avif" alt="FireAlpaca’s new canvas dialog, with an arrow pointing to Select RGB Profile on the Color tab." width="403" height="652" loading="lazy" class="mx-auto h-auto w-full max-w-sm rounded-box" />
+                                        <img src="/assets/color-settings-firealpaca.avif" alt="FireAlpaca’s new canvas dialog, with an arrow pointing to Select RGB Profile." width="403" height="652" loading="lazy" class="mx-auto h-auto w-full max-w-sm rounded-box" />
                                     </a>
                                     <figcaption class="text-sm"><a class="link" href="https://firealpaca.com/download/">FireAlpaca’s color management release notes</a></figcaption>
                                 </figure>
