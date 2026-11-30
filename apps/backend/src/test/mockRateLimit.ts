@@ -20,3 +20,13 @@ export function createAllowingAuthRateLimits(): Pick<
         AUTH_CHALLENGE_RATE_LIMITER: createMockRateLimit(),
     }
 }
+
+export function createAllowingImageUploadRateLimits(): Pick<
+    Env,
+    'IMAGE_UPLOAD_NETWORK_RATE_LIMITER' | 'IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER'
+> {
+    return {
+        IMAGE_UPLOAD_NETWORK_RATE_LIMITER: createMockRateLimit(),
+        IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER: createMockRateLimit(),
+    }
+}
