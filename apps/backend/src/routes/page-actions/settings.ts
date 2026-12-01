@@ -1,7 +1,6 @@
 import {hash} from 'bcryptjs'
 import type {Context} from 'hono'
 import {Hono} from 'hono'
-import {z} from 'zod'
 import {
     type CurrentUser,
     getCurrentUser,
@@ -9,15 +8,13 @@ import {
     normalizeCredential,
     revokeOtherSessionsStatement,
     SESSION_STILL_ACTIVE,
-    toSqlTimestamp,
     type UserRecord,
 } from '../../lib/auth/session'
 import {STEP_UP_REQUIRED_ERROR, stepUpRequiredResponse} from '../../lib/auth/stepUp'
 import {csrfProtection} from '../../lib/http/csrf'
 import {jsonResponse} from '../../lib/http/jsonResponse'
-import {safeLocalRedirectPath} from '../../lib/http/redirect'
 import {readFormDataUpTo, readJsonUpTo} from '../../lib/http/requestBody'
-import {ErrorResponseSchema, OkResponseSchema, responseSchema} from '../../lib/http/responseSchemas'
+import {ErrorResponseSchema, OkResponseSchema} from '../../lib/http/responseSchemas'
 import {FIXED_SOCIAL_LINKS, type UserSocialLink} from '../../lib/socialLinks'
 import type {Bindings} from '../../types/bindings'
 
@@ -35,8 +32,6 @@ type UpdateUserRequest = {
     [key: string]: unknown
 }
 
-type PasskeyPromptChoice = 'setup' | 'later'
-
 type SettingsUpdate = {
     email: string
     username: string
@@ -51,16 +46,9 @@ type ParsedRequest<T> = {body: T} | {tooLarge: true}
 const PASSWORD_HASH_ROUNDS = 10
 const BIO_MAX_LENGTH = 255
 const SETTINGS_REQUEST_MAX_BYTES = 64 * 1024
-const PasskeyPromptResponseSchema = responseSchema({
-    ok: z.literal(true),
-    choice: z.enum(['setup', 'later']),
-    redirectTo: z.string(),
-})
-
 export const settingsPageActionRoutes = new Hono<{Bindings: Bindings}>()
 
 settingsPageActionRoutes.use('/settings', csrfProtection)
-settingsPageActionRoutes.use('/passkey-setup', csrfProtection)
 
 settingsPageActionRoutes.post('/settings', async (c) => {
     const currentUser = await getCurrentUser(c)
@@ -134,108 +122,6 @@ async function applySettingsUpdate(
     }
 
     return respondToUpdate(c, {ok: true})
-}
-
-settingsPageActionRoutes.post('/passkey-setup', async (c) => {
-    const currentUser = await getCurrentUser(c)
-
-    if (!currentUser) {
-        return jsonResponse(c, ErrorResponseSchema, {error: 'Authentication required'}, 401)
-    }
-
-    const requestResult = await parsePasskeyPromptResponse(c.req.raw)
-
-    if ('tooLarge' in requestResult) {
-        return jsonResponse(c, ErrorResponseSchema, {error: 'Request body is too large'}, 413)
-    }
-
-    const body = requestResult.body
-    const choice = body.choice === 'setup' ? 'setup' : 'later'
-    const returnTo =
-        safeLocalRedirectPath(body.returnTo, c.req.url, {
-            blockedPaths: new Set(['/passkey-setup']),
-            blockedPrefixes: ['/api/'],
-        }) ?? `/u/${encodeURIComponent(currentUser.username)}`
-    const redirectTo = choice === 'setup' ? '/settings' : returnTo
-
-    await c.env.DB.prepare(
-        `UPDATE users
-         SET passkey_prompt_seen_at = ?
-         WHERE id = ?`,
-    )
-        .bind(toSqlTimestamp(new Date()), currentUser.id)
-        .run()
-
-    if (c.req.header('accept')?.includes('text/html')) {
-        return c.redirect(redirectTo)
-    }
-
-    return jsonResponse(c, PasskeyPromptResponseSchema, {
-        ok: true,
-        choice,
-        redirectTo,
-    })
-})
-
-async function parsePasskeyPromptResponse(req: Request): Promise<ParsedRequest<{choice: PasskeyPromptChoice; returnTo: string | null}>> {
-    const contentType = req.headers.get('content-type') ?? ''
-
-    if (contentType.includes('application/json')) {
-        return await parseJsonPasskeyPromptResponse(req)
-    }
-
-    return await parseFormPasskeyPromptResponse(req)
-}
-
-async function parseJsonPasskeyPromptResponse(
-    req: Request,
-): Promise<ParsedRequest<{choice: PasskeyPromptChoice; returnTo: string | null}>> {
-    let body: {choice?: unknown; returnTo?: unknown}
-
-    try {
-        const result = await readJsonUpTo<unknown>(req, SETTINGS_REQUEST_MAX_BYTES)
-
-        if (result.tooLarge) {
-            return {tooLarge: true}
-        }
-
-        const parsed = result.value
-
-        body = isRecord(parsed) ? parsed : {}
-    } catch {
-        body = {}
-    }
-
-    return {
-        body: {
-            choice: body.choice === 'setup' ? 'setup' : 'later',
-            returnTo: typeof body.returnTo === 'string' ? body.returnTo : null,
-        },
-    }
-}
-
-async function parseFormPasskeyPromptResponse(
-    req: Request,
-): Promise<ParsedRequest<{choice: PasskeyPromptChoice; returnTo: string | null}>> {
-    try {
-        const form = await readFormDataUpTo(req, SETTINGS_REQUEST_MAX_BYTES)
-
-        if (!form) {
-            return {tooLarge: true}
-        }
-
-        const choice = form.get('choice')
-        const returnTo = form.get('returnTo')
-
-        return {
-            body: {
-                choice: choice === 'setup' ? 'setup' : 'later',
-                returnTo: typeof returnTo === 'string' ? returnTo : null,
-            },
-        }
-    } catch {
-        return {body: {choice: 'later', returnTo: null}}
-    }
 }
 
 function isValidEmail(email: string): boolean {

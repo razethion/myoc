@@ -4,6 +4,7 @@ import {fallbackAvatarDataUrl} from '../../lib/media/avatar'
 import {profilePhotoUrl} from '../../lib/media/url'
 import {createSettingsSocialLinks, FIXED_SOCIAL_LINKS, type FixedSocialPlatform, type UserSocialLink} from '../../lib/socialLinks'
 import {Navbar} from '../components/Navbar'
+import {UploadCenter} from '../components/UploadCenter'
 import {BaseLayout} from '../layouts/BaseLayout'
 import {PROFILE_CROPPER_BROWSER_HELPERS} from '../profileCropperScript'
 
@@ -1015,6 +1016,7 @@ export function UserSettingsPage({currentUser, passkeys = [], sessions = [], soc
             head={<style>{`[data-profile-photo-cropper] cropper-canvas { height: min(22rem, 55vh); }`}</style>}
             title="User Settings | MyOC"
         >
+            <UploadCenter />
             <Navbar currentUser={currentUser} mediaBaseUrl={mediaBaseUrl} />
 
             <main class="container mx-auto max-w-5xl px-3 py-6 sm:px-0">

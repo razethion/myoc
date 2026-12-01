@@ -109,7 +109,6 @@ async function seedUserRow(value: unknown, fallbackId = 'current-user', fallback
                 lastSeenVersion: (row.last_seen_version as string | null | undefined) ?? null,
                 recoveryPhraseConfirmedAt: (row.recovery_phrase_confirmed_at as string | null | undefined) ?? null,
                 secureAccountRequired: Number(row.secure_account_required ?? 0) === 1,
-                passkeyPromptSeenAt: (row.passkey_prompt_seen_at as string | null | undefined) ?? null,
             },
             db,
         )
@@ -202,8 +201,8 @@ async function runStatements(statements: D1PreparedStatement[]): Promise<void> {
 async function seedTotalUsers(total: number): Promise<void> {
     const existing = Number((await queryOne<{count: number}>('SELECT COUNT(*) AS count FROM users', [], db))?.count ?? 0)
     const statement = db.prepare(
-        `INSERT INTO users (id, email, username, password_hash, passkey_prompt_seen_at)
-         VALUES (?, ?, ?, 'test-password-hash', '2026-01-01 00:00:00')`,
+        `INSERT INTO users (id, email, username, password_hash)
+         VALUES (?, ?, ?, 'test-password-hash')`,
     )
     const statements: D1PreparedStatement[] = []
     for (let index = existing; index < total; index += 1) {
@@ -691,7 +690,6 @@ function createCurrentUserRecord(username = 'demo', overrides: Record<string, un
         bio: '',
         display_nsfw_media: 0,
         last_seen_version: null,
-        passkey_prompt_seen_at: '2026-07-10 00:00:00',
         ...overrides,
     }
 }
@@ -1368,102 +1366,14 @@ describe('public page redirects', () => {
         expect(registerResponse.headers.get('location')).toBe('/u/demo_user')
     })
 
-    it('redirects logged-in users without passkeys to the one-time passkey prompt', async () => {
-        const response = await getAppPath(
-            '/settings?tab=profile',
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo', {
-                    passkey_prompt_seen_at: null,
-                }),
-            }),
-            {
-                cookie: 'myoc_session=session-token',
-            },
-        )
-
-        expect(response.status).toBe(302)
-        expect(response.headers.get('location')).toBe('/passkey-setup?returnTo=%2Fsettings%3Ftab%3Dprofile')
-    })
-
-    it('does not redirect users who already have passkeys', async () => {
-        const response = await getAppPath(
-            '/settings',
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo', {
-                    passkey_prompt_seen_at: null,
-                }),
-                userPasskeys: [{id: 'passkey-1'}],
-            }),
-            {
-                cookie: 'myoc_session=session-token',
-            },
-        )
+    it('opens site policies directly for a signed-in user without passkeys', async () => {
+        const db = await seedPageDatabase({currentUser: createCurrentUserRecord('demo')})
+        const response = await getAppPath('/site-policies', db, {cookie: 'myoc_session=session-token'})
         const html = await response.text()
 
         expect(response.status).toBe(200)
-        expect(html).toContain('User Settings')
-    })
-
-    it('renders the passkey setup prompt without marking it seen', async () => {
-        const db = await seedPageDatabase({
-            currentUser: createCurrentUserRecord('demo', {
-                passkey_prompt_seen_at: null,
-            }),
-        })
-        const response = await getAppPath('/passkey-setup?returnTo=/search?q=demo', db, {
-            cookie: 'myoc_session=session-token',
-        })
-        const html = await response.text()
-        const storedUser = await queryOne<{passkey_prompt_seen_at: string | null}>(
-            'SELECT passkey_prompt_seen_at FROM users WHERE id = ?',
-            ['current-user'],
-            db,
-        )
-
-        expect(response.status).toBe(200)
-        expect(html).toContain('<title>Set Up A Passkey | MyOC</title>')
-        expect(html).toContain('Set up a passkey')
-        expect(html).toContain('name="choice" type="submit" value="setup"')
-        expect(html).toContain('name="choice" type="submit" value="later"')
-        expect(html).toContain('name="returnTo" type="hidden" value="/search?q=demo"')
-        expect(storedUser?.passkey_prompt_seen_at).toBeNull()
-    })
-
-    it.each([
-        ['a protocol-relative URL', '%2F%2Fevil.example'],
-        ['a backslash authority URL', '%2F%5Cevil.example'],
-        ['a double-backslash authority URL', '%2F%5C%5Cevil.example'],
-        ['a double-encoded authority URL', '%252F%252Fevil.example'],
-        ['an encoded API path', '%2F%2561pi%2Fsearch'],
-        ['an encoded passkey path', '%2F%2570asskey-setup'],
-        ['an authority URL with a tab', '%2F%09%2Fevil.example'],
-        ['a malformed encoded path', '%2F%25E0%25A4%25A'],
-    ])('rejects %s as a passkey return path', async (_name, returnTo) => {
-        const response = await getAppPath(
-            `/passkey-setup?returnTo=${returnTo}`,
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo', {passkey_prompt_seen_at: null}),
-                userPasskeys: [{id: 'passkey-1'}],
-            }),
-            {cookie: 'myoc_session=session-token'},
-        )
-
-        expect(response.status).toBe(302)
-        expect(response.headers.get('location')).toBe('/u/demo')
-    })
-
-    it('keeps a valid local passkey return path', async () => {
-        const response = await getAppPath(
-            '/passkey-setup?returnTo=%2Fsearch%3Fq%3Ddemo',
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo', {passkey_prompt_seen_at: null}),
-                userPasskeys: [{id: 'passkey-1'}],
-            }),
-            {cookie: 'myoc_session=session-token'},
-        )
-
-        expect(response.status).toBe(302)
-        expect(response.headers.get('location')).toBe('/search?q=demo')
+        expect(html).toContain('Site Policies | MyOC')
+        expect(html).not.toContain('data-upload-center')
     })
 
     it('renders home, login, and register for logged-out users', async () => {
@@ -1615,6 +1525,7 @@ describe('GET /settings', () => {
 
         expect(response.status).toBe(200)
         expect(html).toContain('<title>User Settings | MyOC</title>')
+        expect(html).toContain('data-upload-center')
         expect(html).toContain('Migrate from Toyhou.se')
         expect(html).toContain('href="/migrate"')
     })
@@ -3657,6 +3568,7 @@ describe('GET /edit/:characterId', () => {
 
         expect(response.status).toBe(200)
         expect(html).toContain('RAZETH Settings | MyOC')
+        expect(html).toContain('data-upload-center')
         expect(html).toContain('Character description.')
         expect(html).toContain('href="/u/demo/RAZETH"')
         expect(html).toContain('https://m.myoc.art/characters/current-user/character-1/profile/profile-image-key.webp')
@@ -3822,6 +3734,7 @@ describe('GET /characters', () => {
 
         expect(response.status).toBe(200)
         expect(html).toContain('Character Management | MyOC')
+        expect(html).toContain('data-upload-center')
         expect(html).toContain('Images Uploaded')
         expect(html).toContain('12 images')
         expectPatternAllowsReportedCharacterNames(html, 'new-character-name')
