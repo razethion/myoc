@@ -12,7 +12,7 @@ import {getLeaderboardSnapshot} from '../lib/leaderboard'
 import {parseHeightChartJson} from '../lib/media/heightChart'
 import {characterHeightChartImageUrl, characterMediaImageUrl, characterMediaPreviewImageUrl} from '../lib/media/url'
 import {getRecentMediaPage} from '../lib/recentMedia/query'
-import {APP_VERSION, RELEASE_NOTES} from '../lib/releases'
+import {APP_VERSION, markCurrentVersionSeen, RELEASE_NOTES} from '../lib/releases'
 import type {UserSocialLink} from '../lib/socialLinks'
 import type {Bindings} from '../types/bindings'
 import {AdminImageApprovalLogPage} from '../views/pages/AdminImageApprovalLogPage'
@@ -737,17 +737,6 @@ pageRoutes.get('/whats-new', async (c) => {
         />,
     )
 })
-
-async function markCurrentVersionSeen(db: D1Database, userId: string): Promise<void> {
-    await db
-        .prepare(
-            `UPDATE users
-         SET last_seen_version = ?
-         WHERE id = ?`,
-        )
-        .bind(APP_VERSION, userId)
-        .run()
-}
 
 pageRoutes.get('/u/:username/:profilePath{.+}', async (c) => {
     return renderProfilePage(c, c.req.param('username'), c.req.param('profilePath'))

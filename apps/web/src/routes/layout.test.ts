@@ -10,12 +10,12 @@ import {load} from './+layout.server'
 
 useTestDatabase()
 
-function navbarFor(token?: string) {
+function navbarFor(token?: string, path = '/site-policies') {
     const setCookie = vi.fn()
     const setHeaders = vi.fn()
     const event = {
         cookies: {get: (name: string) => (name === 'myoc_session' ? token : undefined), set: setCookie},
-        request: new Request('https://example.test/site-policies'),
+        request: new Request(`https://example.test${path}`),
         setHeaders,
     }
     const data = load(event as unknown as Parameters<typeof load>[0])
@@ -91,6 +91,37 @@ describe('shared SvelteKit navbar', () => {
             await sha256Hex(token),
         ])
         expect(session && session.expires_at > expiry).toBe(true)
+    })
+
+    it('marks the release seen when a member opens What’s New and hides the navbar notice', async () => {
+        await seedUser({id: 'stale', username: 'stale', lastSeenVersion: '2020.01.01.01'})
+        await seedSession({userId: 'stale', token: 'stale-session'})
+
+        const {data} = navbarFor('stale-session', '/whats-new')
+
+        await expect(data).resolves.toMatchObject({navbar: {showVersionNotification: false}})
+        const user = await queryOne<{last_seen_version: string}>('SELECT last_seen_version FROM users WHERE id = ?', ['stale'])
+        expect(user?.last_seen_version).toBe(APP_VERSION)
+    })
+
+    it('leaves an already-seen release untouched on What’s New', async () => {
+        await seedUser({id: 'fresh', username: 'fresh', lastSeenVersion: APP_VERSION})
+        await seedSession({userId: 'fresh', token: 'fresh-session'})
+
+        const {data} = navbarFor('fresh-session', '/whats-new')
+
+        await expect(data).resolves.toMatchObject({navbar: {showVersionNotification: false}})
+    })
+
+    it('keeps the navbar notice for a member on other pages', async () => {
+        await seedUser({id: 'elsewhere', username: 'elsewhere', lastSeenVersion: '2020.01.01.01'})
+        await seedSession({userId: 'elsewhere', token: 'elsewhere-session'})
+
+        const {data} = navbarFor('elsewhere-session', '/recent')
+
+        await expect(data).resolves.toMatchObject({navbar: {showVersionNotification: true}})
+        const user = await queryOne<{last_seen_version: string}>('SELECT last_seen_version FROM users WHERE id = ?', ['elsewhere'])
+        expect(user?.last_seen_version).toBe('2020.01.01.01')
     })
 })
 
