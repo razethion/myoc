@@ -99,6 +99,10 @@ let socialImageUrl = $derived(new URL('/assets/color-gamut.jpg', page.url.origin
                     <p>There’s many different products on the market that allow you to calibrate your displays; Datacolor, x-rite, and Calibrite all make reliable display calibration products; just make sure you buy one that’s compatible with your monitor.</p>
                     <p>There’s many other factors that can affect what colors look like on your display. The actual display technology itself is a big one - like having a backlit IPS display, or an OLED display. But brightness, color temperature, white point, glare, and even what angle you’re looking at your screen from all matter when it comes to how you see color. Additionally, having settings like night shift or true tone on can impact how you’re seeing colors.</p>
                     <p>File type matters too! While basically all modern formats natively support embedded color profiles (also called ICC profiles), there’s a few exemptions. GIFs “technically” support this, but most websites do not interpret it properly, and you shouldn’t rely on it. It’s best to make GIFs in sRGB. BMP has versions, and only V5 BMPs support ICC profiles. Again, don’t expect a website to automatically work with these. And finally, SVGs are CSS color definitions, which are going to make color interpretation much more difficult.</p>
+                    <section id="browser-color-management" class="space-y-3" aria-labelledby="browser-color-management-title">
+                        <h3 id="browser-color-management-title" class="text-xl font-semibold">Your browser matters, too</h3>
+                        <p>In our testing for this article, Firefox’s implementation appears to handle color profiles correctly. Chrome, Edge, and other Chromium-based browsers seem to handle colors incorrectly, and this behavior remains unfixed on the tested setup.</p>
+                    </section>
                     <p>So, in one paragraph: Some displays are capable of emitting more vibrant colors than others. An iPad pro can display many more colors than a cheap chromebook can. Color spaces allow you to ensure that the colors in your art is interpreted the same everywhere.</p>
                 </section>
 
@@ -108,7 +112,76 @@ let socialImageUrl = $derived(new URL('/assets/color-gamut.jpg', page.url.origin
                     <p>Typically, this happens for two reasons. If your software exported your artwork without an embedded color profile, the W3C standard is that the image should be interpreted as sRGB. If the image was drawn in a color space outside of sRGB, then the colors will convert improperly. The second reason this can happen is usually due to conversion and compression. When you upload an image to a website, they might generate multiple copies of it. Some modern websites generate over a dozen of them, for different rendering sizes. If the backend software that compresses and converts the image doesn’t take into account the color space of the image, the conversion can cause the image to display differently.</p>
                     <p>If you’re a digital artist, doing commissions online and selling those products to people who will also use them online, always working in sRGB is a good starting point. Choose it for your canvas and leave the color profile embedded when you export. If you do that, you’ll basically never end up with weird color rendering issues. sRGB already contains a very wide color gamut that you’ll be happy with. However, if you find yourself wanting more, using a common profile like P3 is totally acceptable, if you export the images using the correct settings.</p>
                     <p>Already have a Display P3 painting you love? Keep the original, convert a copy to sRGB, and check the brightest colors and smoothest gradients in that copy before you post.</p>
-                    <p>How to change the profile on all the major software section goes here</p>
+                    <div id="software-color-settings" class="space-y-3">
+                        <h3 class="text-xl font-semibold">Choose a color profile in your drawing app</h3>
+                        <details class="collapse collapse-arrow border border-base-300 bg-base-200">
+                            <summary class="collapse-title font-semibold">Photoshop</summary>
+                            <div class="collapse-content space-y-3">
+                                <p>Open <strong>File → New</strong>, choose <strong>RGB Color</strong>, and expand <strong>Advanced Options</strong>. Set <strong>Color Profile</strong> to <strong>sRGB IEC61966-2.1</strong> before creating the document.</p>
+                                <figure class="space-y-2">
+                                    <a href="/assets/color-settings-photoshop.avif" class="block">
+                                        <img src="/assets/color-settings-photoshop.avif" alt="Photoshop’s New Document dialog, with an arrow pointing to the sRGB color profile in Advanced Options." width="1107" height="712" loading="lazy" class="h-auto w-full rounded-box" />
+                                    </a>
+                                    <figcaption class="text-sm"><a class="link" href="https://helpx.adobe.com/photoshop/desktop/create-open-import-images/create-images/create-a-new-image-in-photoshop.html">Photoshop’s new document guide</a></figcaption>
+                                </figure>
+                            </div>
+                        </details>
+                        <details class="collapse collapse-arrow border border-base-300 bg-base-200">
+                            <summary class="collapse-title font-semibold">Clip Studio Paint</summary>
+                            <div class="collapse-content space-y-3">
+                                <p>In versions with these controls, open <strong>Edit → Canvas Properties</strong>, enable <strong>Color profile</strong>, and choose <strong>sRGB IEC61966-2.1</strong> under <strong>Working profile</strong>. Check that <strong>Embedded profile</strong> reflects your selected RGB profile. You can also choose it when creating a new canvas.</p>
+                                <figure class="space-y-2">
+                                    <a href="/assets/color-settings-clip-studio.avif" class="block">
+                                        <img src="/assets/color-settings-clip-studio.avif" alt="Clip Studio Paint’s Canvas Properties dialog, with the Color profile, Working profile, and Embedded profile settings highlighted." width="503" height="537" loading="lazy" class="mx-auto h-auto w-full max-w-lg rounded-box" />
+                                    </a>
+                                    <figcaption class="text-sm"><a class="link" href="https://help.clip-studio.com/en-us/manual_en/210_file/Preview_of_color_profile.htm">Clip Studio Paint’s color profile guide</a></figcaption>
+                                </figure>
+                            </div>
+                        </details>
+                        <details class="collapse collapse-arrow border border-base-300 bg-base-200">
+                            <summary class="collapse-title font-semibold">Procreate</summary>
+                            <div class="collapse-content space-y-3">
+                                <p>In the Gallery, tap <strong>+</strong>, then the custom canvas icon. Open <strong>Color profile → RGB</strong> and choose <strong>sRGB IEC61966-2.1</strong> before tapping <strong>Create</strong>.</p>
+                                <figure class="space-y-2">
+                                    <a href="/assets/color-settings-procreate.avif" class="block">
+                                        <img src="/assets/color-settings-procreate.avif" alt="Procreate’s Custom Canvas color profile settings, with the sRGB profile selected under RGB." width="1240" height="396" loading="lazy" class="h-auto w-full rounded-box" />
+                                    </a>
+                                    <figcaption class="text-sm"><a class="link" href="https://help.procreate.com/procreate/handbook/colors/colors-profiles">Procreate’s color profile guide</a></figcaption>
+                                </figure>
+                            </div>
+                        </details>
+                        <details class="collapse collapse-arrow border border-base-300 bg-base-200">
+                            <summary class="collapse-title font-semibold">FireAlpaca</summary>
+                            <div class="collapse-content space-y-3">
+                                <p>Open <strong>File → New</strong> and choose an available <strong>Standard</strong>, <strong>Comic</strong>, or <strong>Animation</strong> tab. Under <strong>RGB Profile</strong>, select an <strong>sRGB</strong> ICC profile before creating the image.</p>
+                                <figure class="space-y-2">
+                                    <a href="/assets/color-settings-firealpaca.avif" class="block">
+                                        <img src="/assets/color-settings-firealpaca.avif" alt="FireAlpaca’s new canvas dialog, with an arrow pointing to Select RGB Profile." width="403" height="652" loading="lazy" class="mx-auto h-auto w-full max-w-sm rounded-box" />
+                                    </a>
+                                    <figcaption class="text-sm"><a class="link" href="https://firealpaca.com/download/">FireAlpaca’s color management release notes</a></figcaption>
+                                </figure>
+                            </div>
+                        </details>
+                        <details class="collapse collapse-arrow border border-base-300 bg-base-200">
+                            <summary class="collapse-title font-semibold">Krita</summary>
+                            <div class="collapse-content space-y-3">
+                                <p>Open <strong>File → New → Custom Document → Dimensions</strong>. In the <strong>Colour</strong> section, use <strong>RGB/Alpha</strong> and choose <strong>sRGB-elle-V2-srgbtrc.icc</strong> in <strong>Profile</strong> for an ordinary sRGB canvas.</p>
+                                <figure class="space-y-2">
+                                    <a href="/assets/color-settings-krita.avif" class="block">
+                                        <img src="/assets/color-settings-krita.avif" alt="Krita’s Create New Document dialog, with an arrow pointing to the Profile selector, currently showing Adobe RGB (1998)." width="553" height="470" loading="lazy" class="mx-auto h-auto w-full max-w-xl rounded-box" />
+                                    </a>
+                                    <figcaption class="text-sm">The screenshot shows where the selector is; choose sRGB instead of the Adobe RGB (1998) shown here. <a class="link" href="https://docs.krita.org/en/general_concepts/colors/color_managed_workflow.html">Krita’s color management guide</a></figcaption>
+                                </figure>
+                            </div>
+                        </details>
+                        <details class="collapse collapse-arrow border border-base-300 bg-base-200">
+                            <summary class="collapse-title font-semibold">PaintTool SAI</summary>
+                            <div class="collapse-content space-y-3">
+                                <p>PaintTool SAI 1 does not provide ICC color management. Its RGB exports are untagged, so browsers generally assume sRGB. RGB describes the color model; it does not identify a specific color space by itself.</p>
+                                <p>This is version-dependent: SYSTEMAX’s rewritten SAI 2 development builds include basic ICC handling, applying sRGB to color images and sGray to grayscale images while retaining profiles from imported images. Use the checker above to inspect what your version actually exports. <a class="link" href="https://systemax.jp/ja/sai/devdept.html">SYSTEMAX’s SAI development notes</a></p>
+                            </div>
+                        </details>
+                    </div>
                     <p>When converting your artwork to another color space, you may be asked what “rendering intent” to use. This is most commonly seen when printing, because printers are generally highly restricted in what colors they can actually produce (all of this color jargon applies to printers too! Even your paper has a color profile! If you print your art yourself, you should look further into this!)</p>
                     <p>Because color spaces aren’t 1:1, we have to decide what to do with out-of-gamut colors. For example, the brightest P3 red is far outside of sRGB’s color space. We decide how to interpret that using one of these four rendering intents:</p>
                     <ul class="list-disc space-y-3 pl-6">
