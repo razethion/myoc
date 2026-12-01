@@ -1,14 +1,6 @@
+import {NON_HTML_CONTENT_SECURITY_POLICY} from '@myoc/server/securityHeaders'
 import type {Context, Next} from 'hono'
 import type {Bindings} from '../../types/bindings'
-
-const NON_HTML_CONTENT_SECURITY_POLICY = [
-    "default-src 'none'",
-    "base-uri 'none'",
-    "form-action 'none'",
-    "frame-ancestors 'none'",
-    "object-src 'none'",
-    'sandbox',
-].join('; ')
 
 const STRICT_TRANSPORT_SECURITY = 'max-age=31536000; includeSubDomains'
 const TOYHOUSE_IMAGE_SOURCES = ['https://file.toyhou.se', 'https://f2.toyhou.se']

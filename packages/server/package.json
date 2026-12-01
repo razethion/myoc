@@ -8,6 +8,8 @@
     "./media": "./src/media.ts",
     "./navbar": "./src/navbar.ts",
     "./releases": "./src/releases.ts",
+    "./search": "./src/search.ts",
+    "./securityHeaders": "./src/securityHeaders.ts",
     "./session": "./src/session.ts"
   },
   "dependencies": {

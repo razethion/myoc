@@ -1,4 +1,3 @@
-import {SearchCharacterResultSchema, SearchUserResultSchema} from '@myoc/contracts/search'
 import {z} from 'zod'
 
 const NullableStringSchema = z.string().nullable()
@@ -176,31 +175,6 @@ export const GalleryLayoutResponseSchema = z
             .strict(),
     })
     .strict()
-
-export const SearchResponseSchema = z.discriminatedUnion('type', [
-    z
-        .object({
-            type: z.literal('users'),
-            query: z.string(),
-            wasTruncated: z.boolean(),
-            items: z.array(SearchUserResultSchema),
-            total: PositiveIntegerSchema,
-            nextOffset: PositiveIntegerSchema.nullable(),
-            hasMore: z.boolean(),
-        })
-        .strict(),
-    z
-        .object({
-            type: z.literal('characters'),
-            query: z.string(),
-            wasTruncated: z.boolean(),
-            items: z.array(SearchCharacterResultSchema),
-            total: PositiveIntegerSchema,
-            nextOffset: PositiveIntegerSchema.nullable(),
-            hasMore: z.boolean(),
-        })
-        .strict(),
-])
 
 export const SizeChartSearchItemSchema = z
     .object({

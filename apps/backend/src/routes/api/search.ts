@@ -1,13 +1,13 @@
 import {SearchPageDataSchema} from '@myoc/contracts/search'
 import {createNavbarData} from '@myoc/server/navbar'
+import {normalizeSearchQuery, paginatedSearchResponse, searchAll} from '@myoc/server/search'
 import {Hono} from 'hono'
 import {z} from 'zod'
 import {getCurrentUser} from '../../lib/auth/session'
 import {jsonResponse} from '../../lib/http/jsonResponse'
-import {ErrorResponseSchema, responseSchema, SearchResponseSchema, SizeChartSearchItemSchema} from '../../lib/http/responseSchemas'
+import {responseSchema, SizeChartSearchItemSchema} from '../../lib/http/responseSchemas'
 import {parseHeightChartJson} from '../../lib/media/heightChart'
 import {characterHeightChartImageUrl, characterProfileImageUrl} from '../../lib/media/url'
-import {normalizeSearchOffset, normalizeSearchQuery, searchAll, searchCharacters, searchUsers} from '../../lib/search'
 import type {Bindings} from '../../types/bindings'
 
 export const searchRoutes = new Hono<{Bindings: Bindings}>()
@@ -36,30 +36,7 @@ const SIZE_CHART_ID_LOOKUP_SQL = 'lower(hex(characters.size_chart_id))'
 const SIZE_CHART_ID_LOOKUP_LIMIT = 99
 const D1_MAX_BOUND_PARAMETERS = 100
 
-searchRoutes.get('/', async (c) => {
-    const type = c.req.query('type')
-    const {query, wasTruncated} = normalizeSearchQuery(c.req.query('q'))
-    const offset = normalizeSearchOffset(c.req.query('offset'))
-
-    if (type !== 'users' && type !== 'characters') {
-        return jsonResponse(c, ErrorResponseSchema, {error: 'Search type must be users or characters'}, 400)
-    }
-
-    const results =
-        type === 'users'
-            ? await searchUsers(c.env.DB, c.env.MEDIA_PUBLIC_BASE_URL, query, undefined, offset)
-            : await searchCharacters(c.env.DB, c.env.MEDIA_PUBLIC_BASE_URL, query, undefined, offset)
-
-    return jsonResponse(c, SearchResponseSchema, {
-        type,
-        query,
-        wasTruncated,
-        items: results.items,
-        total: results.total,
-        nextOffset: results.nextOffset,
-        hasMore: results.hasMore,
-    })
-})
+searchRoutes.get('/', (c) => paginatedSearchResponse(c.env.DB, c.env.MEDIA_PUBLIC_BASE_URL, new URL(c.req.url).searchParams))
 
 searchRoutes.get('/page', async (c) => {
     const [currentUser, results] = await Promise.all([
