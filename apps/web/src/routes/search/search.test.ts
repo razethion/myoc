@@ -6,7 +6,7 @@ import {seedCharacter, seedUser, useTestDatabase} from '../../../../backend/src/
 import {GET} from '../api/search/+server'
 import {load} from './+page.server'
 
-useTestDatabase()
+const db = useTestDatabase()
 
 const mediaBaseUrl = 'https://preview-media.r2.dev'
 const searchEnv = {...env, HONO: undefined, MEDIA_PUBLIC_BASE_URL: mediaBaseUrl}
@@ -89,6 +89,30 @@ describe('SvelteKit search', () => {
 
         await expect(withEnv(searchEnv, () => loadPage('   '))).resolves.toEqual({
             results: {query: '', wasTruncated: false, users: empty, characters: empty},
+        })
+    })
+
+    it('offers the page at the offset limit and stops after it', async () => {
+        await seedUser({id: 'cap-owner', username: 'cap_owner'})
+        await db
+            .prepare(
+                `WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 1010)
+                 INSERT INTO characters (id, size_chart_id, user_id, name, profile_image_key)
+                 SELECT 'cap-' || n, randomblob(6), 'cap-owner', printf('CapFixture %04d', n), 'fixture' FROM numbers`,
+            )
+            .run()
+
+        const penultimate = await loadApi(new URLSearchParams({type: 'characters', q: 'CapFixture', offset: '992'}))
+        expect(penultimate.status).toBe(200)
+        await expect(penultimate.json()).resolves.toMatchObject({total: 1010, hasMore: true, nextOffset: 1000})
+
+        const last = await loadApi(new URLSearchParams({type: 'characters', q: 'CapFixture', offset: '1000'}))
+        expect(last.status).toBe(200)
+        await expect(last.json()).resolves.toMatchObject({
+            total: 1010,
+            hasMore: false,
+            nextOffset: null,
+            items: Array.from({length: 8}, (_, index) => ({id: `cap-${1001 + index}`})),
         })
     })
 

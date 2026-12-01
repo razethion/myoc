@@ -268,11 +268,14 @@ function emptyCollection<T>(offset: number): SearchCollection<T> {
     }
 }
 
-function collectionFromItems<T>(items: T[], total: number, hasMore: boolean, limit: number, offset: number): SearchCollection<T> {
+function collectionFromItems<T>(items: T[], total: number, hasMoreRows: boolean, limit: number, offset: number): SearchCollection<T> {
+    const nextOffset = offset + limit
+    const hasMore = hasMoreRows && nextOffset <= SEARCH_MAX_OFFSET
+
     return {
         items,
         total,
-        nextOffset: hasMore ? offset + limit : null,
+        nextOffset: hasMore ? nextOffset : null,
         hasMore,
     }
 }
