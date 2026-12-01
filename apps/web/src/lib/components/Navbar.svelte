@@ -278,7 +278,7 @@ function markReleaseSeen(): void {
                     <p class="text-xs font-semibold">This change requires user interaction</p>
                 </div>
                 <div class="flex items-center justify-center gap-2 sm:justify-end">
-                    <a class="btn btn-primary btn-xs" href="/whats-new" onclick={markReleaseSeen}>What's new</a>
+                    <a class="btn btn-primary btn-xs" data-sveltekit-reload="" href="/whats-new" onclick={markReleaseSeen}>What's new</a>
                     <button aria-label="Dismiss version notification" class="btn btn-ghost btn-xs btn-square" onclick={markReleaseSeen} type="button">x</button>
                 </div>
             </div>
@@ -287,7 +287,7 @@ function markReleaseSeen(): void {
                 <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <p class="font-semibold">New in v{shell.appVersion}</p>
                     <div class="flex items-center justify-center gap-2 sm:justify-end">
-                        <a class="btn btn-primary btn-xs" href="/whats-new" onclick={markReleaseSeen}>What's new</a>
+                        <a class="btn btn-primary btn-xs" data-sveltekit-reload="" href="/whats-new" onclick={markReleaseSeen}>What's new</a>
                         <button aria-label="Dismiss version notification" class="btn btn-ghost btn-xs btn-square" onclick={markReleaseSeen} type="button">x</button>
                     </div>
                 </div>
