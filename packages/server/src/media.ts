@@ -1,8 +1,11 @@
 function mediaUrlForKey(baseUrl: string, key: string): string {
-    const normalizedBaseUrl = baseUrl.replace(/\/+$/, '')
+    let end = baseUrl.length
+    while (end > 0 && baseUrl[end - 1] === '/') {
+        end -= 1
+    }
     const encodedKey = key.split('/').map(encodeURIComponent).join('/')
 
-    return `${normalizedBaseUrl}/${encodedKey}`
+    return `${baseUrl.slice(0, end)}/${encodedKey}`
 }
 
 export function profilePhotoObjectKey(userId: string, profilePhotoKey: string): string {
