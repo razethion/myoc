@@ -15,7 +15,7 @@ type MenuItem = {
     href: string
     icon: MenuIcon
     external?: boolean
-    onclick?: () => void
+    reload?: boolean
 }
 
 type MenuGroup = {
@@ -64,7 +64,8 @@ const RECENT_UPLOADS_ITEM: MenuItem = {label: 'Recent uploads', href: '/recent',
 const SIZE_CHART_ITEM: MenuItem = {label: 'Size Chart', href: '/size-chart', icon: 'documentChartBar'}
 const LEADERBOARD_ITEM: MenuItem = {label: 'Leaderboard', href: '/leaderboard', icon: 'trophy'}
 
-const WHATS_NEW_ITEM: MenuItem = {label: "What's New", href: '/whats-new', icon: 'sparkles', onclick: () => markReleaseSeen()}
+// Full document load so the server records the same version the page displays.
+const WHATS_NEW_ITEM: MenuItem = {label: "What's New", href: '/whats-new', icon: 'sparkles', reload: true}
 
 const REPORT_ISSUE_ITEM: MenuItem = {
     label: 'Report issue',
@@ -186,7 +187,7 @@ function markReleaseSeen(): void {
                 {item.label}
             </a>
         {:else}
-            <a href={item.href} onclick={item.onclick}>
+            <a href={item.href} {...(item.reload ? {'data-sveltekit-reload': ''} : {})}>
                 {@render menuIcon(item.icon)}
                 {item.label}
             </a>
