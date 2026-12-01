@@ -1,8 +1,12 @@
-import type {SearchCharacterResult, SearchCollection, SearchResults, SearchUserResult} from '@myoc/contracts/search'
-import {fallbackAvatarDataUrl} from './media/avatar'
-import {characterProfileImageUrl, profilePhotoUrl} from './media/url'
-
-export type {SearchCharacterResult, SearchCollection, SearchResults, SearchUserResult} from '@myoc/contracts/search'
+import {
+    type SearchCharacterResult,
+    type SearchCollection,
+    SearchResponseSchema,
+    type SearchResults,
+    type SearchUserResult,
+} from '@myoc/contracts/search'
+import {fallbackAvatarDataUrl} from './avatar'
+import {characterProfileImageUrl, profilePhotoUrl} from './media'
 
 const SEARCH_QUERY_MAX_LENGTH = 80
 const SEARCH_USER_PAGE_SIZE = 4
@@ -36,27 +40,44 @@ export function normalizeSearchQuery(value: unknown): {query: string; wasTruncat
     }
 }
 
-export function normalizeSearchOffset(value: unknown): number {
-    const rawValue = typeof value === 'string' ? value : ''
+function normalizeSearchOffset(value: string | null): number {
+    const rawValue = value ?? ''
     if (!/^\d+$/.test(rawValue)) {
         return 0
     }
 
     const offset = Number.parseInt(rawValue, 10)
 
-    if (!Number.isFinite(offset) || offset < 0) {
-        return 0
+    return Number.isFinite(offset) ? Math.min(offset, SEARCH_MAX_OFFSET) : 0
+}
+
+export async function paginatedSearchResponse(
+    db: D1Database | undefined,
+    mediaBaseUrl: string,
+    params: URLSearchParams,
+): Promise<Response> {
+    const headers = {'content-type': 'application/json; charset=UTF-8'}
+    const type = params.get('type')
+
+    if (type !== 'users' && type !== 'characters') {
+        return Response.json({error: 'Search type must be users or characters'}, {status: 400, headers})
     }
 
-    return Math.min(offset, SEARCH_MAX_OFFSET)
+    if (!db) {
+        return Response.json({error: 'The search service is unavailable.'}, {status: 503, headers})
+    }
+
+    const {query, wasTruncated} = normalizeSearchQuery(params.get('q'))
+    const offset = normalizeSearchOffset(params.get('offset'))
+    const results =
+        type === 'users' ? await searchUsers(db, mediaBaseUrl, query, offset) : await searchCharacters(db, mediaBaseUrl, query, offset)
+
+    return Response.json(SearchResponseSchema.parse({type, query, wasTruncated, ...results}), {headers})
 }
 
 export async function searchAll(db: D1Database, mediaBaseUrl: string, rawQuery: unknown): Promise<SearchResults> {
     const {query, wasTruncated} = normalizeSearchQuery(rawQuery)
-    const [users, characters] = await Promise.all([
-        searchUsers(db, mediaBaseUrl, query, SEARCH_USER_PAGE_SIZE, 0),
-        searchCharacters(db, mediaBaseUrl, query, SEARCH_CHARACTER_PAGE_SIZE, 0),
-    ])
+    const [users, characters] = await Promise.all([searchUsers(db, mediaBaseUrl, query), searchCharacters(db, mediaBaseUrl, query)])
 
     return {
         query,
@@ -66,19 +87,12 @@ export async function searchAll(db: D1Database, mediaBaseUrl: string, rawQuery: 
     }
 }
 
-export async function searchUsers(
-    db: D1Database,
-    mediaBaseUrl: string,
-    query: string,
-    limit = SEARCH_USER_PAGE_SIZE,
-    offset = 0,
-): Promise<SearchCollection<SearchUserResult>> {
+async function searchUsers(db: D1Database, mediaBaseUrl: string, query: string, offset = 0): Promise<SearchCollection<SearchUserResult>> {
     if (!query) {
         return emptyCollection(offset)
     }
 
-    const safeLimit = normalizeLimit(limit, SEARCH_USER_PAGE_SIZE)
-    const safeOffset = normalizeSearchOffset(String(offset))
+    const limit = SEARCH_USER_PAGE_SIZE
     const terms = createSearchTerms(query)
     const result = await db
         .prepare(
@@ -113,30 +127,28 @@ export async function searchUsers(
             terms.prefix,
             terms.contains,
             terms.contains,
-            safeLimit + 1,
-            safeOffset,
+            limit + 1,
+            offset,
         )
         .all<UserSearchRow>()
     const total = await countUsers(db, terms)
-    const rows = result.results ?? []
-    const items = rows.slice(0, safeLimit).map((row) => toUserSearchResult(row, mediaBaseUrl))
+    const rows = result.results
+    const items = rows.slice(0, limit).map((row) => toUserSearchResult(row, mediaBaseUrl))
 
-    return collectionFromItems(items, total, rows.length > safeLimit, safeLimit, safeOffset)
+    return collectionFromItems(items, total, rows.length > limit, limit, offset)
 }
 
-export async function searchCharacters(
+async function searchCharacters(
     db: D1Database,
     mediaBaseUrl: string,
     query: string,
-    limit = SEARCH_CHARACTER_PAGE_SIZE,
     offset = 0,
 ): Promise<SearchCollection<SearchCharacterResult>> {
     if (!query) {
         return emptyCollection(offset)
     }
 
-    const safeLimit = normalizeLimit(limit, SEARCH_CHARACTER_PAGE_SIZE)
-    const safeOffset = normalizeSearchOffset(String(offset))
+    const limit = SEARCH_CHARACTER_PAGE_SIZE
     const terms = createSearchTerms(query)
     const result = await db
         .prepare(
@@ -179,15 +191,15 @@ export async function searchCharacters(
             terms.exact,
             terms.prefix,
             terms.contains,
-            safeLimit + 1,
-            safeOffset,
+            limit + 1,
+            offset,
         )
         .all<CharacterSearchRow>()
     const total = await countCharacters(db, terms)
-    const rows = result.results ?? []
-    const items = rows.slice(0, safeLimit).map((row) => toCharacterSearchResult(row, mediaBaseUrl))
+    const rows = result.results
+    const items = rows.slice(0, limit).map((row) => toCharacterSearchResult(row, mediaBaseUrl))
 
-    return collectionFromItems(items, total, rows.length > safeLimit, safeLimit, safeOffset)
+    return collectionFromItems(items, total, rows.length > limit, limit, offset)
 }
 
 function createSearchTerms(query: string): {exact: string; prefix: string; contains: string} {
@@ -206,7 +218,7 @@ function escapeLike(value: string): string {
 }
 
 async function countUsers(db: D1Database, terms: {exact: string; prefix: string; contains: string}): Promise<number> {
-    const row = await db
+    const count = await db
         .prepare(
             `SELECT COUNT(*) AS count
          FROM users
@@ -216,9 +228,9 @@ async function countUsers(db: D1Database, terms: {exact: string; prefix: string;
             OR lower(bio) LIKE ? ESCAPE '\\'`,
         )
         .bind(terms.exact, terms.prefix, terms.contains, terms.contains)
-        .first<{count: number}>()
+        .first<number>('count')
 
-    return Number(row?.count ?? 0)
+    return Number(count)
 }
 
 async function countCharacters(
@@ -229,7 +241,7 @@ async function countCharacters(
         contains: string
     },
 ): Promise<number> {
-    const row = await db
+    const count = await db
         .prepare(
             `SELECT COUNT(*) AS count
          FROM characters
@@ -242,20 +254,12 @@ async function countCharacters(
             OR lower(users.username) LIKE ? ESCAPE '\\'`,
         )
         .bind(terms.exact, terms.prefix, terms.contains, terms.exact, terms.prefix, terms.contains)
-        .first<{count: number}>()
+        .first<number>('count')
 
-    return Number(row?.count ?? 0)
+    return Number(count)
 }
 
-function normalizeLimit(value: number, fallback: number): number {
-    if (!Number.isFinite(value) || value <= 0) {
-        return fallback
-    }
-
-    return Math.min(Math.floor(value), 24)
-}
-
-function emptyCollection<T>(offset = 0): SearchCollection<T> {
+function emptyCollection<T>(offset: number): SearchCollection<T> {
     return {
         items: [],
         total: 0,
@@ -282,7 +286,7 @@ function toUserSearchResult(row: UserSearchRow, mediaBaseUrl: string): SearchUse
             ? profilePhotoUrl(mediaBaseUrl, row.id, row.profile_photo_key)
             : fallbackAvatarDataUrl(row.username),
         profileUrl: userProfileUrl(row.username),
-        characterCount: Number(row.character_count ?? 0),
+        characterCount: Number(row.character_count),
     }
 }
 

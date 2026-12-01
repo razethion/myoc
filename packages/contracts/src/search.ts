@@ -3,7 +3,7 @@ import {NavbarDataSchema} from './navbar'
 
 const NonnegativeIntegerSchema = z.number().int().nonnegative()
 
-export const SearchUserResultSchema = z
+const SearchUserResultSchema = z
     .object({
         id: z.string(),
         username: z.string(),
@@ -14,7 +14,7 @@ export const SearchUserResultSchema = z
     })
     .strict()
 
-export const SearchCharacterResultSchema = z
+const SearchCharacterResultSchema = z
     .object({
         id: z.string(),
         name: z.string(),
@@ -51,6 +51,13 @@ export const SearchPageDataSchema = z
         results: SearchResultsSchema,
     })
     .strict()
+
+const searchResponseQuery = {query: z.string(), wasTruncated: z.boolean()}
+
+export const SearchResponseSchema = z.discriminatedUnion('type', [
+    searchCollectionSchema(SearchUserResultSchema).extend({type: z.literal('users'), ...searchResponseQuery}),
+    searchCollectionSchema(SearchCharacterResultSchema).extend({type: z.literal('characters'), ...searchResponseQuery}),
+])
 
 export type SearchUserResult = z.infer<typeof SearchUserResultSchema>
 export type SearchCharacterResult = z.infer<typeof SearchCharacterResultSchema>

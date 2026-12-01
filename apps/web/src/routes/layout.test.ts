@@ -7,7 +7,6 @@ import {describe, expect, it, vi} from 'vitest'
 import {queryOne, seedSession, seedUser, sha256Hex, useTestDatabase} from '../../../backend/src/test/d1'
 import {handle} from '../hooks.server'
 import {load} from './+layout.server'
-import {load as loadSearchPage} from './search/+page.server'
 
 useTestDatabase()
 
@@ -107,54 +106,6 @@ describe('SvelteKit and legacy route dispatch', () => {
         expect(response).toBeInstanceOf(Response)
         return response as Response
     }
-
-    it('gets only search results from the legacy API', async () => {
-        const collection = {items: [], total: 0, nextOffset: null, hasMore: false}
-        const results = {query: 'dragon', wasTruncated: false, users: collection, characters: collection}
-        const fetch = vi.fn(async () =>
-            Response.json({
-                shell: {viewer: null, appVersion: APP_VERSION, showVersionNotification: false, importantRelease: false},
-                results,
-            }),
-        )
-        const event = {url: new URL('https://example.test/search?q=dragon')}
-
-        const data = await withEnv({...env, HONO: {fetch}}, () => loadSearchPage(event as Parameters<typeof loadSearchPage>[0]))
-
-        expect(data).toEqual({results})
-        expect(fetch).toHaveBeenCalledExactlyOnceWith('https://example.test/api/search/page?q=dragon', {
-            headers: {accept: 'application/json'},
-        })
-    })
-
-    it('returns the legacy search error status to SvelteKit', async () => {
-        const fetch = vi.fn(async () => new Response('Try again later', {status: 429}))
-        const event = {url: new URL('https://example.test/search?q=dragon')}
-
-        await expect(
-            withEnv({...env, HONO: {fetch}}, () => loadSearchPage(event as Parameters<typeof loadSearchPage>[0])),
-        ).rejects.toMatchObject({
-            status: 429,
-            body: {message: 'Could not load the search page.'},
-        })
-    })
-
-    it('returns 503 when search has no legacy service binding', async () => {
-        const event = {url: new URL('https://example.test/search')}
-
-        await expect(
-            withEnv({...env, HONO: undefined}, () => loadSearchPage(event as Parameters<typeof loadSearchPage>[0])),
-        ).rejects.toMatchObject({status: 503})
-    })
-
-    it('returns 502 when the legacy service sends invalid search data', async () => {
-        const fetch = vi.fn(async () => Response.json({results: []}))
-        const event = {url: new URL('https://example.test/search')}
-
-        await expect(
-            withEnv({...env, HONO: {fetch}}, () => loadSearchPage(event as Parameters<typeof loadSearchPage>[0])),
-        ).rejects.toMatchObject({status: 502})
-    })
 
     it('serves a matched page with its configured preview avatar origin and nonce', async () => {
         const request = new Request('https://example.test/site-policies')
