@@ -200,11 +200,14 @@ async function renewSessionIfDue(
     }
 
     const renewedExpiresAt = new Date(now.getTime() + SESSION_TTL_SECONDS * 1000)
-    await db
-        .prepare('UPDATE sessions SET expires_at = ? WHERE id = ? AND expires_at <= ?')
+    const renewed = await db
+        .prepare('UPDATE sessions SET expires_at = ? WHERE id = ? AND expires_at <= ? RETURNING id')
         .bind(toSqlTimestamp(renewedExpiresAt), sessionId, toSqlTimestamp(renewBefore))
-        .run()
-    setRefreshedCookie(sessionToken)
+        .first()
+
+    if (renewed) {
+        setRefreshedCookie(sessionToken)
+    }
 }
 
 export function sessionCookieOptions(secure: boolean) {
