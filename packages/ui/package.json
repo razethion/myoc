@@ -4,6 +4,7 @@
   "version": "0.0.0",
   "exports": {
     "./app.css": "./src/app.css",
+    "./product-vision": "./src/productVision.ts",
     "./site-policies": "./src/sitePolicies.ts"
   }
 }

@@ -190,3 +190,14 @@ export const RELEASE_NOTES: [ReleaseNote, ...ReleaseNote[]] = [
 ]
 
 export const APP_VERSION = RELEASE_NOTES[0].version
+
+export async function markCurrentVersionSeen(db: D1Database, userId: string): Promise<void> {
+    await db
+        .prepare(
+            `UPDATE users
+         SET last_seen_version = ?
+         WHERE id = ?`,
+        )
+        .bind(APP_VERSION, userId)
+        .run()
+}

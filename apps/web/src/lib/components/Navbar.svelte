@@ -15,6 +15,7 @@ type MenuItem = {
     href: string
     icon: MenuIcon
     external?: boolean
+    reload?: boolean
 }
 
 type MenuGroup = {
@@ -63,7 +64,8 @@ const RECENT_UPLOADS_ITEM: MenuItem = {label: 'Recent uploads', href: '/recent',
 const SIZE_CHART_ITEM: MenuItem = {label: 'Size Chart', href: '/size-chart', icon: 'documentChartBar'}
 const LEADERBOARD_ITEM: MenuItem = {label: 'Leaderboard', href: '/leaderboard', icon: 'trophy'}
 
-const WHATS_NEW_ITEM: MenuItem = {label: "What's New", href: '/whats-new', icon: 'sparkles'}
+// Full document load so the server records the same version the page displays.
+const WHATS_NEW_ITEM: MenuItem = {label: "What's New", href: '/whats-new', icon: 'sparkles', reload: true}
 
 const REPORT_ISSUE_ITEM: MenuItem = {
     label: 'Report issue',
@@ -185,7 +187,7 @@ function markReleaseSeen(): void {
                 {item.label}
             </a>
         {:else}
-            <a href={item.href}>
+            <a href={item.href} {...(item.reload ? {'data-sveltekit-reload': ''} : {})}>
                 {@render menuIcon(item.icon)}
                 {item.label}
             </a>
@@ -276,7 +278,7 @@ function markReleaseSeen(): void {
                     <p class="text-xs font-semibold">This change requires user interaction</p>
                 </div>
                 <div class="flex items-center justify-center gap-2 sm:justify-end">
-                    <a class="btn btn-primary btn-xs" href="/whats-new" onclick={markReleaseSeen}>What's new</a>
+                    <a class="btn btn-primary btn-xs" data-sveltekit-reload="" href="/whats-new" onclick={markReleaseSeen}>What's new</a>
                     <button aria-label="Dismiss version notification" class="btn btn-ghost btn-xs btn-square" onclick={markReleaseSeen} type="button">x</button>
                 </div>
             </div>
@@ -285,7 +287,7 @@ function markReleaseSeen(): void {
                 <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <p class="font-semibold">New in v{shell.appVersion}</p>
                     <div class="flex items-center justify-center gap-2 sm:justify-end">
-                        <a class="btn btn-primary btn-xs" href="/whats-new" onclick={markReleaseSeen}>What's new</a>
+                        <a class="btn btn-primary btn-xs" data-sveltekit-reload="" href="/whats-new" onclick={markReleaseSeen}>What's new</a>
                         <button aria-label="Dismiss version notification" class="btn btn-ghost btn-xs btn-square" onclick={markReleaseSeen} type="button">x</button>
                     </div>
                 </div>

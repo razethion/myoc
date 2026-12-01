@@ -8,7 +8,7 @@ import {REVOCABLE_MEDIA_CACHE_CONTROL} from '../../lib/media/cacheControl'
 import {normalizeProfileImagePayload, PROFILE_IMAGE_MAX_MULTIPART_REQUEST_BYTES} from '../../lib/media/profileImage'
 import {retainThumbnailOriginal, thumbnailOriginalObjectKey} from '../../lib/media/thumbnailSources'
 import {profilePhotoObjectKey, profilePhotoUrl} from '../../lib/media/url'
-import {APP_VERSION} from '../../lib/releases'
+import {APP_VERSION, markCurrentVersionSeen} from '../../lib/releases'
 import type {Bindings} from '../../types/bindings'
 
 const ReleaseViewResponseSchema = responseSchema({
@@ -79,13 +79,7 @@ userRoutes.post('/me/release-view', async (c) => {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Authentication required'}, 401)
     }
 
-    await c.env.DB.prepare(
-        `UPDATE users
-         SET last_seen_version = ?
-         WHERE id = ?`,
-    )
-        .bind(APP_VERSION, currentUser.id)
-        .run()
+    await markCurrentVersionSeen(c.env.DB, currentUser.id)
 
     return jsonResponse(c, ReleaseViewResponseSchema, {
         ok: true,
