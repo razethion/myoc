@@ -124,6 +124,7 @@ const UPLOAD_CENTER_SCRIPT = `
     }
 
     function updateRecord(record, job) {
+        if (record.state === 'ready') return;
         record.state = job.state;
         record.error = job.error && job.error.message ? job.error.message : '';
         record.delayIndex = job.state === 'processing' ? Math.min(record.delayIndex + 1, pollDelays.length - 1) : 0;
@@ -188,7 +189,6 @@ const UPLOAD_CENTER_SCRIPT = `
                 id: payload.job.id,
                 label: options.label || 'Image upload',
                 statusUrl: payload.statusUrl,
-                state: payload.job.state,
                 csrfToken: options.csrfToken || '',
                 onReady: options.onReady,
                 onFailed: options.onFailed,
@@ -197,7 +197,7 @@ const UPLOAD_CENTER_SCRIPT = `
                 error: '',
             };
             records.set(record.id, record);
-            render();
+            updateRecord(record, payload.job);
             schedule(0);
         },
     };

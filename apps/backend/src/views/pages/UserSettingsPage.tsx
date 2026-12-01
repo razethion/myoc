@@ -662,6 +662,7 @@ function UserSettingsPageScript({userId}: {userId: string}) {
                         return;
                     }
 
+                    showSettingsAlert('Profile photo is processing.', true);
                     window.myocUploadCenter?.track(body, {
                         label: 'Profile photo',
                         csrfToken,
@@ -678,7 +679,6 @@ function UserSettingsPageScript({userId}: {userId: string}) {
 
                     profilePhotoInput.value = '';
                     resetProfilePhotoCropper();
-                    showSettingsAlert('Profile photo is processing.', true);
                 } catch {
                     showSettingsAlert('Could not reach the server. Try again.');
                 } finally {
