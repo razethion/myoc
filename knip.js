@@ -10,24 +10,24 @@ export default {
     workspaces: {
         '.': {
             entry: ['scripts/*.mjs!'],
-            project: ['scripts/*.mjs!', 'packages/ui/src/**/*.css!'],
+            project: ['scripts/*.{mjs,css}!'],
         },
         'apps/backend': {
             entry: ['scripts/*.mjs!'],
-            project: ['src/**/*.{ts,tsx}!', 'scripts/*.mjs!'],
+            project: ['src/**/*.{ts,tsx,css}!', 'scripts/*.mjs!'],
         },
         'apps/web': {
             entry: ['src/routes/**/+*.{ts,svelte}!'],
             project: ['src/**/*.{ts,svelte,css}!'],
         },
         'packages/contracts': {
-            project: ['src/**/*.ts!'],
+            project: ['src/**/*.{ts,css}!'],
         },
         'packages/ui': {
             project: ['src/**/*.css!'],
         },
         'apps/backend/containers/myoc-docker-sharp': {
-            project: ['*.mjs!'],
+            project: ['*.{mjs,css}!'],
         },
     },
     ignoreBinaries: ['py'],
