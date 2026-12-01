@@ -1,4 +1,20 @@
 import {createHash} from 'node:crypto'
+import {decodeXML, escapeUTF8} from 'entities'
+
+export function parseR2ListPage(xml) {
+    const keys = Array.from(xml.matchAll(/<Contents>[\s\S]*?<Key>([\s\S]*?)<\/Key>[\s\S]*?<\/Contents>/g), ([, key]) =>
+        decodeURIComponent(decodeXML(key)),
+    )
+    const token = xml.match(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/)?.[1] ?? ''
+    const continuationToken = xml.includes('<IsTruncated>true</IsTruncated>') ? decodeURIComponent(decodeXML(token)) : ''
+
+    return {keys, continuationToken}
+}
+
+export function createR2DeleteBody(keys) {
+    const objects = keys.map((key) => `<Object><Key>${escapeUTF8(key)}</Key></Object>`).join('')
+    return `<Delete><Quiet>true</Quiet>${objects}</Delete>`
+}
 
 export const DEVELOPMENT_CLONE_USERNAMES = ['Razeth', 'NU_M00N', 'Sorebae', 'FINESTSUSHIROLL']
 

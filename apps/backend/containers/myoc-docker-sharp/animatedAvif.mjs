@@ -43,7 +43,6 @@ export function isGifSource(sourceBytes) {
     return signature === 'GIF87a' || signature === 'GIF89a'
 }
 
-/** @internal */
 export function isAvifSource(sourceBytes) {
     const bytes = Buffer.isBuffer(sourceBytes) ? sourceBytes : Buffer.from(sourceBytes)
 

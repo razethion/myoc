@@ -2,13 +2,36 @@ import {describe, expect, it} from 'vitest'
 import {
     assertD1DatabaseIdentity,
     collectMediaObjectKeys,
+    createR2DeleteBody,
     insertStatement,
+    parseR2ListPage,
     prepareCloneData,
     randomizeMediaApprovals,
     scrubUser,
 } from './seed-development-helpers.mjs'
 
 describe('development seed helpers', () => {
+    it('decodes R2 keys and the continuation token from a truncated list response', () => {
+        expect(
+            parseR2ListPage(`<ListBucketResult><IsTruncated>true</IsTruncated>
+                <Contents><Key>folder%2Fcat%20%26%20dog.png</Key></Contents>
+                <Contents><Key>folder%2Fnotes%3F.txt</Key></Contents>
+                <NextContinuationToken>abc&amp;def%2B</NextContinuationToken></ListBucketResult>`),
+        ).toEqual({keys: ['folder/cat & dog.png', 'folder/notes?.txt'], continuationToken: 'abc&def+'})
+        expect(parseR2ListPage('<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>')).toEqual({
+            keys: [],
+            continuationToken: '',
+        })
+    })
+
+    it('keeps XML markup in an R2 key inside its delete request element', () => {
+        const body = createR2DeleteBody(['folder/日本語 & <key> "example".png', 'folder/other.png'])
+
+        expect(body).toBe(
+            '<Delete><Quiet>true</Quiet><Object><Key>folder/日本語 &amp; &lt;key&gt; &quot;example&quot;.png</Key></Object><Object><Key>folder/other.png</Key></Object></Delete>',
+        )
+    })
+
     it('accepts a D1 database only when its UUID and name match the target', () => {
         expect(() =>
             assertD1DatabaseIdentity(
