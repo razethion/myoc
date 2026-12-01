@@ -1,3 +1,4 @@
+import type {Context} from 'hono'
 import {Hono} from 'hono'
 import {z} from 'zod'
 import {getCurrentUser} from '../../lib/auth/session'
@@ -11,9 +12,11 @@ import {
     getImageUploadStatus,
     ImageUploadConflictError,
     ImageUploadKindSchema,
+    ImageUploadQuotaError,
     ImageUploadValidationError,
     retryImageUploadJob,
 } from '../../lib/media/imageUploadJobs'
+import {enforceImageUploadRateLimits, IMAGE_UPLOAD_RETRY_AFTER_SECONDS} from '../../lib/media/imageUploadRateLimit'
 import type {Bindings} from '../../types/bindings'
 
 const IMAGE_UPLOAD_FORM_MAX_BYTES = 3 * 1024 * 1024 + 64 * 1024
@@ -41,6 +44,12 @@ imageUploadRoutes.post('/', async (c) => {
 
     if (!currentUser) {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Authentication required'}, 401)
+    }
+
+    const limited = await enforceImageUploadRateLimits(c, currentUser.id)
+
+    if (limited) {
+        return limited
     }
 
     const idempotencyKey = readIdempotencyKey(c.req.header('idempotency-key'))
@@ -79,12 +88,10 @@ imageUploadRoutes.post('/', async (c) => {
         })
         return jsonResponse(c, ImageUploadResponseSchema, {job, statusUrl: `/api/image-uploads/${encodeURIComponent(job.id)}`}, 202)
     } catch (error) {
-        if (error instanceof ImageUploadConflictError) {
-            return jsonResponse(c, ErrorResponseSchema, {error: error.message}, 409)
-        }
+        const mapped = imageUploadErrorResponse(c, error)
 
-        if (error instanceof ImageUploadValidationError) {
-            return jsonResponse(c, ErrorResponseSchema, {error: error.message}, 400)
+        if (mapped) {
+            return mapped
         }
 
         throw error
@@ -121,6 +128,12 @@ imageUploadRoutes.post('/:jobId/retry', async (c) => {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Authentication required'}, 401)
     }
 
+    const limited = await enforceImageUploadRateLimits(c, currentUser.id)
+
+    if (limited) {
+        return limited
+    }
+
     const idempotencyKey = readIdempotencyKey(c.req.header('idempotency-key'))
 
     if (!idempotencyKey) {
@@ -136,8 +149,10 @@ imageUploadRoutes.post('/:jobId/retry', async (c) => {
 
         return jsonResponse(c, ImageUploadResponseSchema, {job, statusUrl: c.req.path.replace(/\/retry$/, '')}, 202)
     } catch (error) {
-        if (error instanceof ImageUploadConflictError) {
-            return jsonResponse(c, ErrorResponseSchema, {error: error.message}, 409)
+        const mapped = imageUploadErrorResponse(c, error)
+
+        if (mapped) {
+            return mapped
         }
 
         throw error
@@ -173,6 +188,23 @@ imageUploadBatchRoutes.get('/:batchId', async (c) => {
     const jobs = await getImageUploadBatchStatus(c.env.DB, currentUser.id, c.req.param('batchId'))
     return jsonResponse(c, ImageUploadBatchResponseSchema, {jobs})
 })
+
+function imageUploadErrorResponse(c: Context<{Bindings: Bindings}>, error: unknown): Response | null {
+    if (error instanceof ImageUploadConflictError) {
+        return jsonResponse(c, ErrorResponseSchema, {error: error.message}, 409)
+    }
+
+    if (error instanceof ImageUploadValidationError) {
+        return jsonResponse(c, ErrorResponseSchema, {error: error.message}, 400)
+    }
+
+    if (error instanceof ImageUploadQuotaError) {
+        c.header('Retry-After', String(IMAGE_UPLOAD_RETRY_AFTER_SECONDS))
+        return jsonResponse(c, ErrorResponseSchema, {error: error.message}, 429)
+    }
+
+    return null
+}
 
 function readIdempotencyKey(value: string | undefined): string | null {
     const normalized = value?.trim() ?? ''

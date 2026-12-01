@@ -5004,6 +5004,68 @@ describe('character media uploads', () => {
         expect(await mediaBucket.list()).toHaveProperty('objects.length', 1)
     })
 
+    it('rejects an asynchronous gallery completion when the account is over the daily quota', async () => {
+        const sessionToken = 'session-token'
+        const mediaBucket = createMockR2Bucket()
+        const character = createCharacterRecord()
+        const queue = {send: vi.fn(async () => undefined)} as unknown as Queue
+        await seedCurrentUser(sessionToken)
+        await seedCharacterRecord(character)
+        const createdAt = new Date(Date.now() - 60 * 60 * 1_000).toISOString().replace('T', ' ').slice(0, 19)
+        await db
+            .prepare(
+                `WITH RECURSIVE seq(n) AS (
+                     SELECT 1
+                     UNION ALL
+                     SELECT n + 1 FROM seq WHERE n < 500
+                 )
+                 INSERT INTO image_upload_jobs (
+                     id, user_id, target_type, target_id, state, idempotency_key, request_json, deadline_at, created_at, updated_at
+                 )
+                 SELECT 'quota-' || n, ?, 'user_profile', ?, 'ready', 'quota-key-' || n,
+                        '{"kind":"user-profile"}', '2099-01-01 00:00:00', ?, ?
+                 FROM seq`,
+            )
+            .bind(currentUserRecord.id, currentUserRecord.id, createdAt, createdAt)
+            .run()
+        const csrfToken = await createCsrfToken(sessionToken)
+        const routeEnv = {
+            ...requestEnv(db, mediaBucket),
+            IMAGE_PROCESSING_QUEUE: queue,
+            IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
+        }
+        const headers = {cookie: `myoc_session=${sessionToken}`, 'x-csrf-token': csrfToken}
+        const initResponse = await apiRoutes.request(
+            `https://example.com/characters/${character.id}/media/chunked/init`,
+            {method: 'POST', body: JSON.stringify({ratings: ['sfw']}), headers: {...headers, 'content-type': 'application/json'}},
+            routeEnv,
+            testExecutionContext,
+        )
+        const init = (await initResponse.json()) as ChunkedSfwInitBody
+        const partResponse = await apiRoutes.request(
+            `https://example.com/characters/${character.id}/media/chunked/${init.mediaId}/sfw/${encodeURIComponent(init.uploads.sfw.uploadId)}/1?imageKey=${init.uploads.sfw.imageKey}&contentType=image%2Fpng`,
+            {method: 'PUT', body: createPngFile(800, 600), headers},
+            routeEnv,
+            testExecutionContext,
+        )
+        const part = (await partResponse.json()) as R2UploadedPart
+
+        const response = await apiRoutes.request(
+            `https://example.com/characters/${character.id}/media/chunked/complete`,
+            {
+                method: 'POST',
+                body: JSON.stringify({mediaId: init.mediaId, sfwUpload: {...init.uploads.sfw, parts: [part]}}),
+                headers: {...headers, 'content-type': 'application/json', 'idempotency-key': 'gallery-quota-route'},
+            },
+            routeEnv,
+            testExecutionContext,
+        )
+
+        expect(response.status).toBe(429)
+        expect(((await response.json()) as {error: string}).error).toContain('per day')
+        expect(await mediaBucket.list()).toHaveProperty('objects.length', 0)
+    })
+
     it('aborts an asynchronous gallery upload under its staging key', async () => {
         const sessionToken = 'session-token'
         const mediaBucket = createMockR2Bucket()

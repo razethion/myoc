@@ -1,5 +1,5 @@
 import {describe, expect, it, vi} from 'vitest'
-import {queryAll, queryOne, seedCharacter, seedFolder, seedUser, useTestDatabase, withFailingTrigger} from '../../test/d1'
+import {countRows, queryAll, queryOne, seedCharacter, seedFolder, seedUser, useTestDatabase, withFailingTrigger} from '../../test/d1'
 import {createAvifBytes, createPngFile, createWebpBytes} from '../../test/imageFixtures'
 import {createMockKVNamespace} from '../../test/mockKV'
 import {createMockR2Bucket} from '../../test/mockR2'
@@ -1740,4 +1740,405 @@ describe('image upload jobs', () => {
         })
         expect(queuedMessages(setup.lanes)).toHaveLength(4)
     })
+    it('rejects a square upload when the account is at the active job limit', async () => {
+        await seedUser({id: 'user-1'})
+        await seedJobHistory('user-1', 25, 'queued', '2026-09-04 11:00:00')
+        const {env, mediaBucket} = createEnv()
+
+        await expect(
+            createSquareImageUploadJob(env, {
+                userId: 'user-1',
+                kind: 'user-profile',
+                targetId: 'user-1',
+                idempotencyKey: 'over-limit-key',
+                bytes: await pngBytes(),
+                now,
+            }),
+        ).rejects.toThrow(/in progress/)
+
+        expect(await countRows('image_upload_jobs')).toBe(25)
+        expect(await mediaBucket.list()).toHaveProperty('objects.length', 0)
+    })
+
+    it('rejects a square upload when the account is over the daily quota', async () => {
+        await seedUser({id: 'user-1'})
+        await seedJobHistory('user-1', 500, 'ready', '2026-09-04 11:00:00')
+        const {env, mediaBucket} = createEnv()
+
+        await expect(
+            createSquareImageUploadJob(env, {
+                userId: 'user-1',
+                kind: 'user-profile',
+                targetId: 'user-1',
+                idempotencyKey: 'quota-key',
+                bytes: await pngBytes(),
+                now,
+            }),
+        ).rejects.toThrow(/per day/)
+
+        expect(await countRows('image_upload_jobs')).toBe(500)
+        expect(await mediaBucket.list()).toHaveProperty('objects.length', 0)
+    })
+
+    it('returns the existing job when an idempotent square replay arrives at the limit', async () => {
+        await seedUser({id: 'user-1'})
+        await db
+            .prepare(
+                `INSERT INTO image_upload_jobs (
+                 id, user_id, target_type, target_id, state, idempotency_key, request_json, deadline_at, created_at, updated_at
+             )
+             VALUES ('replay-job', 'user-1', 'user_profile', 'user-1', 'queued', 'replay-key',
+                     '{"kind":"user-profile","targetId":"user-1"}', '2026-09-04 12:15:00', '2026-09-04 11:00:00', '2026-09-04 11:00:00')`,
+            )
+            .run()
+        await seedJobHistory('user-1', 24, 'queued', '2026-09-04 11:00:00')
+        const {env} = createEnv()
+
+        const job = await createSquareImageUploadJob(env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'replay-key',
+            bytes: await pngBytes(),
+            now,
+        })
+
+        expect(job.id).toBe('replay-job')
+        expect(await countRows('image_upload_jobs')).toBe(25)
+    })
+
+    it('rejects a gallery upload when the account is over the daily quota', async () => {
+        await seedUser({id: 'user-1'})
+        await seedCharacter({id: 'char-1', userId: 'user-1'})
+        await seedJobHistory('user-1', 500, 'ready', '2026-09-04 11:00:00')
+        const {env, mediaBucket} = createEnv()
+        const sourceKey = 'image-staging/gallery-quota.png'
+        await mediaBucket.put(sourceKey, new Uint8Array([1]))
+
+        await expect(
+            createGalleryImageUploadJob(env, {
+                userId: 'user-1',
+                characterId: 'char-1',
+                mediaId: 'media-1',
+                idempotencyKey: 'gallery-quota-key',
+                sfwArtist: 'artist',
+                nsfwArtist: '',
+                sources: [
+                    {
+                        rating: 'sfw',
+                        objectKey: sourceKey,
+                        contentType: 'image/png',
+                        byteSize: 1,
+                        width: 100,
+                        height: 100,
+                        displayWidth: 100,
+                        displayHeight: 100,
+                    },
+                ],
+                now,
+            }),
+        ).rejects.toThrow(/per day/)
+
+        expect(await countRows('image_upload_jobs')).toBe(500)
+        expect(await mediaBucket.list()).toHaveProperty('objects.length', 0)
+    })
+
+    it('rejects a retry when the account is at the active job limit', async () => {
+        await seedUser({id: 'user-1'})
+        const {env} = createEnv()
+        const job = await createSquareImageUploadJob(env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'fail-then-limit-key',
+            bytes: await pngBytes(),
+            now,
+        })
+        await db.prepare(`UPDATE image_upload_jobs SET state = 'failed' WHERE id = ?`).bind(job.id).run()
+        await seedJobHistory('user-1', 25, 'queued', '2026-09-04 11:00:00')
+
+        await expect(retryImageUploadJob(env, 'user-1', job.id, 'retry-at-limit', now)).rejects.toThrow(/in progress/)
+        await expect(retryImageUploadJob(env, 'user-1', job.id, 'retry-at-limit', now)).rejects.toThrow(/in progress/)
+
+        const stored = await queryOne<{state: string; generation: number; last_retry_idempotency_key: string | null}>(
+            'SELECT state, generation, last_retry_idempotency_key FROM image_upload_jobs WHERE id = ?',
+            [job.id],
+            db,
+        )
+        expect(stored?.state).toBe('failed')
+        expect(stored?.generation).toBe(1)
+        expect(stored?.last_retry_idempotency_key).toBeNull()
+    })
+
+    it('replays a concurrent same-key retry while the other retry activates the job', async () => {
+        await seedUser({id: 'user-1'})
+        const {env} = createEnv()
+        const job = await createSquareImageUploadJob(env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'same-key-race-key',
+            bytes: await pngBytes(),
+            now,
+        })
+        await db.prepare(`UPDATE image_upload_jobs SET state = 'failed' WHERE id = ?`).bind(job.id).run()
+
+        const [first, second] = await Promise.all([
+            retryImageUploadJob(env, 'user-1', job.id, 'same-key-race', now),
+            retryImageUploadJob(env, 'user-1', job.id, 'same-key-race', now),
+        ])
+
+        if (!first || !second) throw new Error('Expected both same-key retries to return a status')
+        expect(first.state).toBe('waiting')
+        expect(second.state).toBe('waiting')
+        const stored = await queryOne<{state: string; generation: number}>(
+            'SELECT state, generation FROM image_upload_jobs WHERE id = ?',
+            [job.id],
+            db,
+        )
+        expect(stored?.state).toBe('queued')
+        expect(stored?.generation).toBe(2)
+    })
+
+    it('retries a failed job when the retry stays within the active job limit', async () => {
+        await seedUser({id: 'user-1'})
+        const {env} = createEnv()
+        const job = await createSquareImageUploadJob(env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'fail-then-retry-key',
+            bytes: await pngBytes(),
+            now,
+        })
+        await db.prepare(`UPDATE image_upload_jobs SET state = 'failed' WHERE id = ?`).bind(job.id).run()
+        await seedJobHistory('user-1', 24, 'queued', '2026-09-04 11:00:00')
+
+        await retryImageUploadJob(env, 'user-1', job.id, 'retry-below-limit', now)
+
+        const stored = await queryOne<{state: string; generation: number; last_retry_idempotency_key: string | null}>(
+            'SELECT state, generation, last_retry_idempotency_key FROM image_upload_jobs WHERE id = ?',
+            [job.id],
+            db,
+        )
+        expect(stored?.state).toBe('queued')
+        expect(stored?.generation).toBe(2)
+        expect(stored?.last_retry_idempotency_key).toBe('retry-below-limit')
+    })
+
+    it('purges terminal upload jobs after the retention window', async () => {
+        await seedUser({id: 'user-1'})
+        const {env} = createEnv()
+        const job = await createSquareImageUploadJob(env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'old-job-key',
+            bytes: await pngBytes(),
+            now,
+        })
+        const source = await queryOne<{id: string; object_key: string}>(
+            'SELECT id, object_key FROM image_upload_sources WHERE job_id = ?',
+            [job.id],
+            db,
+        )
+        const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [job.id], db)
+        if (!source || !task) throw new Error('Expected the upload job to have a source and a task')
+        await db.batch([
+            db
+                .prepare(
+                    `INSERT INTO image_processing_attempts (id, task_id, attempt_number, container_id, state, created_at)
+                 VALUES ('attempt-1', ?, 1, 'pool', 'ready', '2026-08-20 00:00:00')`,
+                )
+                .bind(task.id),
+            db
+                .prepare(
+                    `INSERT INTO image_upload_parts (source_id, part_number, etag, created_at) VALUES (?, 1, 'etag', '2026-08-20 00:00:00')`,
+                )
+                .bind(source.id),
+            db
+                .prepare(
+                    `INSERT INTO image_cleanup_tasks (id, job_id, bucket, object_key, state, not_before, created_at, updated_at)
+                 VALUES ('cleanup-done', ?, 'source', ?, 'done', '2026-08-20 00:00:00', '2026-08-20 00:00:00', '2026-08-20 00:00:00')`,
+                )
+                .bind(job.id, source.object_key),
+            db.prepare(`UPDATE image_upload_jobs SET state = 'ready', updated_at = '2026-08-20 00:00:00' WHERE id = ?`).bind(job.id),
+        ])
+
+        await reconcileImageUploads(env, now)
+
+        expect(await countRows('image_upload_jobs')).toBe(0)
+        expect(await countRows('image_upload_sources')).toBe(0)
+        expect(await countRows('image_processing_tasks')).toBe(0)
+        expect(await countRows('image_processing_attempts')).toBe(0)
+        expect(await countRows('image_queue_outbox')).toBe(0)
+        expect(await countRows('image_upload_parts')).toBe(0)
+        expect(await countRows('image_cleanup_tasks')).toBe(0)
+    })
+
+    it('schedules cleanup for staged sources when purging an expired failed job', async () => {
+        await seedUser({id: 'user-1'})
+        const {env} = createEnv()
+        const job = await createSquareImageUploadJob(env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'expired-failed-source-key',
+            bytes: await pngBytes(),
+            now,
+        })
+        const source = await queryOne<{object_key: string}>('SELECT object_key FROM image_upload_sources WHERE job_id = ?', [job.id], db)
+        if (!source) throw new Error('Expected the upload job to have a staged source')
+        await db
+            .prepare(`UPDATE image_upload_jobs SET state = 'failed', updated_at = '2026-08-20 00:00:00' WHERE id = ?`)
+            .bind(job.id)
+            .run()
+
+        await reconcileImageUploads(env, now)
+
+        expect(await queryAll<{object_key: string; state: string}>('SELECT object_key, state FROM image_cleanup_tasks', [], db)).toEqual([
+            {object_key: source.object_key, state: 'pending'},
+        ])
+        expect(await countRows('image_upload_jobs')).toBe(1)
+        expect(await env.MEDIA_BUCKET.get(source.object_key)).not.toBeNull()
+
+        await reconcileImageUploads(env, new Date(now.getTime() + 61 * 60 * 1000))
+
+        expect(await env.MEDIA_BUCKET.get(source.object_key)).toBeNull()
+        expect(await countRows('image_upload_jobs')).toBe(0)
+        expect(await countRows('image_upload_sources')).toBe(0)
+        expect(await queryAll<{state: string}>('SELECT state FROM image_cleanup_tasks', [], db)).toEqual([{state: 'done'}])
+    })
+    it('deletes expired jobs only after every staged source has a cleanup row', async () => {
+        await seedUser({id: 'user-1'})
+        const {env} = createEnv()
+        await db.batch([
+            db.prepare(
+                `WITH RECURSIVE seq(n) AS (
+                     SELECT 1
+                     UNION ALL
+                     SELECT n + 1 FROM seq WHERE n < 51
+                 )
+                 INSERT INTO image_upload_jobs (
+                     id, user_id, target_type, target_id, state, idempotency_key, request_json, deadline_at, created_at, updated_at
+                 )
+                 SELECT 'bulk-' || n, 'user-1', 'user_profile', 'user-1', 'failed', 'bulk-key-' || n,
+                        '{"kind":"user-profile"}', '2026-09-04 12:15:00', '2026-08-01 00:00:00', '2026-08-20 00:00:00'
+                 FROM seq`,
+            ),
+            db.prepare(
+                `WITH RECURSIVE seq(n) AS (
+                     SELECT 1
+                     UNION ALL
+                     SELECT n + 1 FROM seq WHERE n < 51
+                 )
+                 INSERT INTO image_upload_sources (
+                     id, job_id, state, object_key, content_type, created_at, updated_at
+                 )
+                 SELECT 'bulk-src-' || n, 'bulk-' || n, 'ready', 'image-sources/bulk-' || n || '.png', 'image/png',
+                        '2026-08-01 00:00:00', '2026-08-20 00:00:00'
+                 FROM seq`,
+            ),
+        ])
+
+        await reconcileImageUploads(env, now)
+
+        expect(await countRows('image_upload_jobs')).toBe(51)
+        expect(await countRows('image_upload_sources')).toBe(51)
+        expect(await countRows('image_cleanup_tasks')).toBe(50)
+
+        await reconcileImageUploads(env, now)
+
+        expect(await countRows('image_upload_jobs')).toBe(51)
+        expect(await countRows('image_upload_sources')).toBe(51)
+        expect(await countRows('image_cleanup_tasks')).toBe(51)
+    })
+
+    it('keeps terminal upload jobs within retention or awaiting cleanup', async () => {
+        await seedUser({id: 'user-1'})
+        const {env} = createEnv()
+        await db.batch([
+            db.prepare(
+                `INSERT INTO image_upload_jobs (
+                     id, user_id, target_type, target_id, state, idempotency_key, request_json, deadline_at, created_at, updated_at
+                 )
+                 VALUES ('recent-ready', 'user-1', 'user_profile', 'user-1', 'ready', 'recent-ready-key',
+                         '{"kind":"user-profile"}', '2026-09-04 12:15:00', '2026-09-01 00:00:00', '2026-09-01 00:00:00')`,
+            ),
+            db.prepare(
+                `INSERT INTO image_upload_jobs (
+                     id, user_id, target_type, target_id, state, idempotency_key, request_json, deadline_at, created_at, updated_at
+                 )
+                 VALUES ('awaiting-cleanup', 'user-1', 'user_profile', 'user-1', 'canceled', 'awaiting-key',
+                         '{"kind":"user-profile"}', '2026-09-04 12:15:00', '2026-08-01 00:00:00', '2026-08-20 00:00:00')`,
+            ),
+            db.prepare(
+                `INSERT INTO image_cleanup_tasks (id, job_id, bucket, object_key, state, not_before, created_at, updated_at)
+                 VALUES ('cleanup-pending', 'awaiting-cleanup', 'source', 'image-sources/awaiting.png', 'pending',
+                         '2026-09-04 13:00:00', '2026-08-20 00:00:00', '2026-08-20 00:00:00')`,
+            ),
+            db.prepare(
+                `INSERT INTO image_cleanup_tasks (id, job_id, bucket, object_key, state, not_before, created_at, updated_at)
+                 VALUES ('cleanup-failed', 'awaiting-cleanup', 'media', 'media/undeleted.png', 'failed',
+                         '2026-08-21 00:00:00', '2026-08-20 00:00:00', '2026-08-21 00:00:00')`,
+            ),
+            db.prepare(
+                `INSERT INTO image_upload_sources (id, job_id, state, object_key, content_type, created_at, updated_at)
+                 VALUES ('recent-source', 'recent-ready', 'ready', 'image-sources/recent.png', 'image/png',
+                         '2026-09-01 00:00:00', '2026-09-01 00:00:00')`,
+            ),
+            db.prepare(
+                `INSERT INTO image_processing_tasks (id, job_id, source_id, run_id, recipe, container_slot, state, created_at, updated_at)
+                 VALUES ('recent-task', 'recent-ready', 'recent-source', 'recent-run', 'user-profile-v1', 0, 'ready',
+                         '2026-09-01 00:00:00', '2026-09-01 00:00:00')`,
+            ),
+            db.prepare(
+                `INSERT INTO image_processing_attempts (id, task_id, attempt_number, container_id, state, created_at)
+                 VALUES ('recent-attempt', 'recent-task', 1, 'pool', 'ready', '2026-09-01 00:00:00')`,
+            ),
+            db.prepare(
+                `INSERT INTO image_queue_outbox (id, task_id, container_slot, state, next_attempt_at, created_at)
+                 VALUES ('recent-outbox', 'recent-task', 0, 'sent', '2026-09-01 00:00:00', '2026-09-01 00:00:00')`,
+            ),
+            db.prepare(
+                `INSERT INTO image_upload_parts (source_id, part_number, etag, created_at)
+                 VALUES ('recent-source', 1, 'etag', '2026-09-01 00:00:00')`,
+            ),
+        ])
+
+        await reconcileImageUploads(env, now)
+
+        const ids = await queryAll<{id: string}>('SELECT id FROM image_upload_jobs ORDER BY id', [], db)
+        expect(ids.map((row) => row.id)).toEqual(['awaiting-cleanup', 'recent-ready'])
+        expect(await queryAll<{id: string}>('SELECT id FROM image_upload_sources', [], db)).toEqual([{id: 'recent-source'}])
+        expect(await queryAll<{id: string}>('SELECT id FROM image_processing_tasks', [], db)).toEqual([{id: 'recent-task'}])
+        expect(await queryAll<{id: string}>('SELECT id FROM image_processing_attempts', [], db)).toEqual([{id: 'recent-attempt'}])
+        expect(await queryAll<{id: string}>('SELECT id FROM image_queue_outbox', [], db)).toEqual([{id: 'recent-outbox'}])
+        expect(
+            await queryAll<{source_id: string; part_number: number}>('SELECT source_id, part_number FROM image_upload_parts', [], db),
+        ).toEqual([{source_id: 'recent-source', part_number: 1}])
+        expect(await queryAll<{id: string; state: string}>('SELECT id, state FROM image_cleanup_tasks ORDER BY id', [], db)).toEqual([
+            {id: 'cleanup-failed', state: 'failed'},
+            {id: 'cleanup-pending', state: 'pending'},
+        ])
+    })
 })
+
+async function seedJobHistory(userId: string, count: number, state: 'ready' | 'queued', createdAt: string): Promise<void> {
+    await db
+        .prepare(
+            `WITH RECURSIVE seq(n) AS (
+                 SELECT 1
+                 UNION ALL
+                 SELECT n + 1 FROM seq WHERE n < ?
+             )
+             INSERT INTO image_upload_jobs (
+                 id, user_id, target_type, target_id, state, idempotency_key, request_json, deadline_at, created_at, updated_at
+             )
+             SELECT 'seed-' || ? || '-' || n, ?, 'user_profile', ?, ?, 'seed-' || ? || '-key-' || n,
+                    '{"kind":"user-profile"}', '2026-09-04 12:15:00', ?, ?
+             FROM seq`,
+        )
+        .bind(count, state, userId, userId, state, state, createdAt, createdAt)
+        .run()
+}

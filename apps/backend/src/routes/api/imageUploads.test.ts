@@ -1,8 +1,9 @@
 import {describe, expect, it, vi} from 'vitest'
 import {createCsrfToken} from '../../lib/auth/session'
-import {queryOne, seedAuthenticatedUser, seedFolder, useTestDatabase} from '../../test/d1'
+import {countRows, queryOne, seedAuthenticatedUser, seedFolder, useTestDatabase} from '../../test/d1'
 import {createPngFile} from '../../test/imageFixtures'
 import {createMockR2Bucket} from '../../test/mockR2'
+import {createAllowingImageUploadRateLimits, createMockRateLimit} from '../../test/mockRateLimit'
 import type {Bindings} from '../../types/bindings'
 import {apiRoutes} from '../api'
 
@@ -13,12 +14,14 @@ function createQueue(): Queue {
     return {send: vi.fn(async () => undefined)} as unknown as Queue
 }
 
-function createEnv(): Bindings {
+function createEnv(overrides: Partial<Bindings> = {}): Bindings {
     return {
         DB: db,
         IMAGE_PROCESSING_QUEUE: createQueue(),
         MEDIA_BUCKET: createMockR2Bucket(),
         MEDIA_PUBLIC_BASE_URL: 'https://m.myoc.art',
+        ...createAllowingImageUploadRateLimits(),
+        ...overrides,
     } as unknown as Bindings
 }
 
@@ -387,4 +390,124 @@ describe('image upload API', () => {
             ).status,
         ).toBe(404)
     })
+    it('rejects with 429 when the network rate limiter denies the upload', async () => {
+        await seedAuthenticatedUser({id: 'user-1'}, sessionToken)
+        const env = createEnv({IMAGE_UPLOAD_NETWORK_RATE_LIMITER: createMockRateLimit(false)})
+
+        const response = await postUpload(env)
+
+        expect(response.status).toBe(429)
+        expect(response.headers.get('retry-after')).toBe('60')
+        expect(await response.json()).toEqual({error: 'Too many requests. Try again later.'})
+        expect(await countRows('image_upload_jobs')).toBe(0)
+    })
+
+    it('rejects with 429 when the account rate limiter denies the upload', async () => {
+        await seedAuthenticatedUser({id: 'user-1'}, sessionToken)
+        const env = createEnv({IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER: createMockRateLimit(false)})
+
+        expect((await postUpload(env)).status).toBe(429)
+        expect(await countRows('image_upload_jobs')).toBe(0)
+    })
+
+    it('fails closed when an image upload rate-limit binding is missing', async () => {
+        await seedAuthenticatedUser({id: 'user-1'}, sessionToken)
+        const env = {
+            DB: db,
+            IMAGE_PROCESSING_QUEUE: createQueue(),
+            MEDIA_BUCKET: createMockR2Bucket(),
+            MEDIA_PUBLIC_BASE_URL: 'https://m.myoc.art',
+            IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER: createMockRateLimit(),
+        } as unknown as Bindings
+
+        expect((await postUpload(env)).status).toBe(429)
+        expect(await countRows('image_upload_jobs')).toBe(0)
+    })
+
+    it('rejects a new upload when the account is at the active job limit', async () => {
+        await seedAuthenticatedUser({id: 'user-1'}, sessionToken)
+        await seedUploadJobs('user-1', 25, 'queued')
+
+        const response = await postUpload(createEnv())
+
+        expect(response.status).toBe(429)
+        expect(response.headers.get('retry-after')).toBe('60')
+        expect(((await response.json()) as {error: string}).error).toContain('in progress')
+        expect(await countRows('image_upload_jobs')).toBe(25)
+    })
+
+    it('rejects a retry when the account is at the active job limit', async () => {
+        await seedAuthenticatedUser({id: 'user-1'}, sessionToken)
+        const env = createEnv()
+        const created = (await (await postUpload(env, {idempotencyKey: 'retry-limit-job'})).json()) as {job: {id: string}}
+        await db
+            .prepare(
+                `UPDATE image_upload_jobs SET state = 'failed', error_code = 'processor_failed', error_message = 'Failed' WHERE id = ?`,
+            )
+            .bind(created.job.id)
+            .run()
+        await db
+            .prepare(`UPDATE image_processing_tasks SET state = 'failed', sharp_attempts = 3 WHERE job_id = ?`)
+            .bind(created.job.id)
+            .run()
+        await seedUploadJobs('user-1', 25, 'queued')
+
+        const response = await apiRoutes.request(
+            `https://example.com/image-uploads/${created.job.id}/retry`,
+            {
+                method: 'POST',
+                headers: {
+                    cookie: `myoc_session=${sessionToken}`,
+                    'idempotency-key': 'retry-at-limit',
+                    'x-csrf-token': await createCsrfToken(sessionToken),
+                },
+            },
+            env,
+        )
+
+        expect(response.status).toBe(429)
+        expect(((await response.json()) as {error: string}).error).toContain('in progress')
+    })
+
+    it('rejects a retry with 429 when the account rate limiter denies the request', async () => {
+        await seedAuthenticatedUser({id: 'user-1'}, sessionToken)
+        const env = createEnv()
+        const created = (await (await postUpload(env, {idempotencyKey: 'retry-denied-job'})).json()) as {job: {id: string}}
+        await db.prepare(`UPDATE image_upload_jobs SET state = 'failed' WHERE id = ?`).bind(created.job.id).run()
+        const denied = createEnv({IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER: createMockRateLimit(false)})
+
+        const response = await apiRoutes.request(
+            `https://example.com/image-uploads/${created.job.id}/retry`,
+            {
+                method: 'POST',
+                headers: {
+                    cookie: `myoc_session=${sessionToken}`,
+                    'idempotency-key': 'retry-denied-key',
+                    'x-csrf-token': await createCsrfToken(sessionToken),
+                },
+            },
+            denied,
+        )
+
+        expect(response.status).toBe(429)
+        expect(((await response.json()) as {error: string}).error).toBe('Too many requests. Try again later.')
+    })
 })
+
+async function seedUploadJobs(userId: string, count: number, state: 'queued' | 'ready'): Promise<void> {
+    const createdAt = new Date().toISOString().replace('T', ' ').slice(0, 19)
+    const statements: D1PreparedStatement[] = []
+    for (let index = 0; index < count; index += 1) {
+        statements.push(
+            db
+                .prepare(
+                    `INSERT INTO image_upload_jobs (
+                     id, user_id, target_type, target_id, state, idempotency_key, request_json, deadline_at, created_at, updated_at
+                 )
+                 VALUES (?, ?, 'user_profile', ?, ?, ?, '{"kind":"user-profile"}', '2099-01-01 00:00:00', ?, ?)`,
+                )
+                .bind(`${state}-job-${index}`, userId, userId, state, `${state}-key-${index}`, createdAt, createdAt),
+        )
+    }
+    await db.batch(statements)
+}

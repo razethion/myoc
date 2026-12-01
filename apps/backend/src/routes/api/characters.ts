@@ -31,7 +31,7 @@ import {
     parseHeightChartJson as parseCharacterHeightChartJson,
 } from '../../lib/media/heightChart'
 import {type GalleryImageMetadata, readGalleryImageMetadata} from '../../lib/media/imageMetadata'
-import {type CompletedGalleryJobSource, createGalleryImageUploadJob} from '../../lib/media/imageUploadJobs'
+import {type CompletedGalleryJobSource, createGalleryImageUploadJob, ImageUploadQuotaError} from '../../lib/media/imageUploadJobs'
 import {tagPngWithSrgbFixedLength} from '../../lib/media/pngColorSpace'
 import {
     GALLERY_NSFW_BLUR_CONTENT_TYPE,
@@ -2859,13 +2859,17 @@ function describeError(error: unknown): string {
     }
 }
 
-function mediaCompletionFailure(error: unknown, referenceId: string): {message: string; status: 400 | 409 | 500} {
+function mediaCompletionFailure(error: unknown, referenceId: string): {message: string; status: 400 | 409 | 429 | 500} {
     if (error instanceof GalleryUploadValidationError) {
         return {message: error.message, status: 400}
     }
 
     if (error instanceof GalleryMediaCapacityError) {
         return {message: `Characters can contain ${GALLERY_MAX_MEDIA_PER_CHARACTER} gallery images or fewer`, status: 409}
+    }
+
+    if (error instanceof ImageUploadQuotaError) {
+        return {message: error.message, status: 429}
     }
 
     console.error(

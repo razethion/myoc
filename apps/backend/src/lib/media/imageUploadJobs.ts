@@ -40,6 +40,11 @@ const IMAGE_TASK_MAX_SHARP_ATTEMPTS = 3
 const IMAGE_TASK_STALE_MS = 2 * 60 * 1_000
 const IMAGE_CLEANUP_GRACE_MS = 60 * 60 * 1_000
 const SQUARE_SOURCE_MAX_BYTES = 3 * 1024 * 1024
+const IMAGE_UPLOAD_ACTIVE_JOB_LIMIT = 25
+const IMAGE_UPLOAD_DAILY_JOB_LIMIT = 500
+const IMAGE_UPLOAD_QUOTA_WINDOW_MS = 24 * 60 * 60 * 1_000
+const IMAGE_UPLOAD_TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000
+const IMAGE_UPLOAD_ACTIVE_STATES_SQL = `'uploading', 'queued', 'processing', 'waiting_for_sources', 'publishing'`
 
 export const ImageUploadKindSchema = z.enum(['gallery', 'user-profile', 'character-profile', 'folder-image'])
 type ImageUploadKind = z.infer<typeof ImageUploadKindSchema>
@@ -153,6 +158,16 @@ type CreateGalleryJobInput = {
 
 export class ImageUploadConflictError extends Error {}
 export class ImageUploadValidationError extends Error {}
+export class ImageUploadQuotaError extends Error {}
+
+const UPLOAD_LIMIT_GUARD_SQL = `WHERE (
+        SELECT COUNT(*) FROM image_upload_jobs AS active_jobs
+        WHERE active_jobs.user_id = ? AND active_jobs.state IN (${IMAGE_UPLOAD_ACTIVE_STATES_SQL})
+    ) < ?
+    AND (
+        SELECT COUNT(*) FROM image_upload_jobs AS recent_jobs
+        WHERE recent_jobs.user_id = ? AND recent_jobs.created_at >= ?
+    ) < ?`
 
 export async function createGalleryImageUploadJob(env: Bindings, input: CreateGalleryJobInput): Promise<ImageUploadStatus> {
     if (
@@ -189,13 +204,16 @@ export async function createGalleryImageUploadJob(env: Bindings, input: CreateGa
 
     const now = input.now ?? new Date()
     const nowText = toSqlTimestamp(now)
+    const quotaWindowStart = toSqlTimestamp(new Date(now.getTime() - IMAGE_UPLOAD_QUOTA_WINDOW_MS))
     const jobId = crypto.randomUUID()
     const statements: D1PreparedStatement[] = [
         env.DB.prepare(
             `INSERT INTO image_upload_jobs (
                  id, user_id, target_type, target_id, state, idempotency_key, request_json,
                  deadline_at, created_at, updated_at
-             ) VALUES (?, ?, 'gallery_create', ?, 'queued', ?, ?, ?, ?, ?)`,
+             )
+             SELECT ?, ?, 'gallery_create', ?, 'queued', ?, ?, ?, ?, ?
+             ${UPLOAD_LIMIT_GUARD_SQL}`,
         ).bind(
             jobId,
             input.userId,
@@ -205,6 +223,11 @@ export async function createGalleryImageUploadJob(env: Bindings, input: CreateGa
             toSqlTimestamp(new Date(now.getTime() + IMAGE_UPLOAD_DEADLINE_MS)),
             nowText,
             nowText,
+            input.userId,
+            IMAGE_UPLOAD_ACTIVE_JOB_LIMIT,
+            input.userId,
+            quotaWindowStart,
+            IMAGE_UPLOAD_DAILY_JOB_LIMIT,
         ),
     ]
 
@@ -216,7 +239,9 @@ export async function createGalleryImageUploadJob(env: Bindings, input: CreateGa
             env.DB.prepare(
                 `INSERT INTO image_upload_sources (
                      id, job_id, rating, state, object_key, content_type, byte_size, width, height, created_at, updated_at
-                 ) VALUES (?, ?, ?, 'ready', ?, ?, ?, ?, ?, ?, ?)`,
+                 )
+                 SELECT ?, ?, ?, 'ready', ?, ?, ?, ?, ?, ?, ?
+                 WHERE EXISTS (SELECT 1 FROM image_upload_jobs WHERE id = ?)`,
             ).bind(
                 sourceId,
                 jobId,
@@ -228,20 +253,34 @@ export async function createGalleryImageUploadJob(env: Bindings, input: CreateGa
                 source.displayHeight,
                 nowText,
                 nowText,
+                jobId,
             ),
             env.DB.prepare(
                 `INSERT INTO image_processing_tasks (
                      id, job_id, source_id, run_id, recipe, container_slot, state, created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
-            ).bind(taskId, jobId, sourceId, crypto.randomUUID(), `gallery-${source.rating}-v1`, slot, nowText, nowText),
+                 )
+                 SELECT ?, ?, ?, ?, ?, ?, 'queued', ?, ?
+                 WHERE EXISTS (SELECT 1 FROM image_upload_jobs WHERE id = ?)`,
+            ).bind(taskId, jobId, sourceId, crypto.randomUUID(), `gallery-${source.rating}-v1`, slot, nowText, nowText, jobId),
             env.DB.prepare(
                 `INSERT INTO image_queue_outbox (id, task_id, container_slot, state, next_attempt_at, created_at)
-                 VALUES (?, ?, ?, 'pending', ?, ?)`,
-            ).bind(crypto.randomUUID(), taskId, slot, nowText, nowText),
+                 SELECT ?, ?, ?, 'pending', ?, ?
+                 WHERE EXISTS (SELECT 1 FROM image_processing_tasks WHERE id = ?)`,
+            ).bind(crypto.randomUUID(), taskId, slot, nowText, nowText, taskId),
         )
     }
 
-    await env.DB.batch(statements)
+    const createResults = await env.DB.batch(statements)
+
+    if ((createResults as [D1Result, ...D1Result[]])[0].meta.changes === 0) {
+        await deleteR2Objects(
+            env.MEDIA_BUCKET,
+            input.sources.map((source) => source.objectKey),
+            'image-upload-quota',
+        )
+        throw await uploadLimitError(env.DB, input.userId)
+    }
+
     await dispatchImageUploadOutbox(env, now)
     const created = await getOwnedImageUploadJob(env.DB, input.userId, jobId)
     if (!created) {
@@ -282,6 +321,7 @@ export async function createSquareImageUploadJob(env: Bindings, input: CreateSqu
 
     const now = input.now ?? new Date()
     const nowText = toSqlTimestamp(now)
+    const quotaWindowStart = toSqlTimestamp(new Date(now.getTime() - IMAGE_UPLOAD_QUOTA_WINDOW_MS))
     const jobId = crypto.randomUUID()
     const sourceId = crypto.randomUUID()
     const taskId = crypto.randomUUID()
@@ -299,13 +339,14 @@ export async function createSquareImageUploadJob(env: Bindings, input: CreateSqu
     })
 
     try {
-        await env.DB.batch([
+        const createResults = await env.DB.batch([
             env.DB.prepare(
                 `INSERT INTO image_upload_jobs (
                      id, user_id, batch_id, target_type, target_id, state, idempotency_key,
                      request_json, deadline_at, created_at, updated_at
                  )
-                 VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`,
+                 SELECT ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?
+                 ${UPLOAD_LIMIT_GUARD_SQL}`,
             ).bind(
                 jobId,
                 input.userId,
@@ -317,24 +358,36 @@ export async function createSquareImageUploadJob(env: Bindings, input: CreateSqu
                 deadlineAt,
                 nowText,
                 nowText,
+                input.userId,
+                IMAGE_UPLOAD_ACTIVE_JOB_LIMIT,
+                input.userId,
+                quotaWindowStart,
+                IMAGE_UPLOAD_DAILY_JOB_LIMIT,
             ),
             env.DB.prepare(
                 `INSERT INTO image_upload_sources (
                      id, job_id, state, object_key, content_type, byte_size, width, height, created_at, updated_at
                  )
-                 VALUES (?, ?, 'ready', ?, 'image/png', ?, 512, 512, ?, ?)`,
-            ).bind(sourceId, jobId, sourceKey, input.bytes.byteLength, nowText, nowText),
+                 SELECT ?, ?, 'ready', ?, 'image/png', ?, 512, 512, ?, ?
+                 WHERE EXISTS (SELECT 1 FROM image_upload_jobs WHERE id = ?)`,
+            ).bind(sourceId, jobId, sourceKey, input.bytes.byteLength, nowText, nowText, jobId),
             env.DB.prepare(
                 `INSERT INTO image_processing_tasks (
                      id, job_id, source_id, run_id, recipe, container_slot, state, last_enqueued_at, created_at, updated_at
                  )
-                 VALUES (?, ?, ?, ?, ?, ?, 'queued', NULL, ?, ?)`,
-            ).bind(taskId, jobId, sourceId, runId, recipe, slot, nowText, nowText),
+                 SELECT ?, ?, ?, ?, ?, ?, 'queued', NULL, ?, ?
+                 WHERE EXISTS (SELECT 1 FROM image_upload_jobs WHERE id = ?)`,
+            ).bind(taskId, jobId, sourceId, runId, recipe, slot, nowText, nowText, jobId),
             env.DB.prepare(
                 `INSERT INTO image_queue_outbox (id, task_id, container_slot, state, next_attempt_at, created_at)
-                 VALUES (?, ?, ?, 'pending', ?, ?)`,
-            ).bind(crypto.randomUUID(), taskId, slot, nowText, nowText),
+                 SELECT ?, ?, ?, 'pending', ?, ?
+                 WHERE EXISTS (SELECT 1 FROM image_processing_tasks WHERE id = ?)`,
+            ).bind(crypto.randomUUID(), taskId, slot, nowText, nowText, taskId),
         ])
+
+        if ((createResults as [D1Result, ...D1Result[]])[0].meta.changes === 0) {
+            throw await uploadLimitError(env.DB, input.userId)
+        }
     } catch (error) {
         await env.MEDIA_BUCKET.delete(sourceKey)
         throw error
@@ -460,7 +513,11 @@ export async function retryImageUploadJob(
                 `UPDATE image_upload_jobs
                  SET state = 'queued', generation = generation + 1, last_retry_idempotency_key = ?, result_json = NULL,
                      error_code = NULL, error_message = NULL, deadline_at = ?, updated_at = ?
-                 WHERE id = ? AND user_id = ? AND state = 'failed' AND generation = ?`,
+                 WHERE id = ? AND user_id = ? AND state = 'failed' AND generation = ?
+                      AND (
+                          SELECT COUNT(*) FROM image_upload_jobs AS active
+                          WHERE active.user_id = ? AND active.state IN (${IMAGE_UPLOAD_ACTIVE_STATES_SQL})
+                      ) < ?`,
             )
                 .bind(
                     idempotencyKey,
@@ -469,11 +526,13 @@ export async function retryImageUploadJob(
                     jobId,
                     userId,
                     job.generation,
+                    userId,
+                    IMAGE_UPLOAD_ACTIVE_JOB_LIMIT,
                 )
                 .run()
 
             if (result.meta.changes === 0) {
-                return await concurrentRetryStatus(env.DB, userId, jobId, idempotencyKey)
+                return await retryActivationStatus(env.DB, userId, jobId, idempotencyKey, job.generation)
             }
 
             await publishGalleryJobIfReady(env, jobId, now)
@@ -485,13 +544,27 @@ export async function retryImageUploadJob(
 
     const nowText = toSqlTimestamp(now)
     const nextGeneration = job.generation + 1
+    // Enforce the active-job limit inside the activation UPDATE so concurrent retries cannot exceed the cap.
     const statements: D1PreparedStatement[] = [
         env.DB.prepare(
             `UPDATE image_upload_jobs
              SET state = 'queued', generation = generation + 1, last_retry_idempotency_key = ?, result_json = NULL,
                  error_code = NULL, error_message = NULL, deadline_at = ?, updated_at = ?
-             WHERE id = ? AND user_id = ? AND state = 'failed' AND generation = ?`,
-        ).bind(idempotencyKey, toSqlTimestamp(new Date(now.getTime() + IMAGE_UPLOAD_DEADLINE_MS)), nowText, jobId, userId, job.generation),
+             WHERE id = ? AND user_id = ? AND state = 'failed' AND generation = ?
+                  AND (
+                      SELECT COUNT(*) FROM image_upload_jobs AS active
+                      WHERE active.user_id = ? AND active.state IN (${IMAGE_UPLOAD_ACTIVE_STATES_SQL})
+                  ) < ?`,
+        ).bind(
+            idempotencyKey,
+            toSqlTimestamp(new Date(now.getTime() + IMAGE_UPLOAD_DEADLINE_MS)),
+            nowText,
+            jobId,
+            userId,
+            job.generation,
+            userId,
+            IMAGE_UPLOAD_ACTIVE_JOB_LIMIT,
+        ),
     ]
 
     for (const task of tasks.results) {
@@ -524,11 +597,26 @@ export async function retryImageUploadJob(
     const results = await env.DB.batch(statements)
 
     if ((results as [D1Result, ...D1Result[]])[0].meta.changes === 0) {
-        return await concurrentRetryStatus(env.DB, userId, jobId, idempotencyKey)
+        return await retryActivationStatus(env.DB, userId, jobId, idempotencyKey, job.generation)
     }
 
     await dispatchImageUploadOutbox(env, now)
     return await getImageUploadStatus(env.DB, userId, jobId)
+}
+
+async function retryActivationStatus(
+    db: D1Database,
+    userId: string,
+    jobId: string,
+    idempotencyKey: string,
+    expectedGeneration: number,
+): Promise<ImageUploadStatus> {
+    const current = await getOwnedImageUploadJob(db, userId, jobId)
+    if (current?.last_retry_idempotency_key === idempotencyKey) return statusFromRow(current)
+    if (current?.state === 'failed' && current.generation === expectedGeneration) {
+        throw activeUploadJobLimitError()
+    }
+    throw new ImageUploadConflictError('The image upload retry changed. Reload the upload status and try again.')
 }
 
 async function concurrentRetryStatus(
@@ -712,6 +800,98 @@ export async function reconcileImageUploads(env: Bindings, now = new Date()): Pr
                 .run()
         }
     }
+
+    await purgeExpiredTerminalUploadJobs(env.DB, now)
+}
+
+async function countActiveUploadJobs(db: D1Database, userId: string): Promise<number> {
+    const count = await db
+        .prepare(`SELECT COUNT(*) AS count FROM image_upload_jobs WHERE user_id = ? AND state IN (${IMAGE_UPLOAD_ACTIVE_STATES_SQL})`)
+        .bind(userId)
+        .first<number>('count')
+    return Number(count)
+}
+
+function activeUploadJobLimitError(): ImageUploadQuotaError {
+    return new ImageUploadQuotaError(
+        `You can have at most ${IMAGE_UPLOAD_ACTIVE_JOB_LIMIT} image uploads in progress. Wait for one to finish before starting another.`,
+    )
+}
+
+async function uploadLimitError(db: D1Database, userId: string): Promise<ImageUploadQuotaError> {
+    if ((await countActiveUploadJobs(db, userId)) >= IMAGE_UPLOAD_ACTIVE_JOB_LIMIT) {
+        return activeUploadJobLimitError()
+    }
+
+    return new ImageUploadQuotaError(`You can start at most ${IMAGE_UPLOAD_DAILY_JOB_LIMIT} image uploads per day. Try again later.`)
+}
+
+async function purgeExpiredTerminalUploadJobs(db: D1Database, now: Date): Promise<void> {
+    const cutoff = toSqlTimestamp(new Date(now.getTime() - IMAGE_UPLOAD_TERMINAL_RETENTION_MS))
+    const nowText = toSqlTimestamp(now)
+    const notBefore = toSqlTimestamp(new Date(now.getTime() + IMAGE_CLEANUP_GRACE_MS))
+    const expiredJobSelection = `
+         SELECT jobs.id
+         FROM image_upload_jobs AS jobs
+         WHERE jobs.state IN ('ready', 'failed', 'canceled')
+           AND jobs.updated_at <= ?
+           AND NOT EXISTS (
+               SELECT 1
+               FROM image_cleanup_tasks AS cleanup
+               WHERE cleanup.job_id = jobs.id
+                 AND cleanup.state = 'pending'
+           )`
+    const expiredJobIds = `${expiredJobSelection}
+         ORDER BY jobs.updated_at, jobs.id
+         LIMIT ?`
+    // Every statement re-evaluates its subquery, so scheduling cleanup for the first page shifts the LIMIT window.
+    // Deleting from the shifted window would purge later jobs whose staged sources have no cleanup row and orphan
+    // their R2 objects, so deletions use this stricter set: every staged source must already have a cleanup row.
+    const deletableJobIds = `${expiredJobSelection}
+           AND NOT EXISTS (
+               SELECT 1
+               FROM image_upload_sources AS staged
+               WHERE staged.job_id = jobs.id
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM image_cleanup_tasks AS tracked
+                     WHERE tracked.bucket = 'source' AND tracked.object_key = staged.object_key
+                 )
+           )
+         ORDER BY jobs.updated_at, jobs.id
+         LIMIT ?`
+    const expiredTaskIds = `
+         SELECT tasks.id
+         FROM image_processing_tasks AS tasks
+         WHERE tasks.job_id IN (${deletableJobIds})`
+    const expiredSourceIds = `
+         SELECT sources.id
+         FROM image_upload_sources AS sources
+         WHERE sources.job_id IN (${deletableJobIds})`
+    // Schedule cleanup for staged sources that never received a cleanup row, so the purge does not orphan R2 objects.
+    // Scheduled rows make those jobs await cleanup, so their rows go on a later pass once the objects are deleted.
+    await db
+        .prepare(
+            `INSERT OR IGNORE INTO image_cleanup_tasks (id, job_id, bucket, object_key, state, not_before, created_at, updated_at)
+             SELECT lower(hex(randomblob(16))), sources.job_id, 'source', sources.object_key, 'pending', ?, ?, ?
+             FROM image_upload_sources AS sources
+             WHERE sources.job_id IN (${expiredJobIds})
+               AND NOT EXISTS (
+                   SELECT 1 FROM image_cleanup_tasks AS cleanup
+                   WHERE cleanup.bucket = 'source' AND cleanup.object_key = sources.object_key
+               )`,
+        )
+        .bind(notBefore, nowText, nowText, cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT)
+        .run()
+    await db.batch([
+        db.prepare(`DELETE FROM image_queue_outbox WHERE task_id IN (${expiredTaskIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
+        db.prepare(`DELETE FROM image_processing_attempts WHERE task_id IN (${expiredTaskIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
+        db.prepare(`DELETE FROM image_processing_tasks WHERE job_id IN (${deletableJobIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
+        db.prepare(`DELETE FROM image_upload_parts WHERE source_id IN (${expiredSourceIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
+        db.prepare(`DELETE FROM image_upload_sources WHERE job_id IN (${deletableJobIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
+        db.prepare(`DELETE FROM image_upload_jobs WHERE id IN (${deletableJobIds})`).bind(cutoff, IMAGE_UPLOAD_RECONCILE_LIMIT),
+        db.prepare(`DELETE FROM image_cleanup_tasks WHERE state = 'done' AND updated_at <= ?`).bind(cutoff),
+    ])
 }
 
 async function expireAbandonedCapacityJobs(db: D1Database, now: Date): Promise<void> {
