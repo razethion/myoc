@@ -672,6 +672,8 @@ jobs:
             compatibility_date: '2026-09-01',
             compatibility_flags: ['nodejs_als'],
             workers_dev: true,
+            vars: { MEDIA_PUBLIC_BASE_URL: process.env.MEDIA_BASE_URL },
+            d1_databases: backendConfig.d1_databases,
             observability: {
               logs: {
                 enabled: true,

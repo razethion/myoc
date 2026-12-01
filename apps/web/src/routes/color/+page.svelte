@@ -1,10 +1,6 @@
 <script lang="ts">
 import ColorProfileDetector from '#lib/components/ColorProfileDetector.svelte'
-import Navbar from '#lib/components/Navbar.svelte'
 import {page} from '$app/state'
-import type {PageData} from './$types'
-
-let {data}: {data: PageData} = $props()
 
 const pageTitle = 'Why does my art look different when I upload it?'
 const metaTitle = 'Art colors look weird after uploading? Here’s why! | MyOC'
@@ -41,8 +37,6 @@ let socialImageUrl = $derived(new URL('/assets/color-gamut.jpg', page.url.origin
     <meta name="twitter:image" content={socialImageUrl} />
     <meta name="twitter:image:alt" content={socialImageAlt} />
 </svelte:head>
-
-<Navbar shell={data.shell} />
 
 <main class="mx-auto max-w-6xl px-5 pb-20 pt-8 sm:px-10 sm:pt-12">
     <article aria-labelledby="article-title">

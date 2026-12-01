@@ -16,7 +16,7 @@ const STRICT_TRANSPORT_SECURITY = 'max-age=31536000; includeSubDomains'
 
 export const handle: Handle = async ({event, resolve}) => {
     const startedAt = performance.now()
-    const handler = event.route.id === '/search' || event.route.id === '/color' ? 'sveltekit' : 'hono'
+    const handler = event.route.id === null ? 'hono' : 'sveltekit'
 
     try {
         let response: Response
@@ -48,6 +48,7 @@ export const handle: Handle = async ({event, resolve}) => {
             headers.set('Referrer-Policy', 'strict-origin-when-cross-origin')
             headers.set('X-Content-Type-Options', 'nosniff')
             headers.set('X-Frame-Options', 'DENY')
+            allowConfiguredMediaOrigin(headers)
 
             if (event.url.protocol === 'https:') {
                 headers.set('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY)
@@ -65,6 +66,24 @@ export const handle: Handle = async ({event, resolve}) => {
     } catch (error) {
         logRequest(event.request, handler, 500, startedAt)
         throw error
+    }
+}
+
+function allowConfiguredMediaOrigin(headers: Headers): void {
+    const policy = headers.get('Content-Security-Policy')
+    const mediaUrl = URL.parse(env.MEDIA_PUBLIC_BASE_URL)
+
+    if (!policy || mediaUrl?.protocol !== 'https:') {
+        return
+    }
+
+    const directives = policy.split(';')
+    const imageDirective = directives.findIndex((directive) => directive.trimStart().startsWith('img-src '))
+    const images = directives[imageDirective]
+
+    if (images && !images.split(/\s+/).includes(mediaUrl.origin)) {
+        directives[imageDirective] = `${images} ${mediaUrl.origin}`
+        headers.set('Content-Security-Policy', directives.join(';'))
     }
 }
 

@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "exports": {
-    "./app.css": "./src/app.css"
+    "./app.css": "./src/app.css",
+    "./site-policies": "./src/sitePolicies.ts"
   }
 }

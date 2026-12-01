@@ -11,6 +11,8 @@
   "dependencies": {
     "@cloudflare/containers": "^0.3.7",
     "@myoc/contracts": "*",
+    "@myoc/server": "*",
+    "@myoc/ui": "*",
     "@scure/bip39": "^2.3.0",
     "@simplewebauthn/browser": "^14.0.0",
     "@simplewebauthn/server": "^14.1.0",

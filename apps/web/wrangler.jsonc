@@ -25,6 +25,16 @@
     "binding": "ASSETS",
     "directory": ".svelte-kit/cloudflare"
   },
+  "vars": {
+    "MEDIA_PUBLIC_BASE_URL": "https://m.myoc.art"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "myoc-db",
+      "database_id": "909ada8f-fc57-47ad-83e1-18ffe863debb"
+    }
+  ],
   "services": [
     {
       "binding": "HONO",
