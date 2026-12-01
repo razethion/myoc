@@ -7,7 +7,6 @@ import {listUserPasskeys, listUserSessions, toPasskeySummary} from '../lib/auth/
 import {type CurrentUser, canModerateImages, getCurrentUser, isAdminUser, isValidCsrfTokenValue, toSqlTimestamp} from '../lib/auth/session'
 import {chunkGalleryItems, shouldForceGalleryRowFullWidth} from '../lib/gallery'
 import {issuePreAuthCsrfToken} from '../lib/http/csrf'
-import {safeLocalRedirectPath} from '../lib/http/redirect'
 import {readFormDataUpTo} from '../lib/http/requestBody'
 import {getLeaderboardSnapshot} from '../lib/leaderboard'
 import {parseHeightChartJson} from '../lib/media/heightChart'
@@ -56,7 +55,6 @@ import {
     type ToyhouseMigrationResult,
 } from '../views/pages/MigratePage'
 import {NotFoundPage} from '../views/pages/NotFoundPage'
-import {PasskeyPromptPage} from '../views/pages/PasskeyPromptPage'
 import {ProductVisionPage} from '../views/pages/ProductVisionPage'
 import {ProfilePage, type ProfilePageUser} from '../views/pages/ProfilePage'
 import {RecentMediaPage, RecentMediaUnavailablePage} from '../views/pages/RecentMediaPage'
@@ -92,7 +90,6 @@ const HOME_PAGE_DISCOVER_CACHE_KEY = 'home:discover:v2'
 const HOME_PAGE_GALLERY_CACHE_KEY = 'home:gallery:v1'
 const HOME_PAGE_CACHE_TTL_SECONDS = 600
 const HOME_PAGE_GALLERY_CACHE_TTL_SECONDS = 60 * 60 * 24
-const PASSKEY_PROMPT_PATH = '/passkey-setup'
 const TOYHOUSE_IMPORT_ITEMS_PER_INSERT = 250
 const HOME_PAGE_HEIGHT_CHART_TARGETS = [
     {
@@ -113,26 +110,6 @@ const HOME_PAGE_HEIGHT_CHART_TARGETS = [
     },
 ] as const
 const D1_SAFE_VARIABLES_PER_QUERY = 90
-
-pageRoutes.use('*', async (c, next) => {
-    if (c.req.method !== 'GET') {
-        return await next()
-    }
-
-    const url = new URL(c.req.url)
-
-    if (!shouldCheckPasskeyPrompt(url.pathname)) {
-        return await next()
-    }
-
-    const currentUser = await getCurrentUser(c)
-
-    if (!(await shouldRedirectToPasskeyPrompt(c.env.DB, currentUser))) {
-        return await next()
-    }
-
-    return c.redirect(`${PASSKEY_PROMPT_PATH}?returnTo=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
-})
 
 pageRoutes.route('/', authPageActionRoutes)
 pageRoutes.route('/', settingsPageActionRoutes)
@@ -206,22 +183,6 @@ pageRoutes.get('/register', async (c) => {
     return c.html(
         <AuthPage currentUser={currentUser} guestInitial={getRandomLetter()} mediaBaseUrl={c.env.MEDIA_PUBLIC_BASE_URL} mode="register" />,
     )
-})
-
-pageRoutes.get(PASSKEY_PROMPT_PATH, async (c) => {
-    const currentUser = await getCurrentUser(c)
-
-    if (!currentUser) {
-        return c.redirect('/login')
-    }
-
-    const returnTo = safePromptReturnTo(c.req.query('returnTo'), c.req.url, currentUser.username)
-
-    if (!(await shouldRedirectToPasskeyPrompt(c.env.DB, currentUser))) {
-        return c.redirect(returnTo)
-    }
-
-    return c.html(<PasskeyPromptPage currentUser={currentUser} mediaBaseUrl={c.env.MEDIA_PUBLIC_BASE_URL} returnTo={returnTo} />)
 })
 
 pageRoutes.get('/settings', async (c) => {
@@ -786,35 +747,6 @@ async function markCurrentVersionSeen(db: D1Database, userId: string): Promise<v
         )
         .bind(APP_VERSION, userId)
         .run()
-}
-
-function shouldCheckPasskeyPrompt(pathname: string): boolean {
-    if (pathname === PASSKEY_PROMPT_PATH) {
-        return false
-    }
-
-    if (pathname.startsWith('/assets/') || pathname.startsWith('/vendor/')) {
-        return false
-    }
-
-    return !/\.[A-Za-z0-9]+$/.test(pathname)
-}
-
-async function shouldRedirectToPasskeyPrompt(db: D1Database, currentUser: Awaited<ReturnType<typeof getCurrentUser>>): Promise<boolean> {
-    if (!currentUser || currentUser.passkeyPromptSeen || currentUser.secureAccountRequired) {
-        return false
-    }
-
-    return (await listUserPasskeys(db, currentUser.id)).length === 0
-}
-
-function safePromptReturnTo(value: string | undefined, requestUrl: string, username: string): string {
-    return (
-        safeLocalRedirectPath(value, requestUrl, {
-            blockedPaths: new Set([PASSKEY_PROMPT_PATH]),
-            blockedPrefixes: ['/api/'],
-        }) ?? userProfileUrl(username)
-    )
 }
 
 pageRoutes.get('/u/:username/:profilePath{.+}', async (c) => {

@@ -7,6 +7,7 @@ import {
     isAnimatedImageContentType,
 } from '../../lib/media/url'
 import {Navbar} from '../components/Navbar'
+import {UploadCenter} from '../components/UploadCenter'
 import {BaseLayout} from '../layouts/BaseLayout'
 import {PROFILE_CROPPER_BROWSER_HELPERS} from '../profileCropperScript'
 import {serializeJsonForHtmlScript} from '../scriptJson'
@@ -1816,6 +1817,7 @@ export function CharacterSettingsPage({currentUser, character, media, galleryTab
 
     return (
         <BaseLayout mediaBaseUrl={mediaBaseUrl} title={`${character.name} Settings | MyOC`}>
+            <UploadCenter />
             <Navbar currentUser={currentUser} guestInitial={currentUser.username.charAt(0).toUpperCase()} mediaBaseUrl={mediaBaseUrl} />
             <main class="container mx-auto max-w-7xl px-3 py-6 sm:px-4">
                 <style>{`

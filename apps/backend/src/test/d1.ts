@@ -28,7 +28,6 @@ type UserSeed = {
     secureAccountRequired?: boolean
     secureAccountRequiredAt?: string | null
     secureAccountRequiredPasskeyId?: string | null
-    passkeyPromptSeenAt?: string | null
 }
 
 type SessionSeed = {
@@ -253,7 +252,6 @@ export async function seedUser(seed: UserSeed, db: D1Database = testDb): Promise
         secureAccountRequired = false,
         secureAccountRequiredAt = null,
         secureAccountRequiredPasskeyId = null,
-        passkeyPromptSeenAt = null,
     } = seed
     await db
         .prepare(
@@ -277,9 +275,8 @@ export async function seedUser(seed: UserSeed, db: D1Database = testDb): Promise
                 recovery_phrase_confirmed_at,
                 secure_account_required,
                 secure_account_required_at,
-                secure_account_required_passkey_id,
-                passkey_prompt_seen_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                secure_account_required_passkey_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
             id,
@@ -302,7 +299,6 @@ export async function seedUser(seed: UserSeed, db: D1Database = testDb): Promise
             Number(secureAccountRequired),
             secureAccountRequiredAt,
             secureAccountRequiredPasskeyId,
-            passkeyPromptSeenAt,
         )
         .run()
 }

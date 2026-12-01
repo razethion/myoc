@@ -16,7 +16,6 @@ export type UserRecord = {
     webauthn_user_id?: string | null
     recovery_phrase_confirmed_at?: string | null
     secure_account_required?: number | null
-    passkey_prompt_seen_at?: string | null
 }
 
 export type UserRole = 'user' | 'moderator' | 'admin'
@@ -35,7 +34,6 @@ export type CurrentUser = {
     authenticatedAt: string | null
     recoveryPhraseConfirmed?: boolean
     secureAccountRequired?: boolean
-    passkeyPromptSeen?: boolean
     csrfToken: string
 }
 
@@ -114,10 +112,6 @@ export function revokeOtherSessionsStatement(db: D1Database, userId: string, kee
         .bind(userId, keepSessionId, keepSessionId, userId)
 }
 
-// A page view reads the session twice today: the passkey-prompt middleware resolves the
-// visitor, then the route handler asks again. Each read is a D1 round trip in front of the
-// response, so the first lookup per request is cached on the Hono context and shared.
-// The cache lives for exactly one request; a failed lookup is not cached.
 const currentUserByRequest = new WeakMap<object, Promise<CurrentUser | null>>()
 
 export async function getCurrentUser(c: Context<{Bindings: Bindings}>): Promise<CurrentUser | null> {
@@ -161,8 +155,7 @@ async function loadCurrentUser(c: Context<{Bindings: Bindings}>): Promise<Curren
                 users.show_unapproved_media,
                 users.last_seen_version,
                 users.recovery_phrase_confirmed_at,
-                users.secure_account_required,
-                users.passkey_prompt_seen_at
+                users.secure_account_required
          FROM sessions
          INNER JOIN users ON users.id = sessions.user_id
          WHERE sessions.session_hash = ?
@@ -186,7 +179,6 @@ async function loadCurrentUser(c: Context<{Bindings: Bindings}>): Promise<Curren
             last_seen_version: string | null
             recovery_phrase_confirmed_at: string | null
             secure_account_required: number | null
-            passkey_prompt_seen_at: string | null
         }>()
 
     if (!user) {
@@ -209,7 +201,6 @@ async function loadCurrentUser(c: Context<{Bindings: Bindings}>): Promise<Curren
         authenticatedAt: user.authenticated_at ?? null,
         recoveryPhraseConfirmed: Boolean(user.recovery_phrase_confirmed_at),
         secureAccountRequired: Boolean(user.secure_account_required),
-        passkeyPromptSeen: Boolean(user.passkey_prompt_seen_at),
         csrfToken: await createCsrfToken(sessionToken),
     }
 }

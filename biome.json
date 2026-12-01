@@ -22,7 +22,7 @@
       "package.json",
       "vitest.config.ts",
       "biome.json",
-      "knip*.json"
+      "knip*.js"
     ]
   },
   "formatter": {

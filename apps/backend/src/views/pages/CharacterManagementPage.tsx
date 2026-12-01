@@ -1,6 +1,7 @@
 import type {CurrentUser} from '../../lib/auth/session'
 import {characterFolderImageUrl, characterProfileImageUrl} from '../../lib/media/url'
 import {Navbar} from '../components/Navbar'
+import {UploadCenter} from '../components/UploadCenter'
 import {BaseLayout} from '../layouts/BaseLayout'
 import {PROFILE_CROPPER_BROWSER_HELPERS} from '../profileCropperScript'
 
@@ -1586,6 +1587,7 @@ export function CharacterManagementPage({
 
     return (
         <BaseLayout mediaBaseUrl={mediaBaseUrl} head={<CharacterManagementStyles />} title="Character Management | MyOC">
+            <UploadCenter />
             <Navbar currentUser={currentUser} mediaBaseUrl={mediaBaseUrl} />
             <main class="management-shell min-h-screen px-3 py-6 sm:px-5">
                 <section class="mx-auto mb-5 max-w-7xl overflow-hidden rounded-[2rem] border border-base-300 bg-base-100/90 p-5 shadow-sm sm:p-7">

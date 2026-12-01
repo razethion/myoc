@@ -15,7 +15,7 @@ import {
 } from './animatedAvif.mjs'
 
 function gifBytes() {
-    return Buffer.from('GIF89a' + '\0'.repeat(32), 'latin1')
+    return Buffer.from(`GIF89a${'\0'.repeat(32)}`, 'latin1')
 }
 
 function probeJson({frames = 3, height = 200, streams = 1, width = 300} = {}) {

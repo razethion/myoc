@@ -11,8 +11,10 @@ import {
     CLEAR_TABLE_ORDER,
     CLONE_TABLE_QUERIES,
     collectMediaObjectKeys,
+    createR2DeleteBody,
     DEVELOPMENT_CLONE_USERNAMES,
     insertStatement,
+    parseR2ListPage,
     prepareCloneData,
 } from './seed-development-helpers.mjs'
 
@@ -332,12 +334,9 @@ async function listAllR2Keys(bucket) {
         const query = {'encoding-type': 'url', 'list-type': '2', 'max-keys': '1000'}
         if (continuationToken) query['continuation-token'] = continuationToken
         const response = await r2Request({method: 'GET', bucket, query})
-        const xml = await response.text()
-        for (const match of xml.matchAll(/<Contents>[\s\S]*?<Key>([\s\S]*?)<\/Key>[\s\S]*?<\/Contents>/g)) {
-            keys.push(decodeURIComponent(decodeXml(match[1])))
-        }
-        continuationToken =
-            xmlTagValue(xml, 'IsTruncated') === 'true' ? decodeURIComponent(decodeXml(xmlTagValue(xml, 'NextContinuationToken'))) : ''
+        const page = parseR2ListPage(await response.text())
+        keys.push(...page.keys)
+        continuationToken = page.continuationToken
     } while (continuationToken)
     return keys
 }
@@ -356,7 +355,7 @@ async function copyR2Object(sourceBucket, destinationBucket, key) {
 
 async function deleteR2Objects(bucket, keys) {
     if (keys.length === 0) return
-    const body = `<Delete><Quiet>true</Quiet>${keys.map((key) => `<Object><Key>${escapeXml(key)}</Key></Object>`).join('')}</Delete>`
+    const body = createR2DeleteBody(keys)
     await r2Request({
         method: 'POST',
         bucket,
@@ -452,28 +451,6 @@ function hmacBuffer(key, value) {
 
 function hmacHex(key, value) {
     return createHmac('sha256', key).update(value).digest('hex')
-}
-
-function xmlTagValue(xml, tagName) {
-    return xml.match(new RegExp(`<${tagName}>([\\s\\S]*?)</${tagName}>`))?.[1] ?? ''
-}
-
-function decodeXml(value) {
-    return value
-        .replaceAll('&lt;', '<')
-        .replaceAll('&gt;', '>')
-        .replaceAll('&quot;', '"')
-        .replaceAll('&apos;', "'")
-        .replaceAll('&amp;', '&')
-}
-
-function escapeXml(value) {
-    return value
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll("'", '&apos;')
 }
 
 async function runPool(items, concurrency, work) {

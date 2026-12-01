@@ -14,9 +14,9 @@ if (!npmCliPath) {
     throw new Error('Run this script through npm.')
 }
 
-const run = (command, args) =>
+const runNode = (args) =>
     new Promise((resolveExitCode, reject) => {
-        const child = spawn(command, args, {
+        const child = spawn(process.execPath, args, {
             cwd: projectRoot,
             stdio: 'inherit',
         })
@@ -25,7 +25,7 @@ const run = (command, args) =>
         child.once('exit', (code) => resolveExitCode(code ?? 1))
     })
 
-const buildExitCode = await run(process.execPath, [npmCliPath, 'run', 'build'])
+const buildExitCode = await runNode([npmCliPath, 'run', 'build'])
 
 if (buildExitCode !== 0) {
     process.exitCode = buildExitCode
@@ -45,7 +45,7 @@ if (buildExitCode !== 0) {
     await writeFile(backendDevConfigPath, `${JSON.stringify(backendConfig, null, 2)}\n`)
 
     try {
-        process.exitCode = await run(process.execPath, [
+        process.exitCode = await runNode([
             wranglerRunnerPath,
             'dev',
             '--config',
