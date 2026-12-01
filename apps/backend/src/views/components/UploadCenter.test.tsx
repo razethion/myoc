@@ -16,7 +16,7 @@ type Track = (
 function startUploadCenter(fetchStatus = vi.fn<typeof fetch>()) {
     const script = UploadCenter()
         .toString()
-        .match(/<script>([\s\S]*)<\/script>/)?.[1]
+        .match(/<script>([\s\S]*)<\/script>/i)?.[1]
     if (!script) throw new Error('Upload center script was missing')
 
     const actions = new Map<string, () => Promise<void>>()
