@@ -32,6 +32,16 @@ describe('shared SvelteKit navbar', () => {
         expect(setHeaders).toHaveBeenCalledExactlyOnceWith({'cache-control': 'private, no-store'})
     })
 
+    it('renders guest navigation and preserves the cookie in an older preview without D1', async () => {
+        await withEnv({...env, DB: undefined, MEDIA_PUBLIC_BASE_URL: undefined}, async () => {
+            const {data, setCookie, setHeaders} = navbarFor('preview-session')
+
+            await expect(data).resolves.toMatchObject({navbar: {viewer: null, showVersionNotification: false}})
+            expect(setCookie).not.toHaveBeenCalled()
+            expect(setHeaders).toHaveBeenCalledExactlyOnceWith({'cache-control': 'private, no-store'})
+        })
+    })
+
     it('shows a member’s fallback avatar and keeps a fresh session cookie', async () => {
         const token = 'member-session'
         await seedUser({id: 'member', username: 'member', lastSeenVersion: APP_VERSION})

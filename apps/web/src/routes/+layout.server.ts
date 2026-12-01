@@ -4,10 +4,14 @@ import {getSessionCookieName, readSession, sessionCookieOptions} from '@myoc/ser
 import type {LayoutServerLoad} from './$types'
 
 export const load: LayoutServerLoad = async ({cookies, request, setHeaders}) => {
+    const db = env.DB
     const name = getSessionCookieName()
-    const viewer = await readSession(env.DB, cookies.get(name), (token) => {
-        cookies.set(name, token, sessionCookieOptions(new URL(request.url).protocol === 'https:'))
-    })
+    // The preview workflow on master may deploy this Worker before it supplies the D1 binding.
+    const viewer = db
+        ? await readSession(db, cookies.get(name), (token) => {
+              cookies.set(name, token, sessionCookieOptions(new URL(request.url).protocol === 'https:'))
+          })
+        : null
 
     setHeaders({'cache-control': 'private, no-store'})
     return {navbar: createNavbarData(viewer, env.MEDIA_PUBLIC_BASE_URL)}
