@@ -236,6 +236,10 @@ jobs:
           path: myoc-dev-control/trusted
           persist-credentials: false
 
+      - name: Install trusted seed dependencies
+        working-directory: ${{ github.workspace }}/myoc-dev-control/trusted
+        run: npm ci --include=dev --ignore-scripts
+
       - name: Install trusted Wrangler
         id: wrangler
         working-directory: ${{ runner.temp }}
