@@ -15,6 +15,7 @@ type MenuItem = {
     href: string
     icon: MenuIcon
     external?: boolean
+    onclick?: () => void
 }
 
 type MenuGroup = {
@@ -63,7 +64,7 @@ const RECENT_UPLOADS_ITEM: MenuItem = {label: 'Recent uploads', href: '/recent',
 const SIZE_CHART_ITEM: MenuItem = {label: 'Size Chart', href: '/size-chart', icon: 'documentChartBar'}
 const LEADERBOARD_ITEM: MenuItem = {label: 'Leaderboard', href: '/leaderboard', icon: 'trophy'}
 
-const WHATS_NEW_ITEM: MenuItem = {label: "What's New", href: '/whats-new', icon: 'sparkles'}
+const WHATS_NEW_ITEM: MenuItem = {label: "What's New", href: '/whats-new', icon: 'sparkles', onclick: () => markReleaseSeen()}
 
 const REPORT_ISSUE_ITEM: MenuItem = {
     label: 'Report issue',
@@ -185,7 +186,7 @@ function markReleaseSeen(): void {
                 {item.label}
             </a>
         {:else}
-            <a href={item.href}>
+            <a href={item.href} onclick={item.onclick}>
                 {@render menuIcon(item.icon)}
                 {item.label}
             </a>
