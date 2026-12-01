@@ -23,8 +23,11 @@ export default {
         'packages/contracts': {
             project: ['src/**/*.{ts,css}!'],
         },
+        'packages/server': {
+            project: ['src/**/*.{ts,css}!'],
+        },
         'packages/ui': {
-            project: ['src/**/*.css!'],
+            project: ['src/**/*.{ts,css}!'],
         },
         'apps/backend/containers/myoc-docker-sharp': {
             project: ['*.{mjs,css}!'],

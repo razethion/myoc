@@ -1,10 +1,10 @@
 <script lang="ts">
-import type {SearchPageData} from '@myoc/contracts/search'
+import type {NavbarData} from '@myoc/contracts/navbar'
 import {onMount} from 'svelte'
 
 const LAST_SEEN_VERSION_STORAGE_KEY = 'myoc:lastSeenVersion'
 
-let {shell}: {shell: SearchPageData['shell']} = $props()
+let {shell}: {shell: NavbarData} = $props()
 let viewer = $derived(shell.viewer)
 let showVersionNotification = $state(initialVersionNotificationState())
 
@@ -85,7 +85,7 @@ function initialVersionNotificationState(): boolean {
 
 // Sections are ordered by how often people use them: personal pages first,
 // browsing next, then help and admin, with logout last.
-function viewerGroups(viewer: NonNullable<SearchPageData['shell']['viewer']>): MenuGroup[] {
+function viewerGroups(viewer: NonNullable<NavbarData['viewer']>): MenuGroup[] {
     const groups: MenuGroup[] = [
         {
             title: 'Account',

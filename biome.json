@@ -17,6 +17,8 @@
       "apps/web/wrangler.jsonc",
       "packages/contracts/src/**",
       "packages/contracts/package.json",
+      "packages/server/src/**",
+      "packages/server/package.json",
       "packages/ui/src/**",
       "packages/ui/package.json",
       "package.json",

@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@myoc/contracts": "*",
+    "@myoc/server": "*",
     "@myoc/ui": "*"
   },
   "devDependencies": {

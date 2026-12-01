@@ -1,0 +1,16 @@
+{
+  "name": "@myoc/server",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    "./avatar": "./src/avatar.ts",
+    "./media": "./src/media.ts",
+    "./navbar": "./src/navbar.ts",
+    "./releases": "./src/releases.ts",
+    "./session": "./src/session.ts"
+  },
+  "dependencies": {
+    "@myoc/contracts": "*"
+  }
+}

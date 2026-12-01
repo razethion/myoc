@@ -12,12 +12,24 @@ describe('fallbackAvatarDataUrl', () => {
         expect(svg).toContain('fill="#000"')
     })
 
-    it('escapes markup and uses the requested fallback initial', () => {
-        const escapedSvg = decodeURIComponent(fallbackAvatarDataUrl('<').split(',', 2)[1] ?? '')
-        const fallbackSvg = decodeURIComponent(fallbackAvatarDataUrl('', 'r').split(',', 2)[1] ?? '')
+    it.each([
+        ['&', '&amp;'],
+        ['<', '&lt;'],
+        ['>', '&gt;'],
+        ['"', '&quot;'],
+        ["'", '&apos;'],
+    ])('escapes the avatar initial %s as text', (name, entity) => {
+        const svg = decodeURIComponent(fallbackAvatarDataUrl(name).split(',', 2)[1] ?? '')
 
-        expect(escapedSvg).toContain('>&lt;</text>')
-        expect(escapedSvg).not.toContain('><</text>')
-        expect(fallbackSvg).toContain('>R</text>')
+        expect(svg).toContain(`>${entity}</text>`)
+    })
+
+    it.each([
+        ['r', 'R'],
+        ['', 'U'],
+    ])('uses fallback %s for a blank name', (fallback, initial) => {
+        const svg = decodeURIComponent(fallbackAvatarDataUrl(' ', fallback).split(',', 2)[1] ?? '')
+
+        expect(svg).toContain(`>${initial}</text>`)
     })
 })

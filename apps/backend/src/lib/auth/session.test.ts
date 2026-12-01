@@ -65,6 +65,33 @@ describe('session renewal', () => {
         await expect(sessionExpiry(token)).resolves.toBe(seededExpiry)
     })
 
+    it('does not send a refreshed cookie when revocation wins the session update', async () => {
+        const token = 'revoked-during-renewal'
+        const seededExpiry = toSqlTimestamp(new Date(Date.now() + 28 * DAY_MS))
+        await seedUser({id: 'renewal-owner'})
+        await seedSession({id: 'renewal-target', userId: 'renewal-owner', token, expiresAt: seededExpiry})
+        await db
+            .prepare(
+                `CREATE TRIGGER test_revoke_during_renewal BEFORE UPDATE OF expires_at ON sessions
+                 WHEN OLD.id = 'renewal-target' BEGIN
+                    DELETE FROM sessions WHERE id = OLD.id;
+                    SELECT RAISE(IGNORE);
+                 END`,
+            )
+            .run()
+
+        try {
+            const response = await probe(token)
+
+            expect(response.headers.get('set-cookie')).toBeNull()
+            await expect(sessionExpiry(token)).resolves.toBeNull()
+            const nextResponse = await probe(token)
+            await expect(nextResponse.json()).resolves.toEqual({id: null})
+        } finally {
+            await db.exec('DROP TRIGGER test_revoke_during_renewal')
+        }
+    })
+
     it('does not renew an expired session', async () => {
         const token = 'expired'
 

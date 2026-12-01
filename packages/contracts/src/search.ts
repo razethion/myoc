@@ -1,4 +1,5 @@
 import {z} from 'zod'
+import {NavbarDataSchema} from './navbar'
 
 const NonnegativeIntegerSchema = z.number().int().nonnegative()
 
@@ -46,23 +47,7 @@ const SearchResultsSchema = z
 
 export const SearchPageDataSchema = z
     .object({
-        shell: z
-            .object({
-                viewer: z
-                    .object({
-                        username: z.string(),
-                        profileUrl: z.string(),
-                        avatarUrl: z.string(),
-                        csrfToken: z.string(),
-                        canModerateImages: z.boolean(),
-                    })
-                    .strict()
-                    .nullable(),
-                appVersion: z.string(),
-                showVersionNotification: z.boolean(),
-                importantRelease: z.boolean(),
-            })
-            .strict(),
+        shell: NavbarDataSchema,
         results: SearchResultsSchema,
     })
     .strict()
@@ -76,4 +61,3 @@ export type SearchCollection<T> = {
     hasMore: boolean
 }
 export type SearchResults = z.infer<typeof SearchResultsSchema>
-export type SearchPageData = z.infer<typeof SearchPageDataSchema>
