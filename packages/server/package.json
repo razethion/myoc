@@ -10,9 +10,12 @@
     "./releases": "./src/releases.ts",
     "./search": "./src/search.ts",
     "./securityHeaders": "./src/securityHeaders.ts",
-    "./session": "./src/session.ts"
+    "./session": "./src/session.ts",
+    "./recentFeed": "./src/recentFeed.ts",
+    "./recentFeedQuery": "./src/recentFeedQuery.ts"
   },
   "dependencies": {
-    "@myoc/contracts": "*"
+    "@myoc/contracts": "*",
+    "zod": "^4.6.7"
   }
 }
