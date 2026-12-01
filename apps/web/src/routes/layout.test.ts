@@ -105,6 +105,18 @@ describe('SvelteKit and legacy route dispatch', () => {
         })
     })
 
+    it('returns the legacy search error status to SvelteKit', async () => {
+        const fetch = vi.fn(async () => new Response('Try again later', {status: 429}))
+        const event = {url: new URL('https://example.test/search?q=dragon')}
+
+        await expect(
+            withEnv({...env, HONO: {fetch}}, () => loadSearchPage(event as Parameters<typeof loadSearchPage>[0])),
+        ).rejects.toMatchObject({
+            status: 429,
+            body: {message: 'Could not load the search page.'},
+        })
+    })
+
     it('serves a matched page with its configured preview avatar origin and nonce', async () => {
         const request = new Request('https://example.test/site-policies')
         const resolve = vi.fn(

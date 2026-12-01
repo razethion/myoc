@@ -14,7 +14,7 @@ export type UserRecord = {
     secure_account_required?: number | null
 }
 
-export type UserRole = 'user' | 'moderator' | 'admin'
+type UserRole = 'user' | 'moderator' | 'admin'
 
 export type CurrentUser = {
     id: string

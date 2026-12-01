@@ -20,7 +20,6 @@ export {
     toPublicUser,
     toSqlTimestamp,
     type UserRecord,
-    type UserRole,
 } from '@myoc/server/session'
 
 const currentUserByRequest = new WeakMap<object, Promise<CurrentUser | null>>()
