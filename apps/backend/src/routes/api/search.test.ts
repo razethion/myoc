@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest'
 import {fallbackAvatarDataUrl} from '../../lib/media/avatar'
-import {seedCharacter, seedUser, useTestDatabase} from '../../test/d1'
+import {seedCharacter, seedSession, seedUser, sha256Hex, useTestDatabase} from '../../test/d1'
 import {createMockR2Bucket} from '../../test/mockR2'
 import {apiRoutes} from '../api'
 
@@ -50,6 +50,40 @@ describe('GET /api/search', () => {
             query: 'Alice',
             users: {total: 1},
             characters: {total: 1},
+        })
+    })
+
+    it('returns the signed-in moderator shell with the configured media origin', async () => {
+        const token = 'search-moderator-session'
+        const previewMediaUrl = 'https://media-preview.r2.dev'
+        await seedUser({
+            id: 'moderator-1',
+            username: 'moderator',
+            role: 'moderator',
+            profilePhotoKey: 'moderator-avatar',
+            lastSeenVersion: '2026.06.15.01',
+        })
+        await seedSession({userId: 'moderator-1', token})
+
+        const response = await apiRoutes.request(
+            'https://example.com/search/page?q=dragon',
+            {headers: {accept: 'application/json', cookie: `myoc_session=${token}`}},
+            {...requestEnv(), MEDIA_PUBLIC_BASE_URL: previewMediaUrl},
+        )
+
+        expect(response.status).toBe(200)
+        await expect(response.json()).resolves.toMatchObject({
+            shell: {
+                viewer: {
+                    username: 'moderator',
+                    profileUrl: '/u/moderator',
+                    avatarUrl: `${previewMediaUrl}/users/moderator-1/profile/moderator-avatar.webp`,
+                    csrfToken: await sha256Hex(`csrf:${token}`),
+                    canModerateImages: true,
+                },
+                showVersionNotification: true,
+            },
+            results: {query: 'dragon'},
         })
     })
 

@@ -219,23 +219,6 @@ export async function createCsrfToken(sessionToken: string): Promise<string> {
     return await sha256Hex(`${CSRF_TOKEN_PREFIX}${sessionToken}`)
 }
 
-export async function isValidCsrfToken(sessionToken: string, csrfToken: string | null): Promise<boolean> {
-    return isValidCsrfTokenValue(await createCsrfToken(sessionToken), csrfToken)
-}
-
-export function isValidCsrfTokenValue(expectedCsrfToken: string, csrfToken: unknown): boolean {
-    return typeof csrfToken === 'string' && timingSafeEqual(expectedCsrfToken, csrfToken)
-}
-
-export function normalizeCredential(value: unknown): string | null {
-    if (typeof value !== 'string') {
-        return null
-    }
-
-    const trimmed = value.trim()
-    return trimmed.length > 0 ? trimmed : null
-}
-
 export function toPublicUser(user: UserRecord) {
     return {
         id: user.id,
@@ -275,30 +258,4 @@ function createSessionToken(): string {
 async function sha256Hex(value: string): Promise<string> {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
     return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
-}
-
-function timingSafeEqual(left: string, right: string): boolean {
-    const leftBytes = new TextEncoder().encode(left)
-    const rightBytes = new TextEncoder().encode(right)
-
-    if (leftBytes.length !== rightBytes.length) {
-        return false
-    }
-
-    let mismatch = 0
-
-    for (let index = 0; index < leftBytes.length; index += 1) {
-        mismatch |= byteAt(leftBytes, index) ^ byteAt(rightBytes, index)
-    }
-
-    return mismatch === 0
-}
-
-function byteAt(bytes: Uint8Array, offset: number): number {
-    const value = bytes[offset]
-    if (value === undefined) {
-        throw new Error(`Byte offset out of range: ${offset}`)
-    }
-
-    return value
 }

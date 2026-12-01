@@ -478,9 +478,10 @@ describe('POST /login', () => {
         })
     })
 
-    it('returns 400 when the password is missing', async () => {
+    it.each([undefined, ' \t '])('returns 400 for password %j', async (password) => {
         const response = await postLogin({
             username: 'testuser',
+            password,
         })
 
         expect(response.status).toBe(400)

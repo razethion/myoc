@@ -7,7 +7,7 @@ export type ReleaseNote = {
     important?: boolean
 }
 
-export const RELEASE_NOTES: ReleaseNote[] = [
+export const RELEASE_NOTES: [ReleaseNote, ...ReleaseNote[]] = [
     {
         version: '2026.08.30.01',
         releasedOn: 'August 30, 2026',
@@ -189,13 +189,4 @@ export const RELEASE_NOTES: ReleaseNote[] = [
     },
 ]
 
-function latestReleaseVersion(releases: ReleaseNote[]) {
-    const latestRelease = releases[0]
-    if (!latestRelease) {
-        throw new Error('RELEASE_NOTES must include at least one release.')
-    }
-
-    return latestRelease.version
-}
-
-export const APP_VERSION = latestReleaseVersion(RELEASE_NOTES)
+export const APP_VERSION = RELEASE_NOTES[0].version
