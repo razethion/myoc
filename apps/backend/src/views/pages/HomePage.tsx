@@ -1,3 +1,4 @@
+import type {HomePageDiscoverCharacter, HomePageGalleryImage, HomePageHeightChartCharacter, HomePageStats} from '@myoc/server/homePage'
 import type {CurrentUser} from '../../lib/auth/session'
 import {characterMediaImageUrl, characterMediaPreviewImageUrl, characterProfileImageUrl} from '../../lib/media/url'
 import {JsonLdScript} from '../components/JsonLdScript'
@@ -5,12 +6,7 @@ import {Navbar} from '../components/Navbar'
 import {BaseLayout} from '../layouts/BaseLayout'
 import {absoluteUrl} from '../meta'
 
-export type {
-    HomePageDiscoverCharacter,
-    HomePageGalleryImage,
-    HomePageHeightChartCharacter,
-    HomePageStats,
-} from '@myoc/server/homePage'
+export type {HomePageDiscoverCharacter, HomePageGalleryImage, HomePageHeightChartCharacter, HomePageStats}
 
 type HomePageProps = {
     currentUser?: CurrentUser | null
