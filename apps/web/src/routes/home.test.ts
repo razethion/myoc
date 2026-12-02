@@ -28,7 +28,9 @@ function fakeCache() {
     }
 }
 
-function loadPage(cache: unknown, session?: string) {
+type HomeData = Exclude<Awaited<ReturnType<typeof load>>, void>
+
+function loadPage(cache: unknown, session?: string): Promise<HomeData> {
     const cookies: Record<string, string> = {}
     if (session) cookies.myoc_session = session
 
@@ -38,7 +40,9 @@ function loadPage(cache: unknown, session?: string) {
         url: new URL('/', 'https://example.test'),
     }
 
-    return withEnv({...env, CACHE: cache, MEDIA_PUBLIC_BASE_URL: mediaBaseUrl}, () => load(event as unknown as Parameters<typeof load>[0]))
+    return withEnv({...env, CACHE: cache, MEDIA_PUBLIC_BASE_URL: mediaBaseUrl}, () =>
+        load(event as unknown as Parameters<typeof load>[0]),
+    ) as Promise<HomeData>
 }
 
 function heightChartJson(meters: number): string {
@@ -115,7 +119,10 @@ describe('SvelteKit home page', () => {
                 ),
             )
         }
-        expect(data.heightChartCharacters.map((character) => character.id)).toEqual(['ivo', 'luxor'])
+        expect(data.heightChartCharacters.map((character: HomeData['heightChartCharacters'][number]) => character.id)).toEqual([
+            'ivo',
+            'luxor',
+        ])
         expect(data.siteUrl).toBe('https://example.test')
         expect(entries.has('home:stats:v1')).toBe(true)
         expect(entries.has('home:discover:v2')).toBe(true)
@@ -178,7 +185,10 @@ describe('SvelteKit home page', () => {
         const {cache} = fakeCache()
         const data = await loadPage(cache)
 
-        expect(data.heightChartCharacters.map((character) => character.id)).toEqual(['ivo', 'luxor'])
+        expect(data.heightChartCharacters.map((character: HomeData['heightChartCharacters'][number]) => character.id)).toEqual([
+            'ivo',
+            'luxor',
+        ])
     })
 
     it('redirects signed-in visitors to the recent feed', async () => {
