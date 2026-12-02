@@ -279,20 +279,13 @@ function timingSafeEqual(left: string, right: string): boolean {
         return false
     }
 
+    const leftView = new DataView(leftBytes.buffer)
+    const rightView = new DataView(rightBytes.buffer)
     let mismatch = 0
 
     for (let index = 0; index < leftBytes.length; index += 1) {
-        mismatch |= byteAt(leftBytes, index) ^ byteAt(rightBytes, index)
+        mismatch |= leftView.getUint8(index) ^ rightView.getUint8(index)
     }
 
     return mismatch === 0
-}
-
-function byteAt(bytes: Uint8Array, offset: number): number {
-    const value = bytes[offset]
-    if (value === undefined) {
-        throw new Error(`Byte offset out of range: ${offset}`)
-    }
-
-    return value
 }

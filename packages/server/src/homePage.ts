@@ -497,12 +497,8 @@ function shuffleHomePageGalleryImages(images: HomePageGalleryImage[]): HomePageG
 
     for (let index = shuffled.length - 1; index > 0; index -= 1) {
         const swapIndex = Math.floor(Math.random() * (index + 1))
-        const current = shuffled[index]
-        const swap = shuffled[swapIndex]
-
-        if (!current || !swap) {
-            continue
-        }
+        const current = shuffled[index] as HomePageGalleryImage
+        const swap = shuffled[swapIndex] as HomePageGalleryImage
 
         shuffled[index] = swap
         shuffled[swapIndex] = current

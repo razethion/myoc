@@ -154,7 +154,13 @@ function recentMediaVariantData(row: RecentMediaRow, rating: RecentMediaRating):
     }
 }
 
-function recentMediaItemFromRow(row: RecentMediaRow, mediaBaseUrl: string, showNsfw: boolean, showUnapproved: boolean): RecentMediaItem {
+/** @internal Exported so tests can pin the query eligibility invariant. */
+export function recentMediaItemFromRow(
+    row: RecentMediaRow,
+    mediaBaseUrl: string,
+    showNsfw: boolean,
+    showUnapproved: boolean,
+): RecentMediaItem {
     const rating: RecentMediaRating = showNsfw && isEligibleRecentMediaVariant(row, 'nsfw', showUnapproved) ? 'nsfw' : 'sfw'
     const {contentType, height, imageKey, previewAnimated, previewContentType, previewImageKey, width} = recentMediaVariantData(row, rating)
     const characterHref = `/u/${encodeURIComponent(row.owner_username)}/${encodeURIComponent(row.character_name)}`

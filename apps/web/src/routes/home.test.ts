@@ -201,4 +201,52 @@ describe('SvelteKit home page', () => {
             location: '/recent',
         })
     })
+
+    it('recomputes stats when the cache is unbound or failing', async () => {
+        const data = await loadPage(undefined)
+        expect(data.stats).toEqual({users: 1, characters: 2, mediaItems: 0})
+
+        const throwing = {
+            get: async () => {
+                throw new Error('kv down')
+            },
+            put: async () => {},
+        }
+        await expect(loadPage(throwing)).resolves.toMatchObject({stats: {users: 1, characters: 2, mediaItems: 0}})
+    })
+
+    it('recomputes malformed cached discover and gallery lists', async () => {
+        const {cache, entries} = fakeCache()
+        entries.set('home:discover:v2', '[null]')
+        entries.set('home:gallery:v1', '[null]')
+
+        const data = await loadPage(cache)
+        expect(data.discoverCharacters).toEqual([])
+        expect(data.galleryImages).toEqual([])
+    })
+
+    it('breaks height chart candidate ties deterministically', async () => {
+        await seedCharacter({
+            id: 'ivo-two',
+            userId: 'razeth',
+            name: 'Ivo Two',
+            profileImageKey: 'ivo2',
+            heightChartJson: heightChartJson(1.9),
+        })
+        await seedCharacter({
+            id: 'ivo-three',
+            userId: 'razeth',
+            name: 'Ivo Three',
+            profileImageKey: 'ivo3',
+            heightChartJson: heightChartJson(1.7),
+        })
+
+        const {cache} = fakeCache()
+        const data = await loadPage(cache)
+
+        expect(data.heightChartCharacters.map((character: HomeData['heightChartCharacters'][number]) => character.id)).toEqual([
+            'ivo',
+            'luxor',
+        ])
+    })
 })

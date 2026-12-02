@@ -39,6 +39,10 @@ describe('recent feed layout', () => {
         expect(recentMinimumTilesPerRow(1280)).toBe(4)
     })
 
+    it('drops groups without items', () => {
+        expect(recentLayoutEntries([{items: [], key: 'g'}], new Set())).toEqual([])
+    })
+
     it('balances row sizes within the maximum row size', () => {
         expect(recentRowSizes(0, 4)).toEqual([])
         expect(recentRowSizes(3, 4)).toEqual([3])
