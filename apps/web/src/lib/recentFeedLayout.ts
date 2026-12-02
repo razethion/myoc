@@ -41,9 +41,7 @@ export function recentRowSizes(itemCount: number, minimumRowSize: number, maximu
     return Array.from({length: rowCount}, (_, rowIndex) => balancedMinimum + (rowIndex < largerRowCount ? 1 : 0))
 }
 
-export type RecentLayoutEntry =
-    | {kind: 'card'; item: RecentMediaItem}
-    | {group: RecentMediaGroup; head: RecentMediaItem; kind: 'stack'}
+export type RecentLayoutEntry = {kind: 'card'; item: RecentMediaItem} | {group: RecentMediaGroup; head: RecentMediaItem; kind: 'stack'}
 
 export function recentLayoutEntries(groups: RecentMediaGroup[], expandedKeys: Set<string>): RecentLayoutEntry[] {
     const entries: RecentLayoutEntry[] = []

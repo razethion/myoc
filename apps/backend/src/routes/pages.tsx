@@ -45,10 +45,7 @@ import {
     type CharacterSettingsMedia,
     CharacterSettingsPage,
 } from '../views/pages/CharacterSettingsPage'
-import {
-    HomePage,
-    homePageDescription,
-} from '../views/pages/HomePage'
+import {HomePage, homePageDescription} from '../views/pages/HomePage'
 import {LeaderboardPage} from '../views/pages/LeaderboardPage'
 import {
     MigratePage,

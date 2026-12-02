@@ -110,11 +110,11 @@ function formatCount(value: number): string {
 }
 
 function characterUrl(character: PageData['discoverCharacters'][number]): string {
-    return '/u/' + encodeURIComponent(character.ownerUsername) + '/' + encodeURIComponent(character.name)
+    return `/u/${encodeURIComponent(character.ownerUsername)}/${encodeURIComponent(character.name)}`
 }
 
 function homePageDescription(stats: PageData['stats']): string {
-    return 'Hosting over ' + formatCount(stats.mediaItems) + ' images'
+    return `Hosting over ${formatCount(stats.mediaItems)} images`
 }
 
 function niceStep(rawStep: number, candidates: number[]): number {
@@ -215,7 +215,7 @@ function chartPercent(value: number): string {
     return ((value / HOME_PAGE_SIZE_CHART_HEIGHT) * 100).toFixed(4)
 }
 
-const canonicalUrl = $derived(data.siteUrl + '/')
+const canonicalUrl = $derived(`${data.siteUrl}/`)
 const imageUrl = $derived(data.siteUrl + HOME_PAGE_IMAGE_PATH)
 const description = $derived(homePageDescription(data.stats))
 
@@ -224,19 +224,19 @@ const structuredData = $derived({
     '@graph': [
         {
             '@type': 'WebSite',
-            '@id': canonicalUrl + '#website',
+            '@id': `${canonicalUrl}#website`,
             name: 'MyOC',
             url: canonicalUrl,
             description,
             potentialAction: {
                 '@type': 'SearchAction',
-                target: data.siteUrl + '/search?q={search_term_string}',
+                target: `${data.siteUrl}/search?q={search_term_string}`,
                 'query-input': 'required name=search_term_string',
             },
         },
         {
             '@type': 'WebApplication',
-            '@id': canonicalUrl + '#app',
+            '@id': `${canonicalUrl}#app`,
             name: 'MyOC',
             url: canonicalUrl,
             applicationCategory: 'MultimediaApplication',
@@ -292,7 +292,7 @@ function discoverProfileUrl(character: PageData['discoverCharacters'][number]): 
 
 function tileAspectRatio(image: PageData['galleryImages'][number] | undefined, index: number): string {
     return image
-        ? Math.max(1, image.width) + ' / ' + Math.max(1, image.height)
+        ? `${Math.max(1, image.width)} / ${Math.max(1, image.height)}`
         : (HOME_PAGE_GALLERY_FALLBACK_ASPECTS[index % HOME_PAGE_GALLERY_FALLBACK_ASPECTS.length] ?? '1 / 1')
 }
 
@@ -319,8 +319,8 @@ function initHomeHeightChart(): void {
             const targetCenter = width * (xPct / 100)
             const left = clamp(targetCenter - imageWidth / 2, 0, maxLeft)
 
-            character.style.left = left + 'px'
-            character.style.width = imageWidth + 'px'
+            character.style.left = `${left}px`
+            character.style.width = `${imageWidth}px`
             character.classList.add('is-positioned')
         })
     }

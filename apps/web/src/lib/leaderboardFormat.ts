@@ -11,22 +11,22 @@ export function formatCurrency(value: number): string {
         return '$0.00'
     }
 
-    return '$' + (value >= 1 ? value.toFixed(2) : value.toFixed(4))
+    return `$${value >= 1 ? value.toFixed(2) : value.toFixed(4)}`
 }
 
 export function formatBytes(bytes: number): string {
     const safeBytes = Math.max(0, bytes)
 
     if (safeBytes >= BYTES_PER_GB) {
-        return (safeBytes / BYTES_PER_GB).toFixed(2) + ' GB'
+        return `${(safeBytes / BYTES_PER_GB).toFixed(2)} GB`
     }
 
     if (safeBytes >= BYTES_PER_MB) {
-        return (safeBytes / BYTES_PER_MB).toFixed(1) + ' MB'
+        return `${(safeBytes / BYTES_PER_MB).toFixed(1)} MB`
     }
 
     if (safeBytes > 0) {
-        return (safeBytes / BYTES_PER_KB).toFixed(1) + ' KB'
+        return `${(safeBytes / BYTES_PER_KB).toFixed(1)} KB`
     }
 
     return '0 MB'
@@ -39,5 +39,5 @@ export function formatGeneratedAt(value: string): string {
         return value
     }
 
-    return date.toLocaleString('en-US', {dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC'}) + ' UTC'
+    return `${date.toLocaleString('en-US', {dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC'})} UTC`
 }

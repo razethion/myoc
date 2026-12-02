@@ -6,12 +6,12 @@ import {GET as search} from './+server'
 import {GET as byId} from './by-id/+server'
 
 function call(handler: typeof search, query: string, bindings: Record<string, unknown> = {}) {
-    const url = new URL('/api/search/size-chart-characters' + query, 'https://example.test')
+    const url = new URL(`/api/search/size-chart-characters${query}`, 'https://example.test')
     return withEnv({...env, ...bindings}, () => handler({url} as Parameters<typeof search>[0]))
 }
 
 function callById(query: string, bindings: Record<string, unknown> = {}) {
-    const url = new URL('/api/search/size-chart-characters' + query, 'https://example.test')
+    const url = new URL(`/api/search/size-chart-characters${query}`, 'https://example.test')
 
     return withEnv({...env, ...bindings}, () => byId({url} as Parameters<typeof byId>[0]))
 }

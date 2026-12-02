@@ -18,7 +18,7 @@ let fallbackAttempted = $state(false)
 let skeletonHidden = $state(false)
 
 const aspect = $derived(item.width / item.height)
-const style = $derived('--media-aspect:' + aspect + ';--media-width:' + item.width + ';--media-height:' + item.height + ';')
+const style = $derived(`--media-aspect:${aspect};--media-width:${item.width};--media-height:${item.height};`)
 const uploadLabel = $derived(moreCount === 1 ? 'upload' : 'uploads')
 
 $effect(() => {
@@ -46,12 +46,12 @@ function useOriginal(): void {
 }
 
 const characterAvatar = $derived({
-    alt: item.character.name + ' avatar',
+    alt: `${item.character.name} avatar`,
     initial: item.character.name.charAt(0).toUpperCase(),
     url: item.character.avatarUrl,
 })
 const ownerAvatar = $derived({
-    alt: item.user.username + ' avatar',
+    alt: `${item.user.username} avatar`,
     initial: item.user.initial,
     url: item.user.avatarUrl,
 })

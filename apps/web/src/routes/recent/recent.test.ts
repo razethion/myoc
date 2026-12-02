@@ -15,7 +15,7 @@ function loadPage(bindings: Record<string, unknown> = {}, session?: string) {
     if (session) cookies.myoc_session = session
     const event = {
         cookies: {get: (name: string) => cookies[name], set: () => {}},
-        request: new Request('https://example.test/recent', {headers: session ? {cookie: 'myoc_session=' + session} : {}}),
+        request: new Request('https://example.test/recent', {headers: session ? {cookie: `myoc_session=${session}`} : {}}),
         url: new URL('/recent', 'https://example.test'),
     }
     return withEnv({...feedEnv, ...bindings}, () => load(event as unknown as Parameters<typeof load>[0]))

@@ -59,7 +59,7 @@ describe('recent feed layout', () => {
     })
 
     it('chunks layout entries into rows', () => {
-        const groups = groupSequentialRecentMediaItems(Array.from({length: 7}, (_, index) => item('m' + index, 'solo-' + index)))
+        const groups = groupSequentialRecentMediaItems(Array.from({length: 7}, (_, index) => item(`m${index}`, `solo-${index}`)))
         const rows = chunkRecentLayoutEntries(recentLayoutEntries(groups, new Set()), 4)
         expect(rows.map((row) => row.length)).toEqual([5, 2])
     })

@@ -10,11 +10,11 @@ let {data}: {data: PageData} = $props()
 const snapshot = $derived(data.snapshot)
 
 function userHref(username: string): string {
-    return '/u/' + encodeURIComponent(username)
+    return `/u/${encodeURIComponent(username)}`
 }
 
 function characterHref(ownerUsername: string, name: string): string {
-    return '/u/' + encodeURIComponent(ownerUsername) + '/' + encodeURIComponent(name)
+    return `/u/${encodeURIComponent(ownerUsername)}/${encodeURIComponent(name)}`
 }
 
 function userAvatar(user: {profilePhotoKey: string | null; userId: string; username: string}): string {

@@ -101,7 +101,7 @@ async function requestFeedPage(cursor: string | null): Promise<RecentMediaPage> 
         unapproved: currentShowUnapproved ? 'true' : 'false',
     })
     if (cursor) params.set('cursor', cursor)
-    const response = await fetch('/api/recent-media?' + params.toString(), {headers: {accept: 'application/json'}})
+    const response = await fetch(`/api/recent-media?${params.toString()}`, {headers: {accept: 'application/json'}})
     const body = (await response.json().catch(() => ({}))) as Record<string, unknown>
 
     if (!response.ok) {
@@ -218,7 +218,7 @@ async function requestState(): Promise<StateBody | null> {
     })
     if (requestedHead) params.set('cursor', requestedHead)
     const request = (async () => {
-        const response = await fetch('/api/recent-media/state?' + params.toString(), {headers: {accept: 'application/json'}})
+        const response = await fetch(`/api/recent-media/state?${params.toString()}`, {headers: {accept: 'application/json'}})
         const body = (await response.json().catch(() => ({}))) as Record<string, unknown>
         if (requestedHead !== headCursor) return null
         if (!response.ok || (body.head !== null && typeof body.head !== 'string') || !Number.isSafeInteger(body.newCount)) return null
@@ -258,7 +258,7 @@ async function checkState(): Promise<void> {
             updateCount = body.newCount
             updateMessage =
                 body.newCount > 0
-                    ? body.newCount + ' new upload' + (body.newCount === 1 ? '' : 's') + ' available.'
+                    ? `${body.newCount} new upload${body.newCount === 1 ? '' : 's'} available.`
                     : 'This upload list changed. Refresh it to keep browsing.'
             updateVisible = true
         }
@@ -313,7 +313,7 @@ $effect(() => {
 })
 
 function entryKey(entry: RecentLayoutEntry, index: number): string {
-    return entry.kind === 'card' ? entry.item.id : 'stack-' + entry.group.key + '-' + index
+    return entry.kind === 'card' ? entry.item.id : `stack-${entry.group.key}-${index}`
 }
 </script>
 

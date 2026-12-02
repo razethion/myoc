@@ -34,7 +34,7 @@ function loadPage(cache: unknown, session?: string) {
 
     const event = {
         cookies: {get: (name: string) => cookies[name], set: () => {}},
-        request: new Request('https://example.test/', {headers: session ? {cookie: 'myoc_session=' + session} : {}}),
+        request: new Request('https://example.test/', {headers: session ? {cookie: `myoc_session=${session}`} : {}}),
         url: new URL('/', 'https://example.test'),
     }
 
@@ -45,22 +45,22 @@ function heightChartJson(meters: number): string {
     return JSON.stringify({
         version: 1,
         height: {meters},
-        image: {key: 'chart-' + meters, contentType: 'image/webp', naturalWidth: 400, naturalHeight: 800},
+        image: {key: `chart-${meters}`, contentType: 'image/webp', naturalWidth: 400, naturalHeight: 800},
         calibration: {headYPercent: 8, footYPercent: 96, footIsVirtual: false, nameTagXPercent: 50},
     })
 }
 
 async function seedDiscoverCharacter(id: string) {
-    await seedUser({id: 'owner-' + id, username: 'owner_' + id.replaceAll('-', '_')})
-    await seedCharacter({id, userId: 'owner-' + id, name: 'Gallery ' + id, profileImageKey: 'profile', updatedAt})
+    await seedUser({id: `owner-${id}`, username: `owner_${id.replaceAll('-', '_')}`})
+    await seedCharacter({id, userId: `owner-${id}`, name: `Gallery ${id}`, profileImageKey: 'profile', updatedAt})
 
     for (let index = 1; index <= 5; index += 1) {
         await seedMedia({
-            id: id + '-media-' + index,
-            userId: 'owner-' + id,
+            id: `${id}-media-${index}`,
+            userId: `owner-${id}`,
             characterId: id,
-            sfwImageKey: id + '-sfw-' + index,
-            sfwPreviewImageKey: id + '-preview-' + index,
+            sfwImageKey: `${id}-sfw-${index}`,
+            sfwPreviewImageKey: `${id}-preview-${index}`,
             sfwReviewStatus: 'approved',
             sfwApprovedAt: approvedAt,
             sfwHomepageAllowed: true,
@@ -149,10 +149,10 @@ describe('SvelteKit home page', () => {
         await seedCharacter({id: 'partial', userId: 'owner-partial', name: 'Partial', profileImageKey: 'p', updatedAt})
         for (let index = 1; index <= 4; index += 1) {
             await seedMedia({
-                id: 'partial-media-' + index,
+                id: `partial-media-${index}`,
                 userId: 'owner-partial',
                 characterId: 'partial',
-                sfwImageKey: 'partial-sfw-' + index,
+                sfwImageKey: `partial-sfw-${index}`,
                 sfwReviewStatus: 'approved',
                 sfwApprovedAt: approvedAt,
                 sfwHomepageAllowed: true,

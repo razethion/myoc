@@ -46,9 +46,7 @@ export async function sizeChartCharactersResponse(
     }
 
     const terms = createSizeChartSearchTerms(query)
-    const where = terms
-        .map(() => `(lower(users.username) LIKE ? ESCAPE '\\' OR lower(characters.name) LIKE ? ESCAPE '\\')`)
-        .join(' AND ')
+    const where = terms.map(() => `(lower(users.username) LIKE ? ESCAPE '\\' OR lower(characters.name) LIKE ? ESCAPE '\\')`).join(' AND ')
     const bindings = terms.flatMap((term) => [term.contains, term.contains])
     const result = await db
         .prepare(

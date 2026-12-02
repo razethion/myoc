@@ -1,6 +1,6 @@
 import {SearchPageDataSchema} from '@myoc/contracts/search'
 import {createNavbarData} from '@myoc/server/navbar'
-import {normalizeSearchQuery, paginatedSearchResponse, searchAll} from '@myoc/server/search'
+import {paginatedSearchResponse, searchAll} from '@myoc/server/search'
 import {sizeChartCharactersByIdResponse, sizeChartCharactersResponse} from '@myoc/server/sizeChart'
 import {Hono} from 'hono'
 import {getCurrentUser} from '../../lib/auth/session'
