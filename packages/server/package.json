@@ -13,7 +13,9 @@
     "./session": "./src/session.ts",
     "./recentFeed": "./src/recentFeed.ts",
     "./recentFeedQuery": "./src/recentFeedQuery.ts",
-    "./leaderboard": "./src/leaderboard.ts"
+    "./leaderboard": "./src/leaderboard.ts",
+    "./heightChart": "./src/heightChart.ts",
+    "./sizeChart": "./src/sizeChart.ts"
   },
   "dependencies": {
     "@myoc/contracts": "*",
