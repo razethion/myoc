@@ -205,10 +205,8 @@ function clampLikeEscaped(escaped: string, maxBytes: number): string {
     }
 
     let result = ''
-    let index = 0
 
-    while (index < escaped.length) {
-        const token = escaped[index] === '\\' ? escaped.slice(index, index + 2) : (escaped[index] ?? '')
+    for (const token of likeEscapeTokens(escaped)) {
         const candidate = result + token
 
         if (encoder.encode(candidate).length > maxBytes) {
@@ -216,10 +214,27 @@ function clampLikeEscaped(escaped: string, maxBytes: number): string {
         }
 
         result = candidate
-        index += token.length
     }
 
     return result
+}
+
+function likeEscapeTokens(escaped: string): string[] {
+    const tokens: string[] = []
+    const characters = Array.from(escaped)
+
+    for (let index = 0; index < characters.length; index += 1) {
+        const character = characters[index] ?? ''
+
+        if (character === '\\' && index + 1 < characters.length) {
+            tokens.push(character + (characters[index + 1] ?? ''))
+            index += 1
+        } else {
+            tokens.push(character)
+        }
+    }
+
+    return tokens
 }
 
 function normalizeSizeChartIds(value: string | null | undefined): string[] {

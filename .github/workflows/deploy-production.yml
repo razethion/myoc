@@ -73,8 +73,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           RECENT_FEED_CURSOR_SECRET: ${{ secrets.RECENT_FEED_CURSOR_SECRET }}
         run: |
-          if [ -z "$RECENT_FEED_CURSOR_SECRET" ]; then
-            echo "RECENT_FEED_CURSOR_SECRET is not configured for the production environment." >&2
+          secret_bytes=$(printf '%s' "$RECENT_FEED_CURSOR_SECRET" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | wc -c)
+          if [ "$secret_bytes" -lt 32 ]; then
+            echo "RECENT_FEED_CURSOR_SECRET must be at least 32 bytes after trimming." >&2
             exit 1
           fi
           printf '%s' "$RECENT_FEED_CURSOR_SECRET" | npx wrangler secret put RECENT_FEED_CURSOR_SECRET --config apps/web/wrangler.jsonc

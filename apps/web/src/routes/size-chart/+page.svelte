@@ -1209,6 +1209,7 @@ function initSizeChartViewer() {
             }
             const moveLayerButton = event.target.closest('[data-move-layer]')
             if (moveLayerButton) {
+                state.keepIncomingUrl = false
                 moveCharacterLayer(moveLayerButton.dataset.characterId, moveLayerButton.dataset.moveLayer)
                 return
             }
@@ -1220,6 +1221,7 @@ function initSizeChartViewer() {
             const removeButton = event.target.closest('[data-remove-character]')
             if (removeButton) {
                 state.keepIncomingUrl = false
+                state.hasIncomingLayoutUrl = false
                 alphaMasks.delete(removeButton.dataset.removeCharacter)
                 exportImages.delete(removeButton.dataset.removeCharacter)
                 state.characters = state.characters.filter((character) => character.id !== removeButton.dataset.removeCharacter)
@@ -1313,6 +1315,7 @@ function initSizeChartViewer() {
             const character = selectedCharacter()
             if (!character) return
             if (event.target.matches('[data-flipped]')) {
+                state.keepIncomingUrl = false
                 character.flipped = event.target.checked
                 renderAll()
             }
