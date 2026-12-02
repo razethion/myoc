@@ -5,53 +5,12 @@ import {Navbar} from '../components/Navbar'
 import {BaseLayout} from '../layouts/BaseLayout'
 import {absoluteUrl} from '../meta'
 
-export type HomePageStats = {
-    users: number
-    characters: number
-    mediaItems: number
-}
-
-export type HomePageGalleryImage = {
-    id: string
-    alt: string
-    fallbackSrc?: string | null
-    height: number
-    href: string
-    src: string
-    width: number
-}
-
-export type HomePageDiscoverCharacter = {
-    id: string
-    userId: string
-    name: string
-    ownerUsername: string
-    profileImageKey: string
-    previewMediaId: string
-    previewImageKey: string
-    previewThumbnailImageKey: string | null
-    previewThumbnailContentType: string
-    previewContentType: string | null
-    previewArtist: string
-    imageCount: number
-}
-
-export type HomePageHeightChartCharacter = {
-    id: string
-    name: string
-    ownerUsername: string
-    heightMeters: number
-    image: {
-        naturalHeight: number
-        naturalWidth: number
-        url: string
-    }
-    calibration: {
-        footIsVirtual: boolean
-        footYPercent: number
-        headYPercent: number
-    }
-}
+export type {
+    HomePageDiscoverCharacter,
+    HomePageGalleryImage,
+    HomePageHeightChartCharacter,
+    HomePageStats,
+} from '@myoc/server/homePage'
 
 type HomePageProps = {
     currentUser?: CurrentUser | null

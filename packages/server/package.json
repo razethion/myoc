@@ -15,7 +15,8 @@
     "./recentFeedQuery": "./src/recentFeedQuery.ts",
     "./leaderboard": "./src/leaderboard.ts",
     "./heightChart": "./src/heightChart.ts",
-    "./sizeChart": "./src/sizeChart.ts"
+    "./sizeChart": "./src/sizeChart.ts",
+    "./homePage": "./src/homePage.ts"
   },
   "dependencies": {
     "@myoc/contracts": "*",
