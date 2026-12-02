@@ -12,7 +12,8 @@
     "./securityHeaders": "./src/securityHeaders.ts",
     "./session": "./src/session.ts",
     "./recentFeed": "./src/recentFeed.ts",
-    "./recentFeedQuery": "./src/recentFeedQuery.ts"
+    "./recentFeedQuery": "./src/recentFeedQuery.ts",
+    "./leaderboard": "./src/leaderboard.ts"
   },
   "dependencies": {
     "@myoc/contracts": "*",
