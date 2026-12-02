@@ -176,19 +176,6 @@ export const GalleryLayoutResponseSchema = z
     })
     .strict()
 
-export const SizeChartSearchItemSchema = z
-    .object({
-        id: z.string(),
-        sizeChartId: z.string(),
-        name: z.string(),
-        ownerId: z.string(),
-        ownerUsername: z.string(),
-        profileImageUrl: z.string(),
-        hasSizeChart: z.boolean(),
-        heightChart: CharacterHeightChartSchema,
-    })
-    .strict()
-
 const AdminJobStatusSchema = z.enum(['running', 'success', 'error'])
 
 const D1BackupSummarySchema = z

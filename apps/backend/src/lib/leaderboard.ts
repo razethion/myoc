@@ -12,7 +12,6 @@ import {parseManagedR2MediaKey} from './media/r2Cleanup'
 
 export {
     getLeaderboardSnapshot,
-    LEADERBOARD_SNAPSHOT_CACHE_KEY,
     type LeaderboardCharacterDataEntry,
     type LeaderboardSnapshot,
     type LeaderboardUserCharacterEntry,

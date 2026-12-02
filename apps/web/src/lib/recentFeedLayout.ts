@@ -1,6 +1,6 @@
 import type {RecentMediaItem} from '@myoc/server/recentFeed'
 
-export const RECENT_MAX_TILES_PER_ROW = 5
+const RECENT_MAX_TILES_PER_ROW = 5
 
 export type RecentMediaGroup = {
     key: string
@@ -30,6 +30,7 @@ export function recentMinimumTilesPerRow(innerWidth: number): number {
     return 1
 }
 
+/** @internal Row-size split used by the recent layout and its tests. */
 export function recentRowSizes(itemCount: number, minimumRowSize: number, maximumRowSize = RECENT_MAX_TILES_PER_ROW): number[] {
     if (itemCount === 0) return []
     const rowCount = Math.max(1, Math.ceil(itemCount / maximumRowSize))

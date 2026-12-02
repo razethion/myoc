@@ -6,8 +6,6 @@ import {Navbar} from '../components/Navbar'
 import {BaseLayout} from '../layouts/BaseLayout'
 import {absoluteUrl} from '../meta'
 
-export type {HomePageDiscoverCharacter, HomePageGalleryImage, HomePageHeightChartCharacter, HomePageStats}
-
 type HomePageProps = {
     currentUser?: CurrentUser | null
     discoverCharacters: HomePageDiscoverCharacter[]
