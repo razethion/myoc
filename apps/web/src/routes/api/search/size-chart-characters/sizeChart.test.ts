@@ -7,7 +7,13 @@ import {GET as byId} from './by-id/+server'
 
 function call(handler: typeof search, query: string, bindings: Record<string, unknown> = {}) {
     const url = new URL('/api/search/size-chart-characters' + query, 'https://example.test')
-    return withEnv({...env, ...bindings}, () => handler({url} as unknown as Parameters<typeof search>[0]))
+    return withEnv({...env, ...bindings}, () => handler({url} as Parameters<typeof search>[0]))
+}
+
+function callById(query: string, bindings: Record<string, unknown> = {}) {
+    const url = new URL('/api/search/size-chart-characters' + query, 'https://example.test')
+
+    return withEnv({...env, ...bindings}, () => byId({url} as Parameters<typeof byId>[0]))
 }
 
 describe('SvelteKit size chart search API', () => {
@@ -27,14 +33,14 @@ describe('SvelteKit size chart search API', () => {
     })
 
     it('returns an empty result set for an empty by-id list', async () => {
-        const response = (await call(byId, '/by-id?ids=', {DB: undefined})) as Response
+        const response = (await callById('/by-id?ids=', {DB: undefined})) as Response
 
         expect(response.status).toBe(200)
         await expect(response.json()).resolves.toEqual({items: []})
     })
 
     it('reports 503 for by-id lookups when the database is unbound', async () => {
-        const response = (await call(byId, '/by-id?ids=abc', {DB: undefined})) as Response
+        const response = (await callById('/by-id?ids=abc', {DB: undefined})) as Response
 
         expect(response.status).toBe(503)
     })
