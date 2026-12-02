@@ -3,9 +3,9 @@ import {RECENT_MEDIA_MAX_PAGE_SIZE, RECENT_MEDIA_PAGE_SIZE} from '@myoc/server/r
 import {getRecentMediaPage, InvalidRecentFeedCursorError} from '@myoc/server/recentFeedQuery'
 import {getSessionCookieName} from '@myoc/server/session'
 import {z} from 'zod'
-import {readCurrentUser} from '#lib/server/currentUser'
-import {jsonError, jsonResponse} from '#lib/server/json'
-import {resolveRecentMediaSettings} from '#lib/server/recentMediaSettings'
+import {readCurrentUser} from '../../../lib/server/currentUser'
+import {jsonError, jsonResponse} from '../../../lib/server/json'
+import {resolveRecentMediaSettings} from '../../../lib/server/recentMediaSettings'
 import type {RequestHandler} from './$types'
 
 const RecentMediaQuerySchema = z.object({

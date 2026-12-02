@@ -20,16 +20,17 @@ function cookieJar(cookies: Record<string, string>) {
     }
 }
 
-async function callGet(handler: typeof getPage, query: string, cookies: Record<string, string> = {}): Promise<Response> {
+type FeedGet = (event: {cookies: unknown; request: Request; url: URL}) => Response | Promise<Response>
+
+async function callGet(handler: typeof getPage | typeof getState, query: string, cookies: Record<string, string> = {}): Promise<Response> {
+    const run = handler as unknown as FeedGet
     const url = new URL(`/api/recent-media${query}`, 'https://example.test')
     const headers: Record<string, string> = {}
     if (cookies.myoc_session) {
         headers.cookie = `myoc_session=${cookies.myoc_session}`
     }
     const request = new Request(url, {headers})
-    const response = await withEnv(feedEnv, () =>
-        handler({cookies: cookieJar(cookies), request, url} as unknown as Parameters<typeof getPage>[0]),
-    )
+    const response = await withEnv(feedEnv, () => run({cookies: cookieJar(cookies), request, url}))
     expect(response).toBeInstanceOf(Response)
     return response as Response
 }

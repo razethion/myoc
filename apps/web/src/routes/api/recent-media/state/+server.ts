@@ -2,9 +2,9 @@ import {env} from 'cloudflare:workers'
 import {getRecentMediaState, InvalidRecentFeedCursorError} from '@myoc/server/recentFeedQuery'
 import {getSessionCookieName} from '@myoc/server/session'
 import {z} from 'zod'
-import {readCurrentUser} from '#lib/server/currentUser'
-import {jsonError, jsonResponse} from '#lib/server/json'
-import {resolveRecentMediaSettings} from '#lib/server/recentMediaSettings'
+import {readCurrentUser} from '../../../../lib/server/currentUser'
+import {jsonError, jsonResponse} from '../../../../lib/server/json'
+import {resolveRecentMediaSettings} from '../../../../lib/server/recentMediaSettings'
 import type {RequestHandler} from './$types'
 
 const RecentMediaStateQuerySchema = z.object({

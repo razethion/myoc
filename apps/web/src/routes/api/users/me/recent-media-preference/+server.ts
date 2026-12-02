@@ -1,8 +1,8 @@
 import {env} from 'cloudflare:workers'
 import {getSessionCookieName, isValidCsrfToken} from '@myoc/server/session'
 import {z} from 'zod'
-import {readCurrentUser} from '#lib/server/currentUser'
-import {jsonError, jsonResponse} from '#lib/server/json'
+import {readCurrentUser} from '../../../../../lib/server/currentUser'
+import {jsonError, jsonResponse} from '../../../../../lib/server/json'
 import type {RequestHandler} from './$types'
 
 const STANDARD_JSON_REQUEST_MAX_BYTES = 1024 * 1024
