@@ -44,4 +44,30 @@ describe('SvelteKit size chart search API', () => {
 
         expect(response.status).toBe(503)
     })
+
+    it('keeps every LIKE pattern within the D1 50-byte limit', async () => {
+        const bound: unknown[][] = []
+        const db = {
+            prepare: () => ({
+                bind: (...values: unknown[]) => {
+                    bound.push(values)
+
+                    return {all: async () => ({results: []})}
+                },
+            }),
+        }
+        const longTerm = `${'a_b'.repeat(30)}\u00e9\u200blong tail`
+        const response = (await call(search, `?q=${encodeURIComponent(`${longTerm} ${longTerm}`)}`, {DB: db})) as Response
+
+        expect(response.status).toBe(200)
+        expect(bound.length).toBeGreaterThan(0)
+
+        for (const values of bound) {
+            for (const value of values) {
+                if (typeof value === 'string' && (value.startsWith('%') || value.endsWith('%'))) {
+                    expect(new TextEncoder().encode(value).length).toBeLessThanOrEqual(50)
+                }
+            }
+        }
+    })
 })

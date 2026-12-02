@@ -111,13 +111,13 @@ const ownerAvatar = $derived({
                 {#if ownerAvatar.url}
                     <div class="avatar shrink-0">
                         <div class="h-9 w-9 rounded-full">
-                            <img alt={characterAvatar.alt} class="h-9 w-9 object-cover" height="36" loading="lazy" src={characterAvatar.url} width="36" />
+                            <img alt={ownerAvatar.alt} class="h-9 w-9 object-cover" height="36" loading="lazy" src={ownerAvatar.url} width="36" />
                         </div>
                     </div>
                 {:else}
                     <div class="avatar avatar-placeholder shrink-0">
                         <div class="h-9 w-9 rounded-full bg-neutral text-neutral-content">
-                            <span class="text-sm font-bold">{characterAvatar.initial}</span>
+                            <span class="text-sm font-bold">{ownerAvatar.initial}</span>
                         </div>
                     </div>
                 {/if}

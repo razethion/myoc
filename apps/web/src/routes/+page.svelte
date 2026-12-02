@@ -296,7 +296,7 @@ function tileAspectRatio(image: PageData['galleryImages'][number] | undefined, i
         : (HOME_PAGE_GALLERY_FALLBACK_ASPECTS[index % HOME_PAGE_GALLERY_FALLBACK_ASPECTS.length] ?? '1 / 1')
 }
 
-function initHomeHeightChart(): void {
+function initHomeHeightChart(): () => void {
     function clamp(value: number, min: number, max: number): number {
         return Math.min(Math.max(value, min), max)
     }
@@ -333,12 +333,12 @@ function initHomeHeightChart(): void {
         plot.classList.add('is-visible')
     }
 
-    function initRevealObserver(): void {
+    function initRevealObserver(): () => void {
         const plots = document.querySelectorAll('[data-home-size-chart-plot]')
 
         if (typeof IntersectionObserver === 'undefined') {
             plots.forEach(revealPlot)
-            return
+            return () => {}
         }
 
         const revealObserver = new IntersectionObserver(
@@ -358,29 +358,41 @@ function initHomeHeightChart(): void {
         plots.forEach((plot) => {
             revealObserver.observe(plot)
         })
+
+        return () => revealObserver.disconnect()
     }
 
     layoutCharts()
-    initRevealObserver()
+    const teardownReveal = initRevealObserver()
 
+    let resizeObserver: ResizeObserver | undefined
     if (typeof ResizeObserver !== 'undefined') {
-        const observer = new ResizeObserver(layoutCharts)
+        resizeObserver = new ResizeObserver(layoutCharts)
         document.querySelectorAll('[data-home-size-chart-plot]').forEach((plot) => {
-            observer.observe(plot)
+            resizeObserver?.observe(plot)
         })
     } else {
         window.addEventListener('resize', layoutCharts)
     }
 
     window.addEventListener('load', layoutCharts)
+
+    return () => {
+        teardownReveal()
+        resizeObserver?.disconnect()
+        window.removeEventListener('resize', layoutCharts)
+        window.removeEventListener('load', layoutCharts)
+    }
 }
 
-function initHomeApprovedGallery(): void {
+function initHomeApprovedGallery(): () => void {
     const galleries = document.querySelectorAll('[data-home-approved-gallery]')
     const tileQueue: HTMLElement[] = []
     let tileQueueRunning = false
     const tileLoadDelay = 65
     let galleryLoadingStarted = false
+    let queueTimer = 0
+    let imageObserver: IntersectionObserver | undefined
 
     function loadTile(tile: HTMLElement): void {
         if (tile.dataset.loaded === 'true') {
@@ -444,7 +456,7 @@ function initHomeApprovedGallery(): void {
             loadTile(tile)
         }
 
-        window.setTimeout(processTileQueue, tileLoadDelay)
+        queueTimer = window.setTimeout(processTileQueue, tileLoadDelay)
     }
 
     function enqueueTile(tile: HTMLElement): void {
@@ -479,7 +491,7 @@ function initHomeApprovedGallery(): void {
     }
 
     if (galleries.length === 0) {
-        return
+        return () => {}
     }
 
     function startGalleryLoading(): void {
@@ -496,21 +508,22 @@ function initHomeApprovedGallery(): void {
             return
         }
 
-        const imageObserver = new IntersectionObserver(
+        const observer = new IntersectionObserver(
             (entries) => {
                 entries.forEach((entry) => {
                     if (entry.isIntersecting) {
                         enqueueTile(entry.target as HTMLElement)
-                        imageObserver.unobserve(entry.target)
+                        observer.unobserve(entry.target)
                     }
                 })
             },
             {rootMargin: '400px 0px', threshold: 0.01},
         )
+        imageObserver = observer
 
         galleries.forEach((gallery) => {
             gallery.querySelectorAll('[data-gallery-tile]').forEach((tile) => {
-                imageObserver.observe(tile)
+                observer.observe(tile)
             })
         })
     }
@@ -519,6 +532,16 @@ function initHomeApprovedGallery(): void {
         startGalleryLoading()
     } else {
         window.addEventListener('scroll', startGalleryLoading, {once: true, passive: true})
+    }
+
+    return () => {
+        window.removeEventListener('scroll', startGalleryLoading)
+        imageObserver?.disconnect()
+        window.removeEventListener('scroll', loadVisibleTiles)
+        window.removeEventListener('resize', loadVisibleTiles)
+        if (queueTimer !== 0) {
+            window.clearTimeout(queueTimer)
+        }
     }
 }
 
@@ -530,8 +553,14 @@ onMount(() => {
     }
 
     started = true
-    initHomeHeightChart()
-    initHomeApprovedGallery()
+    const teardownChart = initHomeHeightChart()
+    const teardownGallery = initHomeApprovedGallery()
+
+    return () => {
+        started = false
+        teardownChart()
+        teardownGallery()
+    }
 })
 </script>
 

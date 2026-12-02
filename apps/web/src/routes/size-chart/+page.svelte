@@ -3,6 +3,7 @@
 import {onMount} from 'svelte'
 
 function initSizeChartViewer() {
+    const controller = new AbortController()
     const INCHES_PER_METER = 39.37007874015748
     const LABEL_GUTTER = 70
     const LABEL_GAP = 8
@@ -33,7 +34,10 @@ function initSizeChartViewer() {
         searchTimer: 0,
         restoreError: '',
         isRestoringLayout: false,
+        isExporting: false,
+        disposed: false,
         hasIncomingLayoutUrl: new URLSearchParams(window.location.search).has('layout'),
+        keepIncomingUrl: false,
         layoutUrlSyncTimer: 0,
     }
 
@@ -103,7 +107,7 @@ function initSizeChartViewer() {
     function layeredCharacters() {
         return state.characters
             .map((character, index) => ({character, index}))
-            .sort((a, b) => characterLayer(b.character) - characterLayer(a.character) || a.index - b.index)
+            .sort((a, b) => characterLayer(b.character) - characterLayer(a.character) || b.index - a.index)
             .map((item) => item.character)
     }
 
@@ -280,18 +284,21 @@ function initSizeChartViewer() {
     }
 
     function syncLayoutUrl() {
+        if (state.disposed) return
         if (state.layoutUrlSyncTimer) {
             window.clearTimeout(state.layoutUrlSyncTimer)
             state.layoutUrlSyncTimer = 0
         }
 
+        if (state.keepIncomingUrl) return
         const nextUrl = nextLayoutUrl()
         if (!nextUrl || nextUrl === window.location.pathname + window.location.search + window.location.hash) return
-        window.history.replaceState(null, '', nextUrl)
+        window.history.replaceState(window.history.state, '', nextUrl)
     }
 
     function scheduleLayoutUrlSync() {
         if (state.isRestoringLayout) return
+        state.keepIncomingUrl = false
         if (state.layoutUrlSyncTimer) {
             window.clearTimeout(state.layoutUrlSyncTimer)
         }
@@ -378,6 +385,7 @@ function initSizeChartViewer() {
             mask.status = 'failed'
             requestChartRender()
         }
+        image.crossOrigin = 'anonymous'
         image.src = character.image.url
         return mask
     }
@@ -403,6 +411,7 @@ function initSizeChartViewer() {
     }
 
     function requestChartRender() {
+        if (state.disposed) return
         window.requestAnimationFrame(() => {
             renderChart()
         })
@@ -493,7 +502,13 @@ function initSizeChartViewer() {
             const image = new Image()
             image.onload = () => resolve(image)
             image.onerror = () => reject(new Error(`Could not load ${character.name}.`))
+            image.crossOrigin = 'anonymous'
             image.src = character.image.url
+        })
+        promise.catch(() => {
+            if (exportImages.get(character.id) === promise) {
+                exportImages.delete(character.id)
+            }
         })
         exportImages.set(character.id, promise)
         return promise
@@ -647,7 +662,8 @@ function initSizeChartViewer() {
 
     // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: copied verbatim from the shipped size chart viewer script.
     async function exportSizeChartPng() {
-        if (!els.chartPlot || state.characters.length === 0) return
+        if (!els.chartPlot || state.characters.length === 0 || state.isExporting) return
+        state.isExporting = true
         const button = els.exportButton
         const previousLabel = button ? button.textContent : ''
         if (button) {
@@ -679,7 +695,7 @@ function initSizeChartViewer() {
                 const image = await loadExportImage(item.character)
                 drawExportVirtualFoot(context, item, chartHeight)
                 const imageY = chartHeight - CHART_PAD - item.imageBottomOffset - item.imageHeight
-                if (item.character.flipped) {
+                if (item.flipped) {
                     context.save()
                     context.translate(item.left + item.imageWidth / 2, 0)
                     context.scale(-1, 1)
@@ -695,6 +711,7 @@ function initSizeChartViewer() {
         } catch (error) {
             window.alert(error instanceof Error ? error.message : 'Could not export the chart.')
         } finally {
+            state.isExporting = false
             if (button) {
                 button.disabled = state.characters.length === 0
                 button.textContent = previousLabel || 'Export PNG'
@@ -760,9 +777,11 @@ function initSizeChartViewer() {
             return
         }
         const isChartFull = state.characters.length >= MAX_LAYOUT_CHARACTERS
-        const limitMessage = isChartFull
-            ? '<div class="size-chart-muted">This size chart is full. Remove a character before adding another.</div>'
-            : ''
+        const limitMessage = state.isRestoringLayout
+            ? '<div class="size-chart-muted">Loading your shared size chart. Adding is paused until it finishes.</div>'
+            : isChartFull
+              ? '<div class="size-chart-muted">This size chart is full. Remove a character before adding another.</div>'
+              : ''
         if (!state.query) {
             els.searchResults.innerHTML = limitMessage || '<div class="size-chart-muted">Search for a character to add.</div>'
             return
@@ -777,13 +796,13 @@ function initSizeChartViewer() {
                 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: copied verbatim from the shipped size chart viewer script.
                 .map((item, index) => {
                     const selected = state.characters.some((character) => character.id === item.id)
-                    const disabled = !item.hasSizeChart || selected || isChartFull
+                    const disabled = !item.hasSizeChart || selected || isChartFull || state.isRestoringLayout
                     const badge = item.hasSizeChart
                         ? '<span class="badge badge-primary badge-sm">' +
                           escapeHtml(formatHeight(item.heightChart.height.meters)) +
                           '</span>'
                         : '<span class="badge badge-outline badge-sm">no size chart</span>'
-                    const action = selected ? 'Added' : isChartFull ? 'Chart full' : 'Add'
+                    const action = selected ? 'Added' : state.isRestoringLayout ? 'Loading...' : isChartFull ? 'Chart full' : 'Add'
                     return (
                         '<button class="size-chart-result ' +
                         (disabled ? 'is-disabled' : '') +
@@ -904,6 +923,7 @@ function initSizeChartViewer() {
                 labelTop: 0,
                 labelWidth,
                 layer: characterLayer(character),
+                flipped: character.flipped,
             }
         })
         const labelRows = assignLabelRows(items)
@@ -1010,10 +1030,11 @@ function initSizeChartViewer() {
         els.chartLabels.innerHTML = labelsHtml
         if (els.chartStatus)
             els.chartStatus.textContent = `${state.characters.length} ${state.characters.length === 1 ? 'character' : 'characters'}`
-        if (els.exportButton) els.exportButton.disabled = false
+        if (els.exportButton) els.exportButton.disabled = state.isExporting
     }
 
     function renderAll() {
+        if (state.disposed) return
         renderSearchResults()
         renderRoster()
         renderPlacementControls()
@@ -1067,6 +1088,8 @@ function initSizeChartViewer() {
     }
 
     function addCharacter(item, placement) {
+        if (state.isRestoringLayout) return
+        state.keepIncomingUrl = false
         if (!item?.hasSizeChart || !item.heightChart?.image) return
         if (state.characters.some((character) => character.id === item.id)) return
         if (state.characters.length >= MAX_LAYOUT_CHARACTERS) {
@@ -1107,11 +1130,19 @@ function initSizeChartViewer() {
                 }
             })
             state.characters = []
+            const missingNames = []
             lookupIds.forEach((lookupId) => {
                 const item = itemsById.get(lookupId)
-                if (!item?.hasSizeChart || !item.heightChart?.image) return
+                if (!item?.hasSizeChart || !item.heightChart?.image) {
+                    missingNames.push(item?.name || lookupId)
+                    return
+                }
                 state.characters.push(createChartCharacter(item, placements.get(lookupId)))
             })
+            if (missingNames.length > 0 && lookupIds.length > missingNames.length) {
+                state.keepIncomingUrl = true
+                state.restoreError = `Missing from this shared size chart: ${missingNames.join(', ')}. The shared link stays unchanged until you edit the chart.`
+            }
             const selectedItem = layout.selectedLookupId ? itemsById.get(layout.selectedLookupId) : null
             state.selectedId = selectedItem && state.characters.some((character) => character.id === selectedItem.id) ? selectedItem.id : ''
             if (state.characters.length === 0) {
@@ -1122,7 +1153,9 @@ function initSizeChartViewer() {
         }
     }
 
-    async function searchCharacters(query) {
+    let searchRequestToken = 0
+
+    async function searchCharacters(query, token) {
         state.query = query.trim()
         state.restoreError = ''
         if (!state.query) {
@@ -1135,6 +1168,7 @@ function initSizeChartViewer() {
             headers: {accept: 'application/json'},
         })
         const body = await response.json().catch(() => ({}))
+        if (token !== searchRequestToken) return
         if (!response.ok) {
             throw new Error(body.error || 'Search failed.')
         }
@@ -1142,111 +1176,151 @@ function initSizeChartViewer() {
         renderSearchResults()
     }
 
-    els.searchInput.addEventListener('input', () => {
-        window.clearTimeout(state.searchTimer)
-        state.searchTimer = window.setTimeout(async () => {
-            try {
-                await searchCharacters(els.searchInput.value)
-            } catch (error) {
-                els.searchResults.innerHTML = `<div class="alert alert-error">${escapeHtml(error.message || 'Search failed.')}</div>`
-            }
-        }, 220)
-    })
+    els.searchInput.addEventListener(
+        'input',
+        () => {
+            searchRequestToken += 1
+            const token = searchRequestToken
+            window.clearTimeout(state.searchTimer)
+            state.searchTimer = window.setTimeout(async () => {
+                try {
+                    await searchCharacters(els.searchInput.value, token)
+                } catch (error) {
+                    if (token !== searchRequestToken) return
+                    els.searchResults.innerHTML = `<div class="alert alert-error">${escapeHtml(error.message || 'Search failed.')}</div>`
+                }
+            }, 220)
+        },
+        {signal: controller.signal},
+    )
 
-    document.addEventListener('click', (event) => {
-        const resultButton = event.target.closest('[data-result-index]')
-        if (resultButton) {
-            addCharacter(state.searchItems[Number(resultButton.dataset.resultIndex)])
-            return
-        }
-        const selectButton = event.target.closest('[data-select-character]')
-        if (selectButton) {
-            setSelected(selectButton.dataset.selectCharacter)
-            return
-        }
-        const moveLayerButton = event.target.closest('[data-move-layer]')
-        if (moveLayerButton) {
-            moveCharacterLayer(moveLayerButton.dataset.characterId, moveLayerButton.dataset.moveLayer)
-            return
-        }
-        const clearSelectionButton = event.target.closest('[data-clear-selection]')
-        if (clearSelectionButton) {
-            clearSelection()
-            return
-        }
-        const removeButton = event.target.closest('[data-remove-character]')
-        if (removeButton) {
-            alphaMasks.delete(removeButton.dataset.removeCharacter)
-            exportImages.delete(removeButton.dataset.removeCharacter)
-            state.characters = state.characters.filter((character) => character.id !== removeButton.dataset.removeCharacter)
-            if (state.selectedId === removeButton.dataset.removeCharacter) {
-                state.selectedId = ''
+    document.addEventListener(
+        'click',
+        (event) => {
+            const resultButton = event.target.closest('[data-result-index]')
+            if (resultButton) {
+                addCharacter(state.searchItems[Number(resultButton.dataset.resultIndex)])
+                return
             }
-            renderAll()
-        }
-    })
+            const selectButton = event.target.closest('[data-select-character]')
+            if (selectButton) {
+                setSelected(selectButton.dataset.selectCharacter)
+                return
+            }
+            const moveLayerButton = event.target.closest('[data-move-layer]')
+            if (moveLayerButton) {
+                moveCharacterLayer(moveLayerButton.dataset.characterId, moveLayerButton.dataset.moveLayer)
+                return
+            }
+            const clearSelectionButton = event.target.closest('[data-clear-selection]')
+            if (clearSelectionButton) {
+                clearSelection()
+                return
+            }
+            const removeButton = event.target.closest('[data-remove-character]')
+            if (removeButton) {
+                state.keepIncomingUrl = false
+                alphaMasks.delete(removeButton.dataset.removeCharacter)
+                exportImages.delete(removeButton.dataset.removeCharacter)
+                state.characters = state.characters.filter((character) => character.id !== removeButton.dataset.removeCharacter)
+                if (state.selectedId === removeButton.dataset.removeCharacter) {
+                    state.selectedId = ''
+                }
+                renderAll()
+            }
+        },
+        {signal: controller.signal},
+    )
 
-    document.addEventListener('keydown', (event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return
-        const label = event.target.closest('.size-chart-label[data-select-character]')
-        if (!label) return
-        event.preventDefault()
-        setSelected(label.dataset.selectCharacter)
-    })
+    document.addEventListener(
+        'keydown',
+        (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return
+            const label = event.target.closest('.size-chart-label[data-select-character]')
+            if (!label) return
+            event.preventDefault()
+            setSelected(label.dataset.selectCharacter)
+        },
+        {signal: controller.signal},
+    )
 
     if (els.exportButton) {
-        els.exportButton.addEventListener('click', () => {
-            void exportSizeChartPng()
-        })
+        els.exportButton.addEventListener(
+            'click',
+            () => {
+                void exportSizeChartPng()
+            },
+            {signal: controller.signal},
+        )
     }
 
-    els.chartPlot.addEventListener('click', (event) => {
-        if (state.characters.length === 0) return
-        const hit = chartHitTest(event.clientX, event.clientY)
-        event.preventDefault()
-        event.stopPropagation()
-        if (hit) {
-            setSelected(hit.character.id)
-        } else {
-            clearSelection()
-        }
-    })
+    els.chartPlot.addEventListener(
+        'click',
+        (event) => {
+            if (state.characters.length === 0) return
+            const hit = chartHitTest(event.clientX, event.clientY)
+            event.preventDefault()
+            event.stopPropagation()
+            if (hit) {
+                setSelected(hit.character.id)
+            } else {
+                clearSelection()
+            }
+        },
+        {signal: controller.signal},
+    )
 
-    els.chartPlot.addEventListener('pointermove', (event) => {
-        if (state.characters.length === 0) {
+    els.chartPlot.addEventListener(
+        'pointermove',
+        (event) => {
+            if (state.characters.length === 0) {
+                els.chartPlot.style.cursor = 'default'
+                return
+            }
+            els.chartPlot.style.cursor = chartHitTest(event.clientX, event.clientY) ? 'pointer' : 'default'
+        },
+        {signal: controller.signal},
+    )
+
+    els.chartPlot.addEventListener(
+        'pointerleave',
+        () => {
             els.chartPlot.style.cursor = 'default'
-            return
-        }
-        els.chartPlot.style.cursor = chartHitTest(event.clientX, event.clientY) ? 'pointer' : 'default'
-    })
+        },
+        {signal: controller.signal},
+    )
 
-    els.chartPlot.addEventListener('pointerleave', () => {
-        els.chartPlot.style.cursor = 'default'
-    })
+    document.addEventListener(
+        'input',
+        (event) => {
+            const character = selectedCharacter()
+            if (!character) return
+            if (event.target.matches('[data-x-position]')) {
+                character.xPct = clamp(Number(event.target.value) || 0, 0, 100)
+                const output = document.getElementById('size-chart-x-output')
+                if (output) output.textContent = `${Math.round(character.xPct)}%`
+                renderChart()
+                renderRoster()
+                scheduleLayoutUrlSync()
+            }
+        },
+        {signal: controller.signal},
+    )
 
-    document.addEventListener('input', (event) => {
-        const character = selectedCharacter()
-        if (!character) return
-        if (event.target.matches('[data-x-position]')) {
-            character.xPct = clamp(Number(event.target.value) || 0, 0, 100)
-            const output = document.getElementById('size-chart-x-output')
-            if (output) output.textContent = `${Math.round(character.xPct)}%`
-            renderChart()
-            renderRoster()
-            scheduleLayoutUrlSync()
-        }
-    })
+    document.addEventListener(
+        'change',
+        (event) => {
+            const character = selectedCharacter()
+            if (!character) return
+            if (event.target.matches('[data-flipped]')) {
+                character.flipped = event.target.checked
+                renderAll()
+            }
+        },
+        {signal: controller.signal},
+    )
 
-    document.addEventListener('change', (event) => {
-        const character = selectedCharacter()
-        if (!character) return
-        if (event.target.matches('[data-flipped]')) {
-            character.flipped = event.target.checked
-            renderAll()
-        }
-    })
-
-    window.addEventListener('resize', renderChart)
+    window.addEventListener('resize', renderChart, {signal: controller.signal})
     void restoreLayoutFromUrl()
         .catch((error) => {
             state.restoreError = error.message || 'Could not load shared size chart.'
@@ -1254,6 +1328,15 @@ function initSizeChartViewer() {
         .finally(() => {
             renderAll()
         })
+
+    return () => {
+        state.disposed = true
+        controller.abort()
+        window.clearTimeout(state.searchTimer)
+        if (state.layoutUrlSyncTimer) {
+            window.clearTimeout(state.layoutUrlSyncTimer)
+        }
+    }
 }
 
 let started = false
@@ -1264,7 +1347,7 @@ onMount(() => {
     }
 
     started = true
-    initSizeChartViewer()
+    return initSizeChartViewer()
 })
 </script>
 

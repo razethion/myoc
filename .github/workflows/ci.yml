@@ -168,6 +168,7 @@ jobs:
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      RECENT_FEED_CURSOR_SECRET: ${{ secrets.RECENT_FEED_CURSOR_SECRET }}
 
   preview-artifact:
     name: Build dev preview artifact

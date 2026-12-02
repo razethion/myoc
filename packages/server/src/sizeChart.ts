@@ -27,6 +27,7 @@ const SIZE_CHART_ID_SELECT_SQL = 'lower(hex(characters.size_chart_id)) AS size_c
 const SIZE_CHART_ID_LOOKUP_SQL = 'lower(hex(characters.size_chart_id))'
 const SIZE_CHART_ID_LOOKUP_LIMIT = 99
 const D1_MAX_BOUND_PARAMETERS = 100
+const D1_MAX_LIKE_PATTERN_BYTES = 50
 
 const JSON_HEADERS = {'content-type': 'application/json; charset=UTF-8'}
 
@@ -78,8 +79,8 @@ export async function sizeChartCharactersResponse(
             query.toLowerCase(),
             query.toLowerCase(),
             query.toLowerCase(),
-            `${escapeSizeChartLike(query.toLowerCase())}%`,
-            `${escapeSizeChartLike(query.toLowerCase())}%`,
+            prefixLikePattern(query),
+            prefixLikePattern(query),
         )
         .all<SizeChartCharacterSearchRow>()
 
@@ -181,11 +182,44 @@ function createSizeChartSearchTerms(query: string): {contains: string}[] {
         .map((term) => term.trim())
         .filter(Boolean)
         .slice(0, 8)
-        .map((term) => ({contains: `%${escapeSizeChartLike(term)}%`}))
+        .map((term) => ({contains: containsLikePattern(term)}))
 }
 
 function escapeSizeChartLike(value: string): string {
     return value.replace(/[\\%_]/g, (character) => `\\${character}`)
+}
+
+function containsLikePattern(term: string): string {
+    return `%${clampLikeEscaped(escapeSizeChartLike(term), D1_MAX_LIKE_PATTERN_BYTES - 2)}%`
+}
+
+function prefixLikePattern(query: string): string {
+    return `${clampLikeEscaped(escapeSizeChartLike(query.toLowerCase()), D1_MAX_LIKE_PATTERN_BYTES - 1)}%`
+}
+
+function clampLikeEscaped(escaped: string, maxBytes: number): string {
+    const encoder = new TextEncoder()
+
+    if (encoder.encode(escaped).length <= maxBytes) {
+        return escaped
+    }
+
+    let result = ''
+    let index = 0
+
+    while (index < escaped.length) {
+        const token = escaped[index] === '\\' ? escaped.slice(index, index + 2) : (escaped[index] ?? '')
+        const candidate = result + token
+
+        if (encoder.encode(candidate).length > maxBytes) {
+            break
+        }
+
+        result = candidate
+        index += token.length
+    }
+
+    return result
 }
 
 function normalizeSizeChartIds(value: string | null | undefined): string[] {

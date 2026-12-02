@@ -182,17 +182,23 @@ async function applyFilters(nextNsfw: boolean, nextUnapproved: boolean, persistU
     currentShowNsfw = nextNsfw
     currentShowUnapproved = nextUnapproved
     try {
-        const refreshed = await reloadFeed()
-        if (refreshed && persistUnapproved) await persistUnapprovedPreference(nextUnapproved)
-        updateMessage = 'New uploads are available.'
+        await reloadFeed()
     } catch (cause) {
         currentShowNsfw = previousNsfw
         currentShowUnapproved = previousUnapproved
         errorMessage = cause instanceof Error ? cause.message : 'Could not update the feed.'
         showError = true
-    } finally {
         loading = false
+        return
     }
+    try {
+        if (persistUnapproved) await persistUnapprovedPreference(nextUnapproved)
+    } catch (cause) {
+        errorMessage = cause instanceof Error ? cause.message : 'Could not save your unapproved media preference.'
+        showError = true
+    }
+    updateMessage = 'New uploads are available.'
+    loading = false
 }
 
 async function refreshFeed(): Promise<void> {
