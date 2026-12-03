@@ -45,6 +45,18 @@ describe('SvelteKit size chart search API', () => {
         expect(response.status).toBe(503)
     })
 
+    it('treats a result set without rows as empty', async () => {
+        const db = {
+            prepare: () => ({
+                bind: () => ({all: async () => ({})}),
+            }),
+        }
+        const response = (await call(search, '?q=fox', {DB: db})) as Response
+
+        expect(response.status).toBe(200)
+        await expect(response.json()).resolves.toMatchObject({items: []})
+    })
+
     it('keeps every LIKE pattern within the D1 50-byte limit', async () => {
         const bound: unknown[][] = []
         const db = {

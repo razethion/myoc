@@ -220,21 +220,7 @@ function clampLikeEscaped(escaped: string, maxBytes: number): string {
 }
 
 function likeEscapeTokens(escaped: string): string[] {
-    const tokens: string[] = []
-    const characters = Array.from(escaped)
-
-    for (let index = 0; index < characters.length; index += 1) {
-        const character = characters[index] ?? ''
-
-        if (character === '\\' && index + 1 < characters.length) {
-            tokens.push(character + (characters[index + 1] ?? ''))
-            index += 1
-        } else {
-            tokens.push(character)
-        }
-    }
-
-    return tokens
+    return Array.from(escaped.matchAll(/\\[\s\S]|[\s\S]/g), (match) => match[0])
 }
 
 function normalizeSizeChartIds(value: string | null | undefined): string[] {

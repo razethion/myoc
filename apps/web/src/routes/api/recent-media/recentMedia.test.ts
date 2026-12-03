@@ -183,6 +183,22 @@ describe('SvelteKit recent media preference API', () => {
         ])
         expect(user?.show_unapproved_media).toBe(0)
     })
+
+    it('stores the allow-unapproved preference', async () => {
+        await seedAuthenticatedUser({id: 'pref-user-4', username: 'pref_user_4', showUnapprovedMedia: false}, 'pref-session-4')
+
+        const response = await callPost('{"showUnapproved": true}', {
+            session: 'pref-session-4',
+            csrf: await createCsrfToken('pref-session-4'),
+        })
+        expect(response.status).toBe(200)
+        await expect(response.json()).resolves.toEqual({ok: true, showUnapproved: true})
+
+        const user = await queryOne<{show_unapproved_media: number}>('SELECT show_unapproved_media FROM users WHERE id = ?', [
+            'pref-user-4',
+        ])
+        expect(user?.show_unapproved_media).toBe(1)
+    })
 })
 
 function brokenDb(): D1Database {
@@ -313,6 +329,72 @@ describe('shared recent feed guards', () => {
             {cursor: page.nextCursor, showNsfw: false, showUnapproved: true},
         )
         expect(state.newCount).toBe(0)
+    })
+
+    it('treats a missing count row as zero new items', async () => {
+        await seedUpload({id: 'count-c', createdAt: '2026-08-25 12:00:00', approved: true})
+        await seedUpload({id: 'count-d', createdAt: '2026-08-25 11:00:00', approved: true})
+
+        const page = await getRecentMediaPage({...feedEnv} as never, {limit: 1, showNsfw: false, showUnapproved: true})
+        expect(page.nextCursor).toBeTruthy()
+
+        const fakeDb = {
+            prepare: () => ({
+                bind: () => ({
+                    first: async () => null,
+                }),
+            }),
+        } as unknown as D1Database
+
+        const state = await getRecentMediaState(
+            {DB: fakeDb, MEDIA_PUBLIC_BASE_URL: feedEnv.MEDIA_PUBLIC_BASE_URL, RECENT_FEED_CURSOR_SECRET: cursorSecret},
+            {cursor: page.nextCursor, showNsfw: false, showUnapproved: true},
+        )
+        expect(state.newCount).toBe(0)
+        expect(state.head).toBeNull()
+    })
+
+    it('clamps missing dimensions and blank uploader initials', () => {
+        const base: RecentMediaRow = {
+            id: 'row-1',
+            user_id: 'u',
+            character_id: 'c',
+            sfw_image_key: 'sfw',
+            sfw_preview_image_key: 'sfw-preview',
+            sfw_preview_content_type: 'image/webp',
+            sfw_preview_animated: 0,
+            sfw_content_type: 'image/png',
+            sfw_width: 0,
+            sfw_height: 0,
+            sfw_preview_width: null,
+            sfw_preview_height: null,
+            sfw_review_status: 'approved',
+            sfw_approved_at: '2026-08-25 12:00:00',
+            nsfw_image_key: null,
+            nsfw_preview_image_key: null,
+            nsfw_preview_content_type: 'image/webp',
+            nsfw_preview_animated: 0,
+            nsfw_content_type: null,
+            nsfw_width: null,
+            nsfw_height: null,
+            nsfw_preview_width: null,
+            nsfw_preview_height: null,
+            nsfw_review_status: 'pending',
+            nsfw_approved_at: null,
+            created_at: '2026-08-25 12:00:00',
+            updated_at: '2026-08-25 12:00:00',
+            character_name: 'Character',
+            character_profile_image_key: 'profile',
+            owner_username: ' ',
+            owner_profile_photo_key: null,
+        }
+
+        const item = recentMediaItemFromRow(base, 'https://media.test', false, true)
+
+        expect(item.width).toBe(1)
+        expect(item.height).toBe(1)
+        expect(item.user.initial).toBe('U')
+        expect(item.user.avatarUrl).toBeNull()
     })
 
     it('refuses rows whose selected variant is missing keys', () => {

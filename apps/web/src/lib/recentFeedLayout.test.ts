@@ -49,6 +49,8 @@ describe('recent feed layout', () => {
         expect(recentRowSizes(10, 4)).toEqual([5, 5])
         expect(recentRowSizes(11, 4)).toEqual([5, 5, 1])
         expect(recentRowSizes(6, 4)).toEqual([5, 1])
+        expect(recentRowSizes(7, 2)).toEqual([4, 3])
+        expect(recentRowSizes(7, 2)).toEqual([4, 3])
     })
 
     it('collapses expanded stacks to one entry and keeps expanded groups flat', () => {
