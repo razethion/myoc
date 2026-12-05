@@ -28,6 +28,12 @@
   "vars": {
     "MEDIA_PUBLIC_BASE_URL": "https://m.myoc.art"
   },
+  "kv_namespaces": [
+    {
+      "binding": "CACHE",
+      "id": "3f4e8c4c7ed648ed9a699a0a67b727a7"
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

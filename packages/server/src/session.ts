@@ -262,3 +262,30 @@ async function sha256Hex(value: string): Promise<string> {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
     return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
+
+export async function isValidCsrfToken(sessionToken: string, csrfToken: string | null): Promise<boolean> {
+    return isValidCsrfTokenValue(await createCsrfToken(sessionToken), csrfToken)
+}
+
+export function isValidCsrfTokenValue(expectedCsrfToken: string, csrfToken: unknown): boolean {
+    return typeof csrfToken === 'string' && timingSafeEqual(expectedCsrfToken, csrfToken)
+}
+
+function timingSafeEqual(left: string, right: string): boolean {
+    const leftBytes = new TextEncoder().encode(left)
+    const rightBytes = new TextEncoder().encode(right)
+
+    if (leftBytes.length !== rightBytes.length) {
+        return false
+    }
+
+    const leftView = new DataView(leftBytes.buffer)
+    const rightView = new DataView(rightBytes.buffer)
+    let mismatch = 0
+
+    for (let index = 0; index < leftBytes.length; index += 1) {
+        mismatch |= leftView.getUint8(index) ^ rightView.getUint8(index)
+    }
+
+    return mismatch === 0
+}
