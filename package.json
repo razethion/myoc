@@ -37,7 +37,7 @@
     "@biomejs/biome": "^2.6.4",
     "@cloudflare/vitest-plugin": "^1.8.0",
     "@tailwindcss/cli": "^4.3.5",
-    "@vitest/coverage-istanbul": "~5.1.0",
+    "@vitest/coverage-istanbul": "~5.1.2",
     "daisyui": "^5.8.3",
     "entities": "^9.0.0",
     "knip": "^6.48.0",
