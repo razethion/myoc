@@ -24,7 +24,7 @@
     "svelte-check": "^4.7.7",
     "typescript": "^6.0.3",
     "vite": "^8.3.5",
-    "wrangler": "^4.148.0"
+    "wrangler": "^4.169.0"
   },
   "imports": {
     "#lib/*": "./src/lib/*"
