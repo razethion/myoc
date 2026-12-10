@@ -34,17 +34,17 @@
     "deploy": "npm run build && npm run deploy --workspace @myoc/backend && npm run deploy --workspace @myoc/web"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.4",
-    "@cloudflare/vitest-plugin": "^1.8.0",
+    "@biomejs/biome": "^2.6.9",
+    "@cloudflare/vitest-plugin": "^1.10.2",
     "@tailwindcss/cli": "^4.3.5",
-    "@vitest/coverage-istanbul": "~5.1.0",
+    "@vitest/coverage-istanbul": "~5.1.2",
     "daisyui": "^5.8.3",
     "entities": "^9.0.0",
-    "knip": "^6.48.0",
-    "tailwindcss": "^4.3.3",
-    "typescript": "^6.0.3",
+    "knip": "^6.50.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
     "vitest": "~5.1.0",
-    "wrangler": "^4.148.0"
+    "wrangler": "^4.170.0"
   },
   "allowScripts": {
     "@parcel/watcher": true,
