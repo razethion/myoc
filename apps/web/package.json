@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "node ../../scripts/sync-web-assets.mjs && node ../../scripts/run-wrangler.mjs types apps/web/worker-configuration.d.ts --config apps/web/wrangler.jsonc && vite build",
-    "typecheck": "node ../../scripts/clean-web-build.mjs && node ../../scripts/run-wrangler.mjs types apps/web/worker-configuration.d.ts --config apps/web/wrangler.jsonc && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "typecheck": "node ../../scripts/clean-web-build.mjs && node ../../scripts/run-wrangler.mjs types apps/web/worker-configuration.d.ts --config apps/web/wrangler.jsonc && svelte-kit sync && svelte-check --tsgo --tsconfig ./tsconfig.json",
     "deploy": "node ../../scripts/run-wrangler.mjs deploy --config apps/web/wrangler.jsonc"
   },
   "dependencies": {
@@ -15,15 +15,16 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@sveltejs/adapter-cloudflare": "^9.0.1",
-    "@sveltejs/kit": "^3.1.1",
-    "@sveltejs/vite-plugin-svelte": "^7.3.2",
+    "@sveltejs/adapter-cloudflare": "^8.0.4",
+    "@sveltejs/kit": "^3.5.2",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.11",
-    "svelte": "^5.60.0",
+    "@typescript/native": "npm:typescript@7.1.1-rc",
+    "svelte": "^5.60.2",
     "svelte-check": "^4.7.9",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.1",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.2",
     "wrangler": "^4.170.0"
   },
   "imports": {

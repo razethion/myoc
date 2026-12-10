@@ -2,13 +2,19 @@ import {cloudflareTest, readD1Migrations} from '@cloudflare/vitest-plugin'
 import {defineConfig} from 'vitest/config'
 
 const runtimeProcess = (globalThis as typeof globalThis & {process?: {env: Record<string, string | undefined>}}).process
-if (runtimeProcess) runtimeProcess.env.WRANGLER_LOG ??= 'error'
+if (runtimeProcess) {
+    runtimeProcess.env.WRANGLER_LOG ??= 'error'
+    runtimeProcess.env.D1_REST_API_TOKEN = 'test-d1-token'
+    runtimeProcess.env.PREVIEW_PROCESSOR_TOKEN = 'test-processor-token'
+    runtimeProcess.env.RECENT_FEED_CURSOR_SECRET = 'test-cursor-secret'
+}
 
 export default defineConfig({
     plugins: [
         cloudflareTest(async () => ({
             main: './apps/backend/src/index.ts',
             miniflare: {
+                compatibilityFlags: ['enable_nodejs_inspector_module'],
                 bindings: {
                     TEST_MIGRATIONS: await readD1Migrations('./apps/backend/migrations'),
                 },

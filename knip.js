@@ -19,6 +19,8 @@ export default {
         'apps/web': {
             entry: ['src/routes/**/+*.{ts,svelte}!'],
             project: ['src/**/*.{ts,svelte,css}!'],
+            // svelte-check resolves this compiler by name when it runs with --tsgo.
+            ignoreDependencies: ['@typescript/native'],
         },
         'packages/contracts': {
             project: ['src/**/*.{ts,css}!'],
