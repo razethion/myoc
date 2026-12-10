@@ -1,26 +1,24 @@
 version: 2
 
+# Dependabot security alerts trigger separate updates when a fix is available.
+multi-ecosystem-groups:
+  weekly-dependencies:
+    schedule:
+      interval: "weekly"
+
 updates:
   - package-ecosystem: "npm"
-    directory: "/"
-    schedule:
-      interval: "weekly"
+    directories:
+      - "/"
+      - "/apps/backend/containers/myoc-docker-sharp"
+    patterns: ["*"]
+    multi-ecosystem-group: "weekly-dependencies"
     cooldown:
       default-days: 7
-    open-pull-requests-limit: 5
-
-  - package-ecosystem: "npm"
-    directory: "/apps/backend/containers/myoc-docker-sharp"
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
-    open-pull-requests-limit: 5
 
   - package-ecosystem: "docker"
     directory: "/apps/backend/containers/myoc-docker-sharp"
-    schedule:
-      interval: "weekly"
+    patterns: ["*"]
+    multi-ecosystem-group: "weekly-dependencies"
     cooldown:
       default-days: 7
-    open-pull-requests-limit: 5
