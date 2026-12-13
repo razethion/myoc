@@ -16,7 +16,10 @@
     "./leaderboard": "./src/leaderboard.ts",
     "./heightChart": "./src/heightChart.ts",
     "./sizeChart": "./src/sizeChart.ts",
-    "./homePage": "./src/homePage.ts"
+    "./homePage": "./src/homePage.ts",
+    "./pageMeta": "./src/pageMeta.ts",
+    "./profilePages": "./src/profilePages.ts",
+    "./profileGallery": "./src/profileGallery.ts"
   },
   "dependencies": {
     "@myoc/contracts": "*",

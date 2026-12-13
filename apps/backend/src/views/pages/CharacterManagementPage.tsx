@@ -5,7 +5,7 @@ import {UploadCenter} from '../components/UploadCenter'
 import {BaseLayout} from '../layouts/BaseLayout'
 import {PROFILE_CROPPER_BROWSER_HELPERS} from '../profileCropperScript'
 
-export type CharacterManagementFolder = {
+type CharacterManagementFolder = {
     id: string
     name: string
     parentFolderId: string | null
@@ -14,7 +14,7 @@ export type CharacterManagementFolder = {
     sortOrder: number
 }
 
-export type CharacterManagementCharacter = {
+type CharacterManagementCharacter = {
     id: string
     name: string
     profileImageKey: string
@@ -23,7 +23,7 @@ export type CharacterManagementCharacter = {
     sortOrder: number
 }
 
-export type CharacterFolderPlacement = {
+type CharacterFolderPlacement = {
     folderId: string
     characterId: string
     sortOrder: number

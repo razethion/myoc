@@ -46,7 +46,7 @@ export type CharacterSettingsMedia = {
     nsfwPreviewHeight: number | null
 }
 
-export type CharacterSettingsGalleryTab = {
+type CharacterSettingsGalleryTab = {
     id: string
     name: string
     rows: {
