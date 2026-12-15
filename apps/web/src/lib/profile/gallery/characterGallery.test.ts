@@ -615,12 +615,15 @@ describe('character gallery controller', () => {
         const sampleImage = required(gallery.images[0], 'image')
         expect(sampleImage.src).toBe('blob:mock-image')
         sampleImage.onload?.()
-        expect(gallery.document.getElementById('lightbox-color-status')?.textContent).toBe('Pick a pixel')
+        const colorStatus = byId(gallery.document, 'lightbox-color-status')
+        expect(colorStatus.textContent).toBe('Pick a pixel')
+
+        dispatchEvent(gallery, viewerElement, 'click', {clientX: -5, clientY: -5})
+        expect(colorStatus.textContent).toBe('Pick inside the image')
 
         dispatchEvent(gallery, viewerElement, 'pointermove', {clientX: 10, clientY: 10})
         dispatchEvent(gallery, viewerElement, 'click', {clientX: 10, clientY: 10})
         const copyColorButton = gallery.document.getElementById('lightbox-color-copy') as HTMLButtonElement
-        const colorStatus = byId(gallery.document, 'lightbox-color-status')
         expect(copyColorButton.dataset.color).toBe('#0C2238')
         expect(copyColorButton.disabled).toBe(false)
 
@@ -745,6 +748,39 @@ describe('character gallery controller', () => {
         pendingDisposed.resolve()
         await Promise.resolve()
         expect(disposedStatus.textContent).toBe('Color selected')
+
+        const cancelled = createHarness({hash: '#tab:Main'})
+        cancelled.start()
+        await openFirstLightbox(cancelled)
+        dispatchEvent(cancelled, byId(cancelled.document, 'lightbox-color-picker'), 'click')
+        const cancelledImage = required(cancelled.images[0], 'image')
+        expect(cancelledImage.src).toBe('blob:mock-image')
+        dispatchEvent(cancelled, byId(cancelled.document, 'lightbox-close'), 'click')
+        expect(cancelledImage.onload).toBeNull()
+        expect(cancelledImage.src).toBe('')
+
+        const canvasError = createHarness({hash: '#tab:Main'})
+        canvasError.start()
+        await openFirstLightbox(canvasError)
+        const sampleContext = required(canvasError.contexts[1], 'canvas context') as {getImageData: ReturnType<typeof vi.fn>}
+        sampleContext.getImageData = vi.fn(() => {
+            throw new Error('tainted canvas')
+        })
+        dispatchEvent(canvasError, byId(canvasError.document, 'lightbox-color-picker'), 'click')
+        required(canvasError.images[0], 'image').onload?.()
+        expect(byId(canvasError.document, 'lightbox-color-status').textContent).toBe('Color sampling unavailable')
+
+        const pickError = createHarness({hash: '#tab:Main'})
+        pickError.start()
+        await openFirstLightbox(pickError)
+        dispatchEvent(pickError, byId(pickError.document, 'lightbox-color-picker'), 'click')
+        required(pickError.images[0], 'image').onload?.()
+        const pickContext = required(pickError.contexts[1], 'canvas context') as {drawImage: ReturnType<typeof vi.fn>}
+        pickContext.drawImage.mockImplementationOnce(() => {
+            throw new Error('draw failed')
+        })
+        dispatchEvent(pickError, byId(pickError.document, 'lightbox-viewer'), 'click', {clientX: 10, clientY: 10})
+        expect(byId(pickError.document, 'lightbox-color-status').textContent).toBe('Color sampling unavailable')
     })
 
     it('handles keyboard, drag, long-press, and context-menu actions with stale action guards', async () => {
@@ -789,7 +825,25 @@ describe('character gallery controller', () => {
 
         dispatchEvent(gallery, media, 'contextmenu', {clientX: 20, clientY: 20})
         dispatchEvent(gallery, query(gallery.document, '[data-gallery-context-action="copy"]'), 'click')
-        await vi.waitFor(() => expect(gallery.clipboard.write).toHaveBeenCalled())
+        await vi.waitFor(() => expect(gallery.clipboard.write).toHaveBeenCalledTimes(1))
+
+        const mimeCases = [
+            ['original.gif', 'image/gif'],
+            ['original.webp', 'image/webp'],
+            ['original.avif', 'image/avif'],
+            ['original.png', 'image/png'],
+        ]
+        let copyCalls = 1
+        for (const [filename, mimeType] of mimeCases) {
+            image.dataset.originalUrl = `https://media.test/characters/u/c/media/media-1/sfw/${filename}`
+            copyCalls += 1
+            dispatchEvent(gallery, media, 'contextmenu', {clientX: 20, clientY: 20})
+            dispatchEvent(gallery, query(gallery.document, '[data-gallery-context-action="copy"]'), 'click')
+            await vi.waitFor(() => expect(gallery.clipboard.write).toHaveBeenCalledTimes(copyCalls))
+            const writeCalls = gallery.clipboard.write.mock.calls as unknown as Array<[Array<{items: Record<string, Blob>}>]>
+            const item = required(writeCalls.at(-1)?.[0]?.[0], 'clipboard item')
+            expect(Object.keys(item.items)).toEqual([mimeType])
+        }
 
         dispatchEvent(gallery, media, 'contextmenu', {clientX: 20, clientY: 20})
         dispatchEvent(gallery, gallery.document.body, 'pointerdown')
@@ -805,6 +859,14 @@ describe('character gallery controller', () => {
         dispatchEvent(gallery, media, 'pointercancel', {pointerType: 'touch'})
         dispatchEvent(gallery, media, 'click', {shiftKey: true})
         expect(menu.hidden).toBe(true)
+
+        gallery.window.ClipboardItem = undefined
+        image.dataset.originalUrl = 'https://media.test/characters/u/c/media/media-1/sfw/fallback.webp'
+        dispatchEvent(gallery, media, 'contextmenu', {clientX: 20, clientY: 20})
+        dispatchEvent(gallery, query(gallery.document, '[data-gallery-context-action="copy"]'), 'click')
+        await vi.waitFor(() =>
+            expect(gallery.clipboard.writeText).toHaveBeenCalledWith('https://media.test/characters/u/c/media/media-1/sfw/fallback.webp'),
+        )
     })
 
     it('handles request reuse, retries, errors, bodyless responses, cancellation, and disposal', async () => {
@@ -824,6 +886,11 @@ describe('character gallery controller', () => {
         expect(gallery.fetchMock).toHaveBeenCalledTimes(1)
         resolveFetch?.(createResponse([new Uint8Array([1, 2, 3, 4])]))
         await vi.waitFor(() => expect(gallery.viewers()).toHaveLength(1))
+        const firstViewer = required(gallery.viewers()[0], 'viewer')
+        const secondImage = gallery.document.querySelectorAll('[data-gallery-tab-panel="Main"] .gallery-image')[1] as HTMLElement
+        dispatchEvent(gallery, required(secondImage.closest('.gallery-media'), 'gallery media'), 'click')
+        await vi.waitFor(() => expect(gallery.viewers()).toHaveLength(2))
+        expect(firstViewer.destroy).toHaveBeenCalled()
         dispatchEvent(gallery, byId(gallery.document, 'lightbox-close'), 'click')
 
         const bodyless = createHarness({hash: '#tab=Main'})
@@ -886,13 +953,17 @@ describe('character gallery controller', () => {
         dispatchEvent(gallery, image, 'error')
         expect(image.closest('.gallery-media')?.classList.contains('image-loading')).toBe(false)
 
+        dispatchEvent(gallery, image, 'load')
+        expect(image.dataset.imageRetryCount).toBeUndefined()
+        expect(image.closest('.gallery-media')?.classList.contains('image-loading')).toBe(false)
+
         image.dataset.sourceVersion = '1'
         dispatchEvent(gallery, image, 'error')
         image.dataset.sourceVersion = '3'
         dispatchEvent(gallery, image, 'error')
 
         const nsfwMedia = gallery.document.querySelector('[data-nsfw-toggle-target="true"]') as HTMLElement
-        nsfwMedia.dataset.safePreviewUrl = 'https://media.test/preview-1.webp'
+        nsfwMedia.dataset.safePreviewUrl = 'https://media.test/nsfw-preview.webp'
         dispatchEvent(gallery, query(gallery.document, '[data-display-nsfw-media]'), 'click')
         dispatchEvent(gallery, query(gallery.document, '[data-display-nsfw-media]'), 'click')
         Object.defineProperty(image, 'complete', {configurable: true, value: true, writable: true})
@@ -908,6 +979,29 @@ describe('character gallery controller', () => {
         const noBookmarkMedia = noBookmarkImage.closest('.gallery-media') as HTMLElement
         dispatchEvent(missingLightbox, noBookmarkMedia, 'click')
         await vi.waitFor(() => expect(missingLightbox.fetchMock).toHaveBeenCalled())
+        missingLightbox.dispose?.()
+        missingLightbox.dispose = null
+
+        const derivedBookmark = createHarness({hash: '#tab:Main'})
+        derivedBookmark.start()
+        const derivedImage = derivedBookmark.document.querySelector('[data-gallery-tab-panel="Main"] .gallery-image') as HTMLElement
+        derivedImage.removeAttribute('data-bookmark-id')
+        derivedImage.dataset.originalUrl = 'https://media.test/characters/u/c/media/media-2/sfw/original.jpg'
+        dispatchEvent(derivedBookmark, required(derivedImage.closest('.gallery-media'), 'gallery media'), 'click')
+        await vi.waitFor(() => expect(derivedBookmark.viewers()).toHaveLength(1))
+        expect((derivedBookmark.document.getElementById('gallery-lightbox') as HTMLElement).dataset.bookmarkId).toBe('media-2:sfw')
+
+        const dimensions = createHarness({hash: '#tab:Main'})
+        dimensions.start()
+        const dimensionImage = dimensions.document.querySelector('[data-gallery-tab-panel="Main"] .gallery-image') as HTMLElement
+        dimensionImage.removeAttribute('width')
+        dimensionImage.removeAttribute('height')
+        Object.defineProperty(dimensionImage, 'naturalWidth', {configurable: true, value: 0, writable: true})
+        Object.defineProperty(dimensionImage, 'naturalHeight', {configurable: true, value: 0, writable: true})
+        dispatchEvent(dimensions, required(dimensionImage.closest('.gallery-media'), 'gallery media'), 'click')
+        await vi.waitFor(() => expect(dimensions.viewers()).toHaveLength(1))
+        expect(byId(dimensions.document, 'lightbox-viewer').dataset.imageWidth).toBe('1')
+        expect(byId(dimensions.document, 'lightbox-viewer').dataset.imageHeight).toBe('1')
 
         const invalidUrl = createHarness({hash: '#tab:Main', includeLightbox: false})
         invalidUrl.start()
@@ -916,6 +1010,8 @@ describe('character gallery controller', () => {
         invalidImage.dataset.originalUrl = 'http://['
         dispatchEvent(invalidUrl, required(invalidImage.closest('.gallery-media'), 'gallery media'), 'click')
         await vi.waitFor(() => expect(invalidUrl.fetchMock).toHaveBeenCalled())
+        invalidUrl.dispose?.()
+        invalidUrl.dispose = null
 
         const noToggle = createHarness({hash: '', allowNsfwToggle: false})
         noToggle.start()
@@ -945,10 +1041,19 @@ describe('character gallery controller', () => {
         missingImage.start()
         expect((missingImage.document.querySelector('[data-gallery-fullscreen-loader]') as HTMLElement | null)?.hidden).toBe(true)
 
-        const fallbackTab = createHarness({hash: '#tab=Main'})
+        const hiddenBookmark = createHarness({hash: '#tab:Main'})
+        hiddenBookmark.start()
+        const hiddenImage = hiddenBookmark.document.querySelector('[data-gallery-tab-panel="Main"] .gallery-image') as HTMLElement
+        hiddenImage.dataset.nsfwHidden = 'true'
+        hiddenBookmark.locations.hash = '#image=media-1%3Asfw'
+        dispatchEvent(hiddenBookmark, hiddenBookmark.window, 'hashchange')
+        expect(query(hiddenBookmark.document, '[data-gallery-fullscreen-loader]').hidden).toBe(true)
+
+        const fallbackTab = createHarness({hash: '#zoom=2'})
         fallbackTab.start()
         for (const input of fallbackTab.document.querySelectorAll('input[name="gallery-sort"]')) {
             ;(input as HTMLInputElement).checked = false
+            input.removeAttribute('checked')
         }
         query(fallbackTab.document, '[data-gallery-tab-panel="Concept Art"]').hidden = true
         query(fallbackTab.document, '[data-gallery-tab-panel="Main"]').hidden = false
