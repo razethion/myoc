@@ -67,7 +67,11 @@
                 var oldUrl = location.pathname + location.search + location.hash
                 var hash = buildHash(viewerParams, preserved)
                 var url = location.pathname + location.search + (hash ? '#' + hash : '')
-                history.replaceState({}, '', url)
+                if (typeof options.replaceState === 'function') {
+                    options.replaceState(url)
+                } else {
+                    history.replaceState(history.state ?? {}, '', url)
+                }
                 if (url !== oldUrl) {
                     self.raiseEvent('bookmark-url-change', {url: location.href})
                 }

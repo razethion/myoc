@@ -1,3 +1,5 @@
+import {chunkGalleryItems, shouldForceGalleryRowFullWidth} from './profileGallery'
+
 export type ProfilePageUser = {
     id: string
     username: string
@@ -120,7 +122,7 @@ export async function getProfileSocialLinks(db: D1Database, userId: string): Pro
         .bind(userId)
         .all<ProfileSocialLink>()
 
-    return result.results ?? []
+    return result.results
 }
 
 export async function getProfileFolders(db: D1Database, userId: string): Promise<ProfileFolder[]> {
@@ -140,7 +142,7 @@ export async function getProfileFolders(db: D1Database, userId: string): Promise
             sort_order: number
         }>()
 
-    return (result.results ?? []).map((folder) => ({
+    return result.results.map((folder) => ({
         id: folder.id,
         name: folder.name,
         parentFolderId: folder.parent_folder_id,
@@ -167,7 +169,7 @@ export async function getProfileCharacters(db: D1Database, userId: string): Prom
             sort_order: number
         }>()
 
-    return (result.results ?? []).map((character) => ({
+    return result.results.map((character) => ({
         id: character.id,
         name: character.name,
         profileImageKey: character.profile_image_key,
@@ -200,7 +202,7 @@ export async function getProfileFolderPlacements(db: D1Database, userId: string)
             sort_order: number
         }>()
 
-    return (result.results ?? []).map((placement) => ({
+    return result.results.map((placement) => ({
         folderId: placement.folder_id,
         characterId: placement.character_id,
         sortOrder: placement.sort_order,
@@ -228,7 +230,7 @@ export async function getProfileCharacter(db: D1Database, userId: string, charac
             user_id: string
             name: string
             profile_image_key: string
-            description: string | null
+            description: string
             has_height_chart: number
         }>()
 
@@ -241,7 +243,7 @@ export async function getProfileCharacter(db: D1Database, userId: string, charac
         userId: character.user_id,
         name: character.name,
         profileImageKey: character.profile_image_key,
-        description: character.description ?? '',
+        description: character.description,
         hasHeightChart: character.has_height_chart === 1,
     }
 }
@@ -304,7 +306,7 @@ export async function getProfileMedia(db: D1Database, userId: string, characterI
             nsfw_preview_height: number | null
         }>()
 
-    return (result.results ?? []).map((media) => ({
+    return result.results.map((media) => ({
         id: media.id,
         sfwImageKey: media.sfw_image_key,
         nsfwImageKey: media.nsfw_image_key,
@@ -375,7 +377,7 @@ export async function getProfileGalleryTabs(db: D1Database, userId: string, char
 
     const rowsByTab = new Map<string, ProfileGalleryTab['rows']>()
 
-    for (const row of rowResult.results ?? []) {
+    for (const row of rowResult.results) {
         const tabRows = rowsByTab.get(row.tab_id) ?? []
         let tabRow = tabRows.find((candidate) => candidate.id === row.row_id)
 
@@ -394,7 +396,7 @@ export async function getProfileGalleryTabs(db: D1Database, userId: string, char
         }
     }
 
-    return (tabResult.results ?? []).map((tab) => ({
+    return tabResult.results.map((tab) => ({
         id: tab.id,
         name: tab.name,
         rows: normalizeGalleryRowFullWidths(splitOversizedGalleryRows(rowsByTab.get(tab.id) ?? [])),
@@ -449,30 +451,6 @@ export function profileRedirectUrl(username: string, rawPath = ''): string {
         .join('/')
 
     return suffix ? `${userProfileUrl(username)}/${suffix}` : userProfileUrl(username)
-}
-
-const GALLERY_MAX_IMAGES_PER_ROW = 5
-
-function chunkGalleryItems<T>(items: T[], maxItemsPerRow = GALLERY_MAX_IMAGES_PER_ROW): T[][] {
-    if (items.length === 0) {
-        return []
-    }
-
-    const chunks: T[][] = []
-
-    for (let index = 0; index < items.length; index += maxItemsPerRow) {
-        chunks.push(items.slice(index, index + maxItemsPerRow))
-    }
-
-    return chunks
-}
-
-function shouldForceGalleryRowFullWidth(
-    row: {mediaIds: readonly unknown[]; forceFullWidth?: boolean},
-    rowIndex: number,
-    rowCount: number,
-): boolean {
-    return row.mediaIds.length === 1 && (rowIndex < rowCount - 1 || row.forceFullWidth === true)
 }
 
 function splitOversizedGalleryRows(rows: ProfileGalleryTab['rows']): ProfileGalleryTab['rows'] {

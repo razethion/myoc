@@ -2,6 +2,7 @@
 import {absoluteUrl} from '@myoc/server/pageMeta'
 import {displayMediaFor, type GalleryVisualRow, galleryTabsForPage, visualRowsForTab} from '@myoc/server/profileGallery'
 import {userProfileUrl} from '@myoc/server/profilePages'
+import {serializeJsonForHtmlScript} from '@myoc/server/scriptJson'
 import {browser} from '$app/env'
 import type {ProfileCharacterData} from '../server/profileData'
 import CharacterGalleryChrome from './CharacterGalleryChrome.svelte'
@@ -21,7 +22,7 @@ const canonicalUrl = $derived(
     absoluteUrl(data.siteUrl, `${userProfileUrl(data.profileUser.username)}/${encodeURIComponent(data.character.name)}`),
 )
 const imageAlt = $derived(`${data.character.name} thumbnail`)
-const jsonLd = $derived(JSON.stringify(data.structuredData))
+const jsonLd = $derived(serializeJsonForHtmlScript(data.structuredData))
 const sizeChartHref = $derived(sizeChartUrlForCharacter(data.character.id))
 
 function displayGalleryTabName(name: string): string {
@@ -61,30 +62,36 @@ function rowsForTab(tab: (typeof tabs)[number]): GalleryVisualRow[] {
 }
 
 $effect(() => {
-    if (!browser) {
+    if (!browser || !data.character.id) {
         return
     }
 
     let disposed = false
+    let disposeGallery: (() => void) | undefined
 
-    loadOpenseadragon()
-        .then(() => {
-            if (disposed) {
-                return
-            }
+    async function initializeGallery() {
+        try {
+            await loadOpenseadragon()
+        } catch {
+            // The core gallery still works without the zoom viewer library.
+        }
 
-            initCharacterGallery({
-                allowNsfwToggle: data.allowNsfwToggle,
-                defaultTabName,
-                persistNsfwTogglePreference: !data.signedIn,
-            })
+        if (disposed) {
+            return
+        }
+
+        disposeGallery = initCharacterGallery({
+            allowNsfwToggle: data.allowNsfwToggle,
+            defaultTabName,
+            persistNsfwTogglePreference: !data.signedIn,
         })
-        .catch(() => {
-            // The gallery keeps its static presentation when the viewer library cannot load.
-        })
+    }
+
+    void initializeGallery()
 
     return () => {
         disposed = true
+        disposeGallery?.()
     }
 })
 </script>

@@ -22,13 +22,23 @@ function loadScript(src: string): Promise<void> {
 
         const script = existing ?? document.createElement('script')
 
-        script.addEventListener('load', () => {
+        function cleanup() {
+            script.removeEventListener('load', handleLoad)
+            script.removeEventListener('error', handleError)
+        }
+        function handleLoad() {
+            cleanup()
             script.dataset.loaded = 'true'
             resolve()
-        })
-        script.addEventListener('error', () => {
+        }
+        function handleError() {
+            cleanup()
+            script.remove()
             reject(new Error(`Unable to load ${src}`))
-        })
+        }
+
+        script.addEventListener('load', handleLoad)
+        script.addEventListener('error', handleError)
 
         if (!existing) {
             script.src = src

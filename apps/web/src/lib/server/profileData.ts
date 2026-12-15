@@ -114,7 +114,7 @@ export async function loadProfilePageData(
     const mediaBaseUrl = env.MEDIA_PUBLIC_BASE_URL
     const currentUser = options.currentUser
     const signedIn = Boolean(currentUser)
-    const guestInitial = profileUser.username.trim().charAt(0).toUpperCase() || 'R'
+    const guestInitial = profileUser.username.trim().charAt(0).toUpperCase()
 
     if (pathSegments.length === 1) {
         const character = await getProfileCharacter(db, profileUser.id, pathSegments[0] as string)

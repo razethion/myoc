@@ -25,6 +25,7 @@ import {
     profileRedirectUrl,
     userProfileUrl,
 } from '@myoc/server/profilePages'
+import {serializeJsonForHtmlScript} from '@myoc/server/scriptJson'
 import {describe, expect, it} from 'vitest'
 
 const character = {id: 'char-1', userId: 'user-1'}
@@ -72,6 +73,12 @@ describe('pageMeta helpers', () => {
         expect(compactDescription('   ', 'fallback text')).toBe('fallback text')
     })
 
+    it('truncates long descriptions without trailing whitespace before the ellipsis', () => {
+        const description = compactDescription(`${'a'.repeat(156)}   tail`, 'fallback')
+
+        expect(description).toBe(`${'a'.repeat(156)}...`)
+    })
+
     it('formats counts with thousands separators', () => {
         expect(formatCount(1234567)).toBe('1,234,567')
     })
@@ -104,6 +111,16 @@ describe('profile path helpers', () => {
 
     it('re-encodes decoded path segments in redirect urls', () => {
         expect(profileRedirectUrl('demo', 'Main%20Characters')).toBe('/u/demo/Main%20Characters')
+        expect(profileRedirectUrl('demo', 'Main%20Characters/RAZETH')).toBe('/u/demo/Main%20Characters/RAZETH')
+    })
+
+    it('escapes JSON for HTML script elements', () => {
+        const value = {text: '</scr' + 'ipt><style>body{display:none}</style>&>\u2028\u2029'}
+
+        const serialized = serializeJsonForHtmlScript(value)
+
+        expect(serialized).not.toMatch(/[<>&\u2028\u2029]/u)
+        expect(JSON.parse(serialized)).toEqual(value)
     })
 
     it('matches folders by name along the parent chain', () => {
@@ -220,6 +237,31 @@ describe('gallery display media', () => {
 
     it('returns no NSFW variant when the media has no NSFW image', () => {
         expect(createNsfwDisplayVariant(media(), character, mediaBaseUrl)).toBeNull()
+    })
+
+    it('skips the NSFW preview for animated sources that are not marked animated', () => {
+        const variant = createNsfwDisplayVariant(
+            media({nsfwContentType: 'image/gif', nsfwImageKey: 'media-1-nsfw', nsfwPreviewImageKey: 'media-1-nsfw-preview'}),
+            character,
+            mediaBaseUrl,
+        )
+
+        expect(variant?.displayPreviewUrl).toBeNull()
+    })
+
+    it('keeps the NSFW preview for animated sources marked animated', () => {
+        const variant = createNsfwDisplayVariant(
+            media({
+                nsfwContentType: 'image/gif',
+                nsfwImageKey: 'media-1-nsfw',
+                nsfwPreviewAnimated: true,
+                nsfwPreviewImageKey: 'media-1-nsfw-preview',
+            }),
+            character,
+            mediaBaseUrl,
+        )
+
+        expect(variant?.displayPreviewUrl).toContain('/nsfw/preview/media-1-nsfw-preview.webp')
     })
 
     it('selects the NSFW variant only when the viewer shows NSFW media', () => {

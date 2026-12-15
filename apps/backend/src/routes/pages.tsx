@@ -748,7 +748,7 @@ async function getUserSocialLinks(db: D1Database, userId: string): Promise<UserS
         .bind(userId)
         .all<UserSocialLink>()
 
-    return result.results ?? []
+    return result.results
 }
 
 function getToyhouseUsernameQuery(value: string): string {

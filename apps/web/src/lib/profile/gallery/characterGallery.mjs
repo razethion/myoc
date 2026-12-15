@@ -1,9 +1,15 @@
-// @ts-nocheck -- verbatim client gallery script migrated from the Hono view
+// @ts-nocheck -- client gallery controller migrated from the Hono view
+import {goto} from '$app/navigation'
+import {page} from '$app/state'
+
 export function initCharacterGallery(options) {
     const defaultTabName = options.defaultTabName
     const allowNsfwToggle = options.allowNsfwToggle
     const persistNsfwTogglePreference = options.persistNsfwTogglePreference
     const guestNsfwStorageKey = 'myoc:guest-display-nsfw-media'
+    const galleryListenerController = new AbortController()
+    let galleryDisposed = false
+    let galleryHistoryUpdate = Promise.resolve()
     const galleryImageMaxRetries = 3
     const galleryOriginalMaxRetries = 3
     const galleryOriginalIdleTimeout = 30000
@@ -21,14 +27,20 @@ export function initCharacterGallery(options) {
     let gallerySuppressNextCloseBookmarkReset = false
     let galleryContextMenuImage = null
     let galleryContextMenuLongPressTimer = 0
+    function addGalleryEventListener(target, type, listener, options) {
+        if (!target) return
+        const listenerOptions = typeof options === 'boolean' ? {capture: options} : {...(options || {})}
+        target.addEventListener(type, listener, {...listenerOptions, signal: galleryListenerController.signal})
+    }
+
     const galleryColorSampleCanvas = document.createElement('canvas')
     galleryColorSampleCanvas.width = 1
     galleryColorSampleCanvas.height = 1
 
     function openLightbox(image, original, options = {}) {
-        if (!original?.src) return
+        if (galleryDisposed || !original?.src) return
         const actionId = options.originalActionId || 0
-        const isCurrentAction = () => !actionId || isGalleryOriginalActionActive(actionId)
+        const isCurrentAction = () => !galleryDisposed && (!actionId || isGalleryOriginalActionActive(actionId))
         const objectUrlOwner = original.objectUrlOwner
         const lightbox = document.getElementById('gallery-lightbox')
         const lightboxTitle = document.getElementById('lightbox-title')
@@ -93,7 +105,7 @@ export function initCharacterGallery(options) {
     }
 
     function createLightboxViewer(src, width, height, sourceUrl = src, requestId = galleryLightboxRequestId, actionId = 0) {
-        if (requestId !== galleryLightboxRequestId || (actionId && !isGalleryOriginalActionActive(actionId))) return
+        if (galleryDisposed || requestId !== galleryLightboxRequestId || (actionId && !isGalleryOriginalActionActive(actionId))) return
         closeLightboxViewer({preserveObjectUrl: true, resetBookmark: false})
 
         const viewerElement = document.getElementById('lightbox-viewer')
@@ -163,6 +175,7 @@ export function initCharacterGallery(options) {
 
         galleryLightboxViewer = viewer
         const isCurrentViewer = () =>
+            !galleryDisposed &&
             galleryLightboxViewer === viewer &&
             requestId === galleryLightboxRequestId &&
             (!actionId || isGalleryOriginalActionActive(actionId))
@@ -199,6 +212,7 @@ export function initCharacterGallery(options) {
                     image: galleryCurrentLightboxBookmarkId,
                 }),
                 requiredHashParam: 'image',
+                replaceState: (url) => updateGalleryHistory(url, 'replace'),
             })
         }
 
@@ -294,15 +308,15 @@ export function initCharacterGallery(options) {
         if (!lightbox || lightbox.dataset.controlsBound === 'true') return
         lightbox.dataset.controlsBound = 'true'
 
-        zoomInButton?.addEventListener('click', () => zoomLightbox(1.35))
-        zoomOutButton?.addEventListener('click', () => zoomLightbox(0.74))
-        resetButton?.addEventListener('click', () => {
+        addGalleryEventListener(zoomInButton, 'click', () => zoomLightbox(1.35))
+        addGalleryEventListener(zoomOutButton, 'click', () => zoomLightbox(0.74))
+        addGalleryEventListener(resetButton, 'click', () => {
             if (galleryLightboxViewer) galleryLightboxViewer.viewport.goHome()
         })
-        colorButton?.addEventListener('click', () => setLightboxColorPicking(!galleryLightboxColorPicking))
-        copyColorButton?.addEventListener('click', () => copyLightboxPickedColor())
-        closeButton?.addEventListener('click', () => lightbox.close())
-        lightbox.addEventListener('close', () => {
+        addGalleryEventListener(colorButton, 'click', () => setLightboxColorPicking(!galleryLightboxColorPicking))
+        addGalleryEventListener(copyColorButton, 'click', () => copyLightboxPickedColor())
+        addGalleryEventListener(closeButton, 'click', () => lightbox.close())
+        addGalleryEventListener(lightbox, 'close', () => {
             galleryLightboxRequestId += 1
             const shouldUpdateHistory = !gallerySuppressNextCloseBookmarkReset
             gallerySuppressNextCloseBookmarkReset = false
@@ -314,7 +328,8 @@ export function initCharacterGallery(options) {
             setGalleryFullscreenLoaderVisible(false)
         })
 
-        viewerElement?.addEventListener(
+        addGalleryEventListener(
+            viewerElement,
             'pointermove',
             (event) => {
                 if (!galleryLightboxColorPicking) return
@@ -324,7 +339,8 @@ export function initCharacterGallery(options) {
             },
             {capture: true},
         )
-        viewerElement?.addEventListener(
+        addGalleryEventListener(
+            viewerElement,
             'click',
             (event) => {
                 if (!galleryLightboxColorPicking) return
@@ -586,7 +602,7 @@ export function initCharacterGallery(options) {
         let extension = 'png'
         try {
             const path = new URL(src, window.location.href).pathname
-            const match = path.match(/\\.([a-z0-9]+)$/i)
+            const match = path.match(/\.([a-z0-9]+)$/i)
             if (match) extension = match[1].toLowerCase()
         } catch {}
 
@@ -654,9 +670,19 @@ export function initCharacterGallery(options) {
 
         const url = window.location.pathname + window.location.search + buildGalleryBookmarkHash(next)
         if (url !== window.location.pathname + window.location.search + window.location.hash) {
-            const mode = options.mode === 'push' ? 'pushState' : 'replaceState'
-            history[mode](null, '', url)
+            updateGalleryHistory(url, options.mode === 'push' ? 'push' : 'replace')
         }
+    }
+
+    function updateGalleryHistory(url, mode) {
+        if (galleryDisposed) return
+        galleryHistoryUpdate = galleryHistoryUpdate
+            .catch(() => {})
+            .then(() => {
+                if (galleryDisposed) return
+                return goto(url, {replace: mode === 'replace', shallow: true, state: page.state})
+            })
+            .catch(() => {})
     }
 
     function getActiveGalleryTabName() {
@@ -727,7 +753,7 @@ export function initCharacterGallery(options) {
         })
         if (!window.location.hash && initialSort) updateGalleryBookmarkHash({tab: initialSort})
         sortInputs.forEach((input) => {
-            input.addEventListener('change', () => {
+            addGalleryEventListener(input, 'change', () => {
                 if (!input.checked) return
                 showGalleryTab(input.value)
                 updateGalleryBookmarkHash({tab: input.value, image: null, zoom: null, x: null, y: null})
@@ -742,7 +768,7 @@ export function initCharacterGallery(options) {
             if (interactionTarget.dataset.lightboxBound === 'true') return
             interactionTarget.dataset.lightboxBound = 'true'
             updateGalleryImageOpenState(image)
-            interactionTarget.addEventListener('click', (event) => {
+            addGalleryEventListener(interactionTarget, 'click', (event) => {
                 if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
                     event.preventDefault()
                     return
@@ -753,17 +779,17 @@ export function initCharacterGallery(options) {
                 }
                 requestGalleryImageAction(image, 'open')
             })
-            interactionTarget.addEventListener('keydown', (event) => {
+            addGalleryEventListener(interactionTarget, 'keydown', (event) => {
                 if (event.key !== 'Enter' && event.key !== ' ') return
                 event.preventDefault()
                 requestGalleryImageAction(image, 'open')
             })
-            interactionTarget.addEventListener('contextmenu', (event) => {
+            addGalleryEventListener(interactionTarget, 'contextmenu', (event) => {
                 event.preventDefault()
                 clearGalleryLongPressTimer()
                 showGalleryContextMenu(image, event.clientX, event.clientY)
             })
-            interactionTarget.addEventListener('dragstart', (event) => event.preventDefault())
+            addGalleryEventListener(interactionTarget, 'dragstart', (event) => event.preventDefault())
             bindGalleryLongPress(interactionTarget, image)
         })
     }
@@ -877,8 +903,8 @@ export function initCharacterGallery(options) {
 
     function initGalleryBookmarkOpening() {
         openBookmarkedGalleryImageFromHash()
-        window.addEventListener('hashchange', openBookmarkedGalleryImageFromHash)
-        window.addEventListener('popstate', openBookmarkedGalleryImageFromHash)
+        addGalleryEventListener(window, 'hashchange', openBookmarkedGalleryImageFromHash)
+        addGalleryEventListener(window, 'popstate', openBookmarkedGalleryImageFromHash)
     }
 
     function getGalleryOriginalUrl(image) {
@@ -892,7 +918,7 @@ export function initCharacterGallery(options) {
     }
 
     function isGalleryOriginalActionActive(actionId) {
-        return actionId === galleryActiveOriginalActionId
+        return !galleryDisposed && actionId === galleryActiveOriginalActionId
     }
 
     function getGalleryImageDimensions(image) {
@@ -942,7 +968,7 @@ export function initCharacterGallery(options) {
         let startX = 0
         let startY = 0
 
-        interactionTarget.addEventListener('pointerdown', (event) => {
+        addGalleryEventListener(interactionTarget, 'pointerdown', (event) => {
             if (event.pointerType !== 'touch') return
             clearGalleryLongPressTimer()
             delete image.dataset.longPressTriggered
@@ -954,14 +980,14 @@ export function initCharacterGallery(options) {
                 showGalleryContextMenu(image, event.clientX, event.clientY)
             }, 600)
         })
-        interactionTarget.addEventListener('pointermove', (event) => {
+        addGalleryEventListener(interactionTarget, 'pointermove', (event) => {
             if (event.pointerType !== 'touch') return
             if (Math.hypot(event.clientX - startX, event.clientY - startY) > 10) {
                 clearGalleryLongPressTimer()
             }
         })
-        interactionTarget.addEventListener('pointerup', clearGalleryLongPressTimer)
-        interactionTarget.addEventListener('pointercancel', clearGalleryLongPressTimer)
+        addGalleryEventListener(interactionTarget, 'pointerup', clearGalleryLongPressTimer)
+        addGalleryEventListener(interactionTarget, 'pointercancel', clearGalleryLongPressTimer)
     }
 
     function hideGalleryContextMenu() {
@@ -984,7 +1010,7 @@ export function initCharacterGallery(options) {
         menu.style.top = '0px'
 
         window.requestAnimationFrame(() => {
-            if (galleryContextMenuImage !== image) return
+            if (galleryDisposed || galleryContextMenuImage !== image) return
             const margin = 8
             const left = Math.min(Math.max(margin, clientX), window.innerWidth - menu.offsetWidth - margin)
             const top = Math.min(Math.max(margin, clientY), window.innerHeight - menu.offsetHeight - margin)
@@ -1001,7 +1027,7 @@ export function initCharacterGallery(options) {
         menu.dataset.bound = 'true'
 
         menu.querySelectorAll('[data-gallery-context-action]').forEach((button) => {
-            button.addEventListener('click', () => {
+            addGalleryEventListener(button, 'click', () => {
                 const image = galleryContextMenuImage
                 const action = button.dataset.galleryContextAction
                 hideGalleryContextMenu()
@@ -1015,13 +1041,13 @@ export function initCharacterGallery(options) {
                 requestGalleryImageAction(image, action)
             })
         })
-        document.addEventListener('pointerdown', (event) => {
+        addGalleryEventListener(document, 'pointerdown', (event) => {
             if (!menu.contains(event.target)) hideGalleryContextMenu()
         })
-        document.addEventListener('keydown', (event) => {
+        addGalleryEventListener(document, 'keydown', (event) => {
             if (event.key === 'Escape') hideGalleryContextMenu()
         })
-        document.addEventListener('scroll', hideGalleryContextMenu, true)
+        addGalleryEventListener(document, 'scroll', hideGalleryContextMenu, true)
     }
 
     function loadGalleryOriginalImage(image, onLoad, onError, actionId) {
@@ -1209,7 +1235,7 @@ export function initCharacterGallery(options) {
     }
 
     function requestGalleryImageAction(image, action, options = {}) {
-        if (image.dataset.nsfwHidden === 'true' || !getGalleryOriginalUrl(image)) {
+        if (galleryDisposed || image.dataset.nsfwHidden === 'true' || !getGalleryOriginalUrl(image)) {
             if (options.showBookmarkLoader) setGalleryFullscreenLoaderVisible(false)
             return
         }
@@ -1345,8 +1371,8 @@ export function initCharacterGallery(options) {
             }
             image.dataset.loadingBound = 'true'
             resetGalleryImageRetry(image, image.currentSrc || image.src)
-            image.addEventListener('load', () => finishGalleryImageLoad(image))
-            image.addEventListener('error', () => retryGalleryImageLoad(image))
+            addGalleryEventListener(image, 'load', () => finishGalleryImageLoad(image))
+            addGalleryEventListener(image, 'error', () => retryGalleryImageLoad(image))
             refreshGalleryImageLoading(image)
         })
     }
@@ -1459,7 +1485,7 @@ export function initCharacterGallery(options) {
         if (buttons.length === 0) return
 
         buttons.forEach((button) => {
-            button.addEventListener('click', () => {
+            addGalleryEventListener(button, 'click', () => {
                 const shouldDisplay = button.dataset.displayNsfwMedia !== 'true'
                 if (persistNsfwTogglePreference) {
                     try {
@@ -1491,4 +1517,24 @@ export function initCharacterGallery(options) {
     showGalleryTab(initialGalleryTabName)
     initNsfwToggle()
     initGalleryBookmarkOpening()
+
+    return function disposeCharacterGallery() {
+        if (galleryDisposed) return
+        galleryDisposed = true
+        galleryActiveOriginalActionId = 0
+        galleryLightboxRequestId += 1
+        galleryListenerController.abort()
+        clearGalleryLongPressTimer()
+        cancelLightboxColorSampler()
+        galleryColorSampleImage = null
+        galleryColorSampleSrc = ''
+        hideGalleryContextMenu()
+        closeLightboxViewer({resetBookmark: false, updateHistory: false})
+        document.querySelectorAll('.gallery-image').forEach((image) => {
+            const request = image.galleryOriginalRequest
+            request?.cancel()
+            if (image.galleryOriginalRequest === request) delete image.galleryOriginalRequest
+        })
+        setGalleryFullscreenLoaderVisible(false)
+    }
 }

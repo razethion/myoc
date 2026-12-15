@@ -2,12 +2,14 @@
 import {characterFolderImageUrl, characterProfileImageUrl} from '@myoc/server/media'
 import {absoluteUrl, profileSocialImageAlt, profileSocialImageUrl} from '@myoc/server/pageMeta'
 import {folderUrl, type ProfileCharacter, type ProfileFolder, userProfileUrl} from '@myoc/server/profilePages'
+import {serializeJsonForHtmlScript} from '@myoc/server/scriptJson'
 import type {ProfileOverviewData} from '../server/profileData'
 
 let {data}: {data: ProfileOverviewData} = $props()
 
 const profileUrl = $derived(userProfileUrl(data.profileUser.username))
-const childFolders = $derived(data.folders.filter((folder) => folder.parentFolderId === (data.currentFolder?.id ?? null)))
+const childFolderParentId = $derived(data.currentFolder ? data.currentFolder.id : null)
+const childFolders = $derived(data.folders.filter((folder) => folder.parentFolderId === childFolderParentId))
 const visibleCharacters = $derived.by(() => {
     if (!data.currentFolder) {
         return data.characters
@@ -27,7 +29,7 @@ const canonicalUrl = $derived(absoluteUrl(data.siteUrl, isFolderPage ? folderUrl
 const socialImageUrl = $derived(profileSocialImageUrl(data))
 const socialImageAlt = $derived(profileSocialImageAlt(data))
 const hasProfilePhoto = $derived(Boolean(data.profileUser.profilePhotoKey))
-const jsonLd = $derived(JSON.stringify(data.structuredData))
+const jsonLd = $derived(serializeJsonForHtmlScript(data.structuredData))
 
 function socialLabel(link: {platform: string; label: string | null}): string {
     if (link.platform === 'custom') {
