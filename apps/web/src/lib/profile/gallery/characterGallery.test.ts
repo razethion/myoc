@@ -30,6 +30,10 @@ type HarnessWindow = EventTarget & {
     setTimeout: (callback: () => void) => number
 }
 
+type FakeLink = Omit<HTMLAnchorElement, 'click'> & {
+    click: ReturnType<typeof vi.fn>
+}
+
 type FakeCanvas = HTMLElement & {
     getContext: (type?: string) => Record<string, unknown>
     height: number
@@ -67,6 +71,7 @@ type Harness = {
     flushCloseEvents: () => void
     history: HarnessWindow['history']
     images: FakeImage[]
+    links: FakeLink[]
     locations: HarnessWindow['location']
     menu: HTMLElement | null
     viewers: () => FakeViewer[]
@@ -282,6 +287,7 @@ function createHarness(
         }
     }
     const contexts: Array<Record<string, unknown>> = []
+    const links: FakeLink[] = []
     function makeContext() {
         const context = {
             clearRect: vi.fn(),
@@ -299,15 +305,18 @@ function createHarness(
     }
     const originalCreateElement = document.createElement.bind(document)
     document.createElement = ((tagName: string) => {
-        const element = originalCreateElement(tagName === 'canvas' ? 'div' : tagName) as FakeCanvas
+        const element = originalCreateElement(tagName === 'canvas' ? 'div' : tagName) as HTMLElement
         if (tagName === 'canvas') {
+            const canvas = element as FakeCanvas
             const context = makeContext()
-            element.getContext = () => context
-            element.width = 1
-            element.height = 1
+            canvas.getContext = () => context
+            canvas.width = 1
+            canvas.height = 1
         }
         if (tagName === 'a') {
-            element.click = vi.fn()
+            const link = element as unknown as FakeLink
+            link.click = vi.fn()
+            links.push(link)
         }
         return element
     }) as typeof document.createElement
@@ -476,6 +485,7 @@ function createHarness(
         },
         history,
         images,
+        links,
         locations: location,
         menu,
         viewers: () => viewers,
@@ -771,8 +781,11 @@ describe('character gallery controller', () => {
 
         dispatchEvent(gallery, media, 'contextmenu', {clientX: 20, clientY: 20})
         dispatchEvent(gallery, query(gallery.document, '[data-gallery-context-action="download"]'), 'click')
-        await vi.waitFor(() => expect(gallery.fetchMock).toHaveBeenCalled())
-        await vi.waitFor(() => expect(gallery.document.querySelectorAll('a').length).toBeGreaterThanOrEqual(1))
+        await vi.waitFor(() => expect(gallery.links).toHaveLength(1))
+        const downloadLink = required(gallery.links[0], 'download link')
+        expect(downloadLink.getAttribute('href')).toBe('blob:mock-image')
+        expect(downloadLink.getAttribute('download')).toBe('artist-one.png')
+        expect(downloadLink.click).toHaveBeenCalledOnce()
 
         dispatchEvent(gallery, media, 'contextmenu', {clientX: 20, clientY: 20})
         dispatchEvent(gallery, query(gallery.document, '[data-gallery-context-action="copy"]'), 'click')
