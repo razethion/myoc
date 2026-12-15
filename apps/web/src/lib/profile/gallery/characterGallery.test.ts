@@ -820,7 +820,7 @@ describe('character gallery controller', () => {
         await vi.waitFor(() => expect(gallery.links).toHaveLength(1))
         const downloadLink = required(gallery.links[0], 'download link')
         expect(downloadLink.getAttribute('href')).toBe('blob:mock-image')
-        expect(downloadLink.getAttribute('download')).toBe('artist-one.png')
+        expect(downloadLink.getAttribute('download')).toBe('artist-one.jpg')
         expect(downloadLink.click).toHaveBeenCalledOnce()
 
         dispatchEvent(gallery, media, 'contextmenu', {clientX: 20, clientY: 20})

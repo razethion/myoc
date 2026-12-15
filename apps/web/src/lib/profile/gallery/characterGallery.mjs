@@ -1308,7 +1308,7 @@ export function initCharacterGallery(options) {
     async function downloadGalleryOriginal(src, title, fallbackSrc = src) {
         try {
             const link = document.createElement('a')
-            link.download = sanitizeDownloadName(title || 'myoc-gallery-image', src)
+            link.download = sanitizeDownloadName(title, fallbackSrc)
             link.href = src
             link.click()
         } catch {
