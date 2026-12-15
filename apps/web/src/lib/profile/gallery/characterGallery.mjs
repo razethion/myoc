@@ -1,6 +1,7 @@
 // @ts-nocheck -- client gallery controller migrated from the Hono view
 import {goto} from '$app/navigation'
 import {page} from '$app/state'
+import {clearGalleryBindings} from './galleryBindings.mjs'
 
 export function initCharacterGallery(options) {
     const defaultTabName = options.defaultTabName
@@ -1529,7 +1530,10 @@ export function initCharacterGallery(options) {
         galleryColorSampleImage = null
         galleryColorSampleSrc = ''
         hideGalleryContextMenu()
-        closeLightboxViewer({resetBookmark: false, updateHistory: false})
+        const lightbox = document.getElementById('gallery-lightbox')
+        if (lightbox?.open) lightbox.close()
+        closeLightboxViewer({resetBookmark: true, updateHistory: false})
+        clearGalleryBindings(document)
         document.querySelectorAll('.gallery-image').forEach((image) => {
             const request = image.galleryOriginalRequest
             request?.cancel()
