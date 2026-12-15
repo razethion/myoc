@@ -72,11 +72,17 @@ describe('loadOpenseadragon', () => {
         addScript(viewerScript, true)
         const plugin = addScript(bookmarkScript)
 
-        const pending = loadOpenseadragon()
+        let settled = false
+        const pending = loadOpenseadragon().then(() => {
+            settled = true
+        })
         await Promise.resolve()
-        plugin.dispatchEvent(new Event('load'))
+        await Promise.resolve()
+        expect(settled).toBe(false)
 
+        plugin.dispatchEvent(new Event('load'))
         await expect(pending).resolves.toBeUndefined()
+        expect(settled).toBe(true)
         expect(appendChild).not.toHaveBeenCalled()
     })
 

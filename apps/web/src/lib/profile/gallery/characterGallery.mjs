@@ -1,7 +1,7 @@
 // @ts-nocheck -- client gallery controller migrated from the Hono view
-import {goto} from '$app/navigation'
-import {page} from '$app/state'
 import {clearGalleryBindings} from './galleryBindings.mjs'
+
+const galleryDisposalCloseEvents = new WeakSet()
 
 export function initCharacterGallery(options) {
     const defaultTabName = options.defaultTabName
@@ -10,7 +10,6 @@ export function initCharacterGallery(options) {
     const guestNsfwStorageKey = 'myoc:guest-display-nsfw-media'
     const galleryListenerController = new AbortController()
     let galleryDisposed = false
-    let galleryHistoryUpdate = Promise.resolve()
     const galleryImageMaxRetries = 3
     const galleryOriginalMaxRetries = 3
     const galleryOriginalIdleTimeout = 30000
@@ -28,6 +27,7 @@ export function initCharacterGallery(options) {
     let gallerySuppressNextCloseBookmarkReset = false
     let galleryContextMenuImage = null
     let galleryContextMenuLongPressTimer = 0
+    const galleryOriginalRequests = new Set()
     function addGalleryEventListener(target, type, listener, options) {
         if (!target) return
         const listenerOptions = typeof options === 'boolean' ? {capture: options} : {...(options || {})}
@@ -317,7 +317,8 @@ export function initCharacterGallery(options) {
         addGalleryEventListener(colorButton, 'click', () => setLightboxColorPicking(!galleryLightboxColorPicking))
         addGalleryEventListener(copyColorButton, 'click', () => copyLightboxPickedColor())
         addGalleryEventListener(closeButton, 'click', () => lightbox.close())
-        addGalleryEventListener(lightbox, 'close', () => {
+        addGalleryEventListener(lightbox, 'close', (event) => {
+            if (galleryDisposalCloseEvents.delete(event)) return
             galleryLightboxRequestId += 1
             const shouldUpdateHistory = !gallerySuppressNextCloseBookmarkReset
             gallerySuppressNextCloseBookmarkReset = false
@@ -578,15 +579,21 @@ export function initCharacterGallery(options) {
         const color = copyButton?.dataset.color || ''
         if (!color) return
 
+        const requestId = galleryLightboxRequestId
+
         if (!navigator.clipboard?.writeText) {
             setLightboxColorStatus('Copy unavailable')
             return
         }
 
+        const updateStatus = (status) => {
+            if (!galleryDisposed && requestId === galleryLightboxRequestId) setLightboxColorStatus(status)
+        }
+
         navigator.clipboard
             .writeText(color)
-            .then(() => setLightboxColorStatus('Copied ' + color))
-            .catch(() => setLightboxColorStatus('Copy unavailable'))
+            .then(() => updateStatus('Copied ' + color))
+            .catch(() => updateStatus('Copy unavailable'))
     }
 
     function rgbToHex(red, green, blue) {
@@ -677,13 +684,17 @@ export function initCharacterGallery(options) {
 
     function updateGalleryHistory(url, mode) {
         if (galleryDisposed) return
-        galleryHistoryUpdate = galleryHistoryUpdate
-            .catch(() => {})
-            .then(() => {
-                if (galleryDisposed) return
-                return goto(url, {replace: mode === 'replace', shallow: true, state: page.state})
-            })
-            .catch(() => {})
+        const currentState = window.history.state
+        const nextState = currentState && typeof currentState === 'object' ? {...currentState} : {}
+        const metadata = nextState['sveltekit:metadata']
+        if (metadata && typeof metadata === 'object') {
+            nextState['sveltekit:metadata'] = {...metadata, pageUrl: new URL(url, window.location.href).href}
+        }
+        if (mode === 'push') {
+            window.history.pushState(nextState, '', url)
+        } else {
+            window.history.replaceState(nextState, '', url)
+        }
     }
 
     function getActiveGalleryTabName() {
@@ -1085,6 +1096,7 @@ export function initCharacterGallery(options) {
             src: originalSrc,
         }
         image.galleryOriginalRequest = request
+        galleryOriginalRequests.add(request)
 
         request.acquireObjectUrl = () => {
             request.objectUrlConsumers += 1
@@ -1119,6 +1131,7 @@ export function initCharacterGallery(options) {
         const finish = (loaded, objectUrl, width, height) => {
             if (request.settled) return
             request.settled = true
+            galleryOriginalRequests.delete(request)
             clearIdleTimeout()
             if (image.galleryOriginalRequest === request) {
                 delete image.galleryOriginalRequest
@@ -1153,9 +1166,14 @@ export function initCharacterGallery(options) {
             if (request.settled) return
             request.settled = true
             request.cancelled = true
+            galleryOriginalRequests.delete(request)
             clearIdleTimeout()
             request.controller?.abort()
-            request.reader?.cancel()
+            if (request.reader) {
+                try {
+                    void Promise.resolve(request.reader.cancel()).catch(() => {})
+                } catch {}
+            }
             if (request.objectUrl) {
                 URL.revokeObjectURL(request.objectUrl)
                 request.objectUrl = ''
@@ -1531,14 +1549,16 @@ export function initCharacterGallery(options) {
         galleryColorSampleSrc = ''
         hideGalleryContextMenu()
         const lightbox = document.getElementById('gallery-lightbox')
-        if (lightbox?.open) lightbox.close()
+        if (lightbox?.open) {
+            lightbox.addEventListener('close', (event) => galleryDisposalCloseEvents.add(event), {once: true})
+            lightbox.close()
+        }
         closeLightboxViewer({resetBookmark: true, updateHistory: false})
         clearGalleryBindings(document)
-        document.querySelectorAll('.gallery-image').forEach((image) => {
-            const request = image.galleryOriginalRequest
-            request?.cancel()
-            if (image.galleryOriginalRequest === request) delete image.galleryOriginalRequest
-        })
+        for (const request of Array.from(galleryOriginalRequests)) {
+            request.cancel()
+        }
+        galleryOriginalRequests.clear()
         setGalleryFullscreenLoaderVisible(false)
     }
 }
