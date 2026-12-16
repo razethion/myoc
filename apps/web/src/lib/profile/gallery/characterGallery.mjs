@@ -51,6 +51,7 @@ export function initCharacterGallery(options) {
         const dimensions = getGalleryImageDimensions(image)
         const width = Number(original.width || dimensions.width)
         const height = Number(original.height || dimensions.height)
+        const bookmarkId = image.dataset.bookmarkId || mediaBookmarkIdFromUrl(downloadSrc)
 
         if (!lightbox || !src) {
             objectUrlOwner?.releaseObjectUrl()
@@ -58,6 +59,7 @@ export function initCharacterGallery(options) {
         }
 
         const requestId = ++galleryLightboxRequestId
+        lightbox.dataset.bookmarkId = bookmarkId
         lightboxTitle.textContent = 'Image viewer'
         lightboxCredit.textContent = title
         downloadLink.href = downloadSrc
@@ -264,7 +266,11 @@ export function initCharacterGallery(options) {
         }
         galleryColorSampleImage = null
         galleryColorSampleSrc = ''
-        if (!options.preserveObjectUrl) releaseGalleryLightboxObjectUrl()
+        if (!options.preserveObjectUrl) {
+            releaseGalleryLightboxObjectUrl()
+            const lightbox = document.getElementById('gallery-lightbox')
+            if (lightbox) delete lightbox.dataset.bookmarkId
+        }
     }
 
     function initLightboxControls() {
@@ -589,15 +595,19 @@ export function initCharacterGallery(options) {
         return baseName + '.' + extension
     }
 
-    function parseGalleryTabHash() {
+    function parseGalleryBookmarkHash() {
         const rawHash = window.location.hash.replace(/^#/, '')
-        if (!rawHash) return ''
+        if (!rawHash) return {}
 
         if (!rawHash.includes('=')) {
-            return decodeURIComponent(rawHash)
+            return {tab: decodeURIComponent(rawHash), image: ''}
         }
 
-        return new URLSearchParams(rawHash).get('tab') || ''
+        const params = new URLSearchParams(rawHash)
+        return {
+            tab: params.get('tab') || '',
+            image: params.get('image') || '',
+        }
     }
 
     function updateGalleryTabHash(tab) {
@@ -616,6 +626,17 @@ export function initCharacterGallery(options) {
             nextState['sveltekit:metadata'] = {...metadata, pageUrl: new URL(url, window.location.href).href}
         }
         window.history.replaceState(nextState, '', url)
+    }
+
+    function mediaBookmarkIdFromUrl(src) {
+        try {
+            const parts = new URL(src, window.location.href).pathname.split('/')
+            const mediaIndex = parts.indexOf('media')
+            if (mediaIndex !== -1 && parts[mediaIndex + 1] && parts[mediaIndex + 2]) {
+                return parts[mediaIndex + 1] + ':' + parts[mediaIndex + 2]
+            }
+        } catch {}
+        return ''
     }
 
     function showGalleryTab(tabId) {
@@ -660,7 +681,7 @@ export function initCharacterGallery(options) {
     function initGallerySortOptions() {
         const sortInputs = Array.from(document.querySelectorAll('input[name="gallery-sort"]'))
         const validSortValues = sortInputs.map((input) => input.value)
-        const requestedSort = parseGalleryTabHash() || defaultTabName
+        const requestedSort = parseGalleryBookmarkHash().tab || defaultTabName
         const initialSort = validSortValues.includes(requestedSort) ? requestedSort : defaultTabName
         sortInputs.forEach((input) => {
             input.checked = input.value === initialSort
@@ -706,6 +727,10 @@ export function initCharacterGallery(options) {
             addGalleryEventListener(interactionTarget, 'dragstart', (event) => event.preventDefault())
             bindGalleryLongPress(interactionTarget, image)
         })
+    }
+
+    function findGalleryImageByBookmarkId(bookmarkId) {
+        return Array.from(document.querySelectorAll('.gallery-image')).find((image) => image.dataset.bookmarkId === bookmarkId)
     }
 
     function initGalleryFullscreenLoader() {
@@ -773,6 +798,42 @@ export function initCharacterGallery(options) {
             const statusElement = loader.querySelector('[data-gallery-loader-status]')
             if (statusElement) statusElement.textContent = status
         })
+    }
+
+    function openBookmarkedGalleryImageFromHash() {
+        const bookmark = parseGalleryBookmarkHash()
+        const lightbox = document.getElementById('gallery-lightbox')
+        if (!bookmark.image) {
+            setGalleryFullscreenLoaderVisible(false)
+            if (lightbox?.open) lightbox.close()
+            return
+        }
+
+        if (lightbox?.open && lightbox.dataset.bookmarkId === bookmark.image) return
+
+        setGalleryFullscreenLoaderVisible(true)
+        if (bookmark.image.endsWith(':nsfw') && allowNsfwToggle) {
+            setNsfwMediaDisplay(true)
+        }
+
+        const image = findGalleryImageByBookmarkId(bookmark.image)
+        if (!image) {
+            setGalleryFullscreenLoaderVisible(false)
+            return
+        }
+
+        const panel = image.closest('[data-gallery-tab-panel]')
+        if (panel?.dataset.galleryTabPanel) {
+            showGalleryTab(panel.dataset.galleryTabPanel)
+        }
+
+        requestGalleryImageAction(image, 'open', {showBookmarkLoader: true})
+    }
+
+    function initGalleryBookmarkOpening() {
+        openBookmarkedGalleryImageFromHash()
+        addGalleryEventListener(window, 'hashchange', openBookmarkedGalleryImageFromHash)
+        addGalleryEventListener(window, 'popstate', openBookmarkedGalleryImageFromHash)
     }
 
     function getGalleryOriginalUrl(image) {
@@ -1111,6 +1172,7 @@ export function initCharacterGallery(options) {
 
     function requestGalleryImageAction(image, action, options = {}) {
         if (galleryDisposed || image.dataset.nsfwHidden === 'true' || !getGalleryOriginalUrl(image)) {
+            if (options.showBookmarkLoader) setGalleryFullscreenLoaderVisible(false)
             return
         }
         const actionId = beginGalleryOriginalAction()
@@ -1313,6 +1375,7 @@ export function initCharacterGallery(options) {
         if (!image || !imageUrl) return
 
         const previewUrl = displayNsfwMedia ? media.dataset.nsfwPreviewUrl : media.dataset.safePreviewUrl
+        const bookmarkId = displayNsfwMedia ? media.dataset.nsfwBookmarkId : media.dataset.safeBookmarkId
         const width = Number((displayNsfwMedia ? media.dataset.nsfwWidth : media.dataset.safeWidth) || image.width || 1)
         const height = Number((displayNsfwMedia ? media.dataset.nsfwHeight : media.dataset.safeHeight) || image.height || 1)
         const title = displayNsfwMedia ? media.dataset.nsfwTitle : media.dataset.safeTitle
@@ -1323,6 +1386,7 @@ export function initCharacterGallery(options) {
         setGalleryMediaImageSource(image, previewUrl || imageUrl, imageUrl)
         image.alt = alt || image.alt
         image.dataset.title = title || image.dataset.title || image.alt
+        image.dataset.bookmarkId = bookmarkId || image.dataset.bookmarkId || ''
         image.setAttribute('aria-label', 'Open ' + (image.dataset.title || image.alt))
         image.dataset.nsfwDisplayed = displayNsfwMedia ? 'true' : 'false'
         image.dataset.nsfwHidden = isHidden ? 'true' : 'false'
@@ -1388,6 +1452,7 @@ export function initCharacterGallery(options) {
     initGalleryFullscreenLoader()
     showGalleryTab(initialGalleryTabName)
     initNsfwToggle()
+    initGalleryBookmarkOpening()
 
     return function disposeCharacterGallery() {
         if (galleryDisposed) return
