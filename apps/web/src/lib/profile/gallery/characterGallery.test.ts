@@ -52,8 +52,10 @@ type FakeViewer = {
         applyConstraints: ReturnType<typeof vi.fn>
         goHome: ReturnType<typeof vi.fn>
         imageToViewportRectangle: ReturnType<typeof vi.fn>
+        panTo: ReturnType<typeof vi.fn>
         pointFromPixel: ReturnType<typeof vi.fn>
         zoomBy: ReturnType<typeof vi.fn>
+        zoomTo: ReturnType<typeof vi.fn>
     }
     world: {
         getItemAt: ReturnType<typeof vi.fn>
@@ -413,8 +415,10 @@ function createHarness(
                 applyConstraints: vi.fn(),
                 goHome: vi.fn(),
                 imageToViewportRectangle: vi.fn(() => ({})),
+                panTo: vi.fn(),
                 pointFromPixel: vi.fn((point: Point) => point),
                 zoomBy: vi.fn(),
+                zoomTo: vi.fn(),
             },
             world: {
                 getItemAt: vi.fn(() => ({
@@ -1088,6 +1092,40 @@ describe('character gallery controller', () => {
         opened.dispose = null
         expect(viewer.destroy).toHaveBeenCalled()
         expect((opened.document.getElementById('gallery-lightbox') as HTMLElement & {open: boolean}).open).toBe(false)
+    })
+
+    it('applies saved deep-link viewport values after opening without history writes', async () => {
+        const saved = createHarness({hash: '#image=media-1%3Asfw&zoom=2&x=0.25&y=0.75'})
+        const savedPushState = vi.spyOn(saved.history, 'pushState')
+        const savedReplaceState = vi.spyOn(saved.history, 'replaceState')
+        saved.start()
+        await vi.waitFor(() => expect(saved.viewers()).toHaveLength(1))
+        const savedViewer = required(saved.viewers()[0], 'viewer')
+        savedViewer.handlers.open?.[0]?.()
+        expect(savedViewer.viewport.zoomTo).toHaveBeenCalledWith(2, null, true)
+        expect(savedViewer.viewport.panTo).toHaveBeenCalledWith(expect.objectContaining({x: 0.25, y: 0.75}), true)
+        expect(savedViewer.viewport.goHome).not.toHaveBeenCalled()
+        expect(saved.locations.hash).toBe('#image=media-1%3Asfw&zoom=2&x=0.25&y=0.75')
+        expect(savedPushState).not.toHaveBeenCalled()
+        expect(savedReplaceState).not.toHaveBeenCalled()
+
+        const zoomOnly = createHarness({hash: '#image=media-1%3Asfw&zoom=1.5'})
+        zoomOnly.start()
+        await vi.waitFor(() => expect(zoomOnly.viewers()).toHaveLength(1))
+        const zoomViewer = required(zoomOnly.viewers()[0], 'viewer')
+        zoomViewer.handlers.open?.[0]?.()
+        expect(zoomViewer.viewport.zoomTo).toHaveBeenCalledWith(1.5, null, true)
+        expect(zoomViewer.viewport.panTo).not.toHaveBeenCalled()
+        expect(zoomViewer.viewport.goHome).not.toHaveBeenCalled()
+
+        const invalid = createHarness({hash: '#image=media-1%3Asfw&zoom=not-a-number&x=0.5&y='})
+        invalid.start()
+        await vi.waitFor(() => expect(invalid.viewers()).toHaveLength(1))
+        const invalidViewer = required(invalid.viewers()[0], 'viewer')
+        invalidViewer.handlers.open?.[0]?.()
+        expect(invalidViewer.viewport.zoomTo).not.toHaveBeenCalled()
+        expect(invalidViewer.viewport.panTo).not.toHaveBeenCalled()
+        expect(invalidViewer.viewport.goHome).toHaveBeenCalledWith(true)
     })
 
     it('resolves bookmark identifiers and deep-link transitions without history writes', async () => {

@@ -186,12 +186,21 @@ export function initCharacterGallery(options) {
 
         viewer.addHandler('tile-drawn', revealViewer)
 
+        const savedViewport = parseGalleryBookmarkHash()
+        const savedZoom = savedViewport.zoom
+        const savedX = savedViewport.x
+        const savedY = savedViewport.y
+
         viewer.addHandler('open', () => {
             if (!isCurrentViewer()) return
             if (shouldUseHtmlOverlay) {
                 addGifLightboxOverlay(viewer, src, width, height)
             }
-            viewer.viewport.goHome(true)
+            const hasSavedZoom = Number.isFinite(savedZoom)
+            const hasSavedPan = Number.isFinite(savedX) && Number.isFinite(savedY)
+            if (!hasSavedZoom && !hasSavedPan) viewer.viewport.goHome(true)
+            if (hasSavedZoom) viewer.viewport.zoomTo(savedZoom, null, true)
+            if (hasSavedPan) viewer.viewport.panTo(new window.OpenSeadragon.Point(savedX, savedY), true)
             setGalleryFullscreenLoaderStatus('Rendering image…')
         })
         viewer.addHandler('open-failed', () => {
@@ -607,7 +616,16 @@ export function initCharacterGallery(options) {
         return {
             tab: params.get('tab') || '',
             image: params.get('image') || '',
+            zoom: parseBookmarkNumber(params.get('zoom')),
+            x: parseBookmarkNumber(params.get('x')),
+            y: parseBookmarkNumber(params.get('y')),
         }
+    }
+
+    function parseBookmarkNumber(value) {
+        if (value === null || value === '') return undefined
+        const parsed = Number(value)
+        return Number.isFinite(parsed) ? parsed : undefined
     }
 
     function updateGalleryTabHash(tab) {
