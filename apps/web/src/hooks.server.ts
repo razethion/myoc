@@ -78,13 +78,19 @@ function allowConfiguredMediaOrigin(headers: Headers): void {
     }
 
     const directives = policy.split(';')
-    const imageDirective = directives.findIndex((directive) => directive.trimStart().startsWith('img-src '))
-    const images = directives[imageDirective]
+    let changed = false
 
-    if (images && !images.split(/\s+/).includes(mediaUrl.origin)) {
-        directives[imageDirective] = `${images} ${mediaUrl.origin}`
-        headers.set('Content-Security-Policy', directives.join(';'))
+    for (const name of ['img-src ', 'connect-src ', 'media-src ']) {
+        const directiveIndex = directives.findIndex((directive) => directive.trimStart().startsWith(name))
+        const directive = directives[directiveIndex]
+
+        if (directive && !directive.split(/\s+/).includes(mediaUrl.origin)) {
+            directives[directiveIndex] = `${directive} ${mediaUrl.origin}`
+            changed = true
+        }
     }
+
+    if (changed) headers.set('Content-Security-Policy', directives.join(';'))
 }
 
 function logRequest(request: Request, handler: 'hono' | 'sveltekit', status: number, startedAt: number): void {

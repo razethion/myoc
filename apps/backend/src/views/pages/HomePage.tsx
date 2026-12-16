@@ -123,7 +123,7 @@ function characterUrl(character: HomePageDiscoverCharacter): string {
     return `/u/${encodeURIComponent(character.ownerUsername)}/${encodeURIComponent(character.name)}`
 }
 
-export function homePageDescription(stats: HomePageStats): string {
+function homePageDescription(stats: HomePageStats): string {
     return `Hosting over ${formatCount(stats.mediaItems)} images`
 }
 

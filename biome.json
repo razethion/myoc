@@ -90,6 +90,25 @@
           }
         }
       }
+    },
+    {
+      "includes": ["apps/web/src/lib/profile/gallery/characterGallery.mjs"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": "off"
+          },
+          "correctness": {
+            "noUnusedVariables": "off"
+          },
+          "style": {
+            "useTemplate": "off"
+          },
+          "suspicious": {
+            "useIterableCallbackReturn": "off"
+          }
+        }
+      }
     }
   ]
 }

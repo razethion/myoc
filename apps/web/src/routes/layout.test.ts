@@ -143,7 +143,10 @@ describe('SvelteKit and legacy route dispatch', () => {
         const resolve = vi.fn(
             async () =>
                 new Response('Site Policies', {
-                    headers: {'Content-Security-Policy': "script-src 'nonce-demo'; img-src 'self' data:"},
+                    headers: {
+                        'Content-Security-Policy':
+                            "script-src 'nonce-demo'; img-src 'self' data:; connect-src 'self' https://feed-data.example.test; media-src 'self'",
+                    },
                 }),
         )
 
@@ -151,9 +154,28 @@ describe('SvelteKit and legacy route dispatch', () => {
 
         expect(await response.text()).toBe('Site Policies')
         expect(response.headers.get('Content-Security-Policy')).toBe(
-            "script-src 'nonce-demo'; img-src 'self' data: https://media-preview.r2.dev",
+            "script-src 'nonce-demo'; img-src 'self' data: https://media-preview.r2.dev; connect-src 'self' https://feed-data.example.test https://media-preview.r2.dev; media-src 'self' https://media-preview.r2.dev",
         )
         expect(response.headers.get('X-Frame-Options')).toBe('DENY')
+    })
+
+    it('does not duplicate a media origin already allowed by connection and media directives', async () => {
+        const request = new Request('https://example.test/site-policies')
+        const resolve = vi.fn(
+            async () =>
+                new Response('Site Policies', {
+                    headers: {
+                        'Content-Security-Policy':
+                            "img-src 'self'; connect-src 'self' https://media-preview.r2.dev; media-src 'self' https://media-preview.r2.dev",
+                    },
+                }),
+        )
+
+        const response = await dispatchWithEnv({MEDIA_PUBLIC_BASE_URL: 'https://media-preview.r2.dev'}, request, '/site-policies', resolve)
+
+        expect(response.headers.get('Content-Security-Policy')).toBe(
+            "img-src 'self' https://media-preview.r2.dev; connect-src 'self' https://media-preview.r2.dev; media-src 'self' https://media-preview.r2.dev",
+        )
     })
 
     it.each([
