@@ -1,5 +1,6 @@
 <script lang="ts">
 import type {RecentMediaItem, RecentMediaPage} from '@myoc/server/recentFeed'
+import {tick} from 'svelte'
 import RecentMediaTile from '#lib/components/RecentMediaTile.svelte'
 import {browser} from '$app/env'
 import {
@@ -42,6 +43,7 @@ let currentShowNsfw = $state(showNsfw)
 let currentShowUnapproved = $state(showUnapproved)
 let minimumRowSize = $state(4)
 let expandedKeys = $state<Set<string>>(new Set())
+let frozenRowSizes = $state<number[]>([])
 let expandGroupsByDefault = $state(false)
 let updateVisible = $state(false)
 let updateMessage = $state('New uploads are available.')
@@ -57,7 +59,7 @@ class FeedPageError extends Error {
 
 const groups = $derived(groupSequentialRecentMediaItems(items))
 const entries = $derived(recentLayoutEntries(groups, expandedKeys))
-const rows = $derived(chunkRecentLayoutEntries(entries, minimumRowSize))
+const rows = $derived(chunkRecentLayoutEntries(entries, minimumRowSize, frozenRowSizes))
 const isEmpty = $derived(items.length === 0)
 const loadButtonLabel = $derived(errorMessage && !loading ? 'Try again' : 'Load more')
 
@@ -79,15 +81,39 @@ function persistExpandDefault(expanded: boolean): void {
     }
 }
 
-function toggleStack(key: string): void {
+function entryStackKey(entry: RecentLayoutEntry): string | null {
+    return entry.kind === 'stack' ? entry.group.id : (entry.stack?.group.id ?? null)
+}
+
+function toggleStack(key: string, button?: HTMLElement): void {
+    const clickedRowIndex = rows.findIndex((row) => row.some((entry) => entryStackKey(entry) === key))
+    const anchorTop = button?.getBoundingClientRect().top
+    const nextFrozen = clickedRowIndex > 0 ? rows.slice(0, clickedRowIndex).map((row) => row.length) : []
     const next = new Set(expandedKeys)
     if (next.has(key)) next.delete(key)
     else next.add(key)
+    frozenRowSizes = nextFrozen
     expandedKeys = next
+
+    if (button) {
+        void tick().then(() => {
+            if (!browser) return
+            const nextButton = Array.from(document.querySelectorAll<HTMLElement>('[data-recent-stack-toggle]')).find(
+                (element) => element.dataset.stackRun === key,
+            )
+            if (!nextButton) return
+            if (Number.isFinite(anchorTop)) {
+                const offset = nextButton.getBoundingClientRect().top - (anchorTop as number)
+                if (Math.abs(offset) >= 1) window.scrollBy(0, offset)
+            }
+            nextButton.focus({preventScroll: true})
+        })
+    }
 }
 
 function setAllStacksExpanded(expanded: boolean): void {
-    expandedKeys = expanded ? new Set(groups.map((group) => group.key)) : new Set()
+    frozenRowSizes = []
+    expandedKeys = expanded ? new Set(groups.map((group) => group.id)) : new Set()
 }
 
 function readCursor(value: unknown): string | null {
@@ -117,8 +143,11 @@ async function requestFeedPage(cursor: string | null): Promise<RecentMediaPage> 
 
 function adoptPage(body: RecentMediaPage, append: boolean): void {
     if (!append) {
+        frozenRowSizes = []
         items = []
-        expandedKeys = expandGroupsByDefault ? new Set(groups.map((group) => group.key)) : new Set()
+        expandedKeys = expandGroupsByDefault ? new Set(groups.map((group) => group.id)) : new Set()
+    } else {
+        frozenRowSizes = rows.map((row) => row.length)
     }
     const known = new Set(items.map((item) => item.id))
     items = [...items, ...body.items.filter((item) => !known.has(item.id))]
@@ -318,8 +347,8 @@ $effect(() => {
     }
 })
 
-function entryKey(entry: RecentLayoutEntry, index: number): string {
-    return entry.kind === 'card' ? entry.item.id : `stack-${entry.group.key}-${index}`
+function entryKey(entry: RecentLayoutEntry): string {
+    return entry.kind === 'card' ? entry.item.id : `stack-${entry.group.id}`
 }
 </script>
 
@@ -421,8 +450,18 @@ function entryKey(entry: RecentLayoutEntry, index: number): string {
 >
     {#each rows as row}
         <div class="recent-media-row min-w-0 max-w-full contents md:flex">
-            {#each row as entry, index (entryKey(entry, index))}
-                {#if entry.kind === 'card'}
+            {#each row as entry (entryKey(entry))}
+                {#if entry.kind === 'card' && entry.stack}
+                    {@const stack = entry.stack}
+                    <RecentMediaTile
+                        collapsible
+                        expanded
+                        group={stack.group}
+                        item={entry.item}
+                        moreCount={stack.group.items.length - 1}
+                        onclick={(event) => toggleStack(stack.group.id, event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined)}
+                    />
+                {:else if entry.kind === 'card'}
                     <RecentMediaTile item={entry.item} />
                 {:else}
                     <RecentMediaTile
@@ -430,7 +469,7 @@ function entryKey(entry: RecentLayoutEntry, index: number): string {
                         group={entry.group}
                         item={entry.head}
                         moreCount={entry.group.items.length - 1}
-                        onclick={() => toggleStack(entry.group.key)}
+                        onclick={(event) => toggleStack(entry.group.id, event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined)}
                     />
                 {/if}
             {/each}

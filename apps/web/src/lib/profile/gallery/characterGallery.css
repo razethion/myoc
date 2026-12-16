@@ -177,6 +177,7 @@
 .gallery-lightbox-gif-overlay {
     display: block;
     height: 100%;
+    max-width: none;
     object-fit: fill;
     pointer-events: none;
     user-select: none;

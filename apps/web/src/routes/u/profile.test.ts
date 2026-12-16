@@ -167,6 +167,32 @@ describe('GET /u/:username overview', () => {
         ])
     })
 
+    it('keeps a folder accessible when a character uses the same name', async () => {
+        await seedDemoProfile()
+        await seedFolder({id: 'folder-same', name: 'Same Name', userId: 'profile-user'})
+        await seedCharacter({id: 'char-same', name: 'Same Name', profileImageKey: 'same-profile', userId: 'profile-user'})
+
+        const characterData = (await loadPath('/u/demo/Same%20Name', 'demo', 'Same%20Name')) as Record<string, unknown>
+        expect(characterData.view).toBe('character')
+
+        const folderData = (await loadPath('/u/demo/~folder/Same%20Name', 'demo', '~folder/Same%20Name')) as Record<string, unknown>
+        expect(folderData.view).toBe('overview')
+        expect(folderData.currentFolder).toEqual(expect.objectContaining({id: 'folder-same', name: 'Same Name'}))
+        expect(folderData.folderUrlFor).toEqual(['/u/demo/~folder/Same%20Name'])
+        expect(folderData.structuredData).toEqual(expect.objectContaining({url: 'https://example.test/u/demo/~folder/Same%20Name'}))
+
+        const rootData = (await loadOverview('/u/demo', 'demo')) as unknown as ProfileOverviewData
+        const root = render(ProfileOverview, {props: {data: rootData}})
+        expect(root.body).toContain('href="/u/demo/~folder/Same%20Name"')
+        expect(root.body).toContain('href="/u/demo/Same%20Name"')
+    })
+
+    it('returns 404 for an empty explicit folder path', async () => {
+        await seedDemoProfile()
+
+        await expect(loadPath('/u/demo/~folder', 'demo', '~folder')).rejects.toMatchObject({status: 404})
+    })
+
     it('returns 404 when the profile username does not exist', async () => {
         await expect(loadOverview('/u/missing', 'missing')).rejects.toMatchObject({status: 404})
     })

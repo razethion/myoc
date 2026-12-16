@@ -18,6 +18,7 @@ import type {ProfileMedia} from '@myoc/server/profilePages'
 import {
     decodePathSegment,
     findFolderPath,
+    folderUrl,
     getProfilePathSegments,
     includeUnplacedMediaInGalleryTabs,
     type ProfileFolder,
@@ -132,6 +133,18 @@ describe('profile path helpers', () => {
         expect(findFolderPath(folders, ['Main', 'Nested']).map((folder) => folder.id)).toEqual(['f1', 'f2'])
         expect(findFolderPath(folders, ['Missing'])).toEqual([])
         expect(findFolderPath(folders, ['Main', 'Missing'])).toEqual([folders[0] as ProfileFolder])
+    })
+
+    it('uses an explicit folder path only when a root folder name collides with a character', () => {
+        const folders: ProfileFolder[] = [
+            {folderImageKey: null, folderImageUrl: null, id: 'f1', name: 'Main', parentFolderId: null, sortOrder: 0},
+            {folderImageKey: null, folderImageUrl: null, id: 'f2', name: 'Nested', parentFolderId: 'f1', sortOrder: 0},
+        ]
+
+        expect(folderUrl('demo', folders)).toBe('/u/demo/Main/Nested')
+        expect(folderUrl('demo', folders, [{name: 'Other'}])).toBe('/u/demo/Main/Nested')
+        expect(folderUrl('demo', folders, [{name: 'main'}])).toBe('/u/demo/~folder/Main/Nested')
+        expect(folderUrl('demo', [], [{name: 'Main'}])).toBe('/u/demo/')
     })
 })
 

@@ -437,8 +437,23 @@ export function userProfileUrl(username: string): string {
     return `/u/${encodeURIComponent(username)}`
 }
 
-export function folderUrl(username: string, folders: ProfileFolder[]): string {
-    return `${userProfileUrl(username)}/${folders.map((folder) => encodeURIComponent(folder.name)).join('/')}`
+export const PROFILE_FOLDER_PATH_PREFIX = '~folder'
+
+export function folderUrl(username: string, folders: ProfileFolder[], characters: readonly {name: string}[] = []): string {
+    const path = folders.map((folder) => encodeURIComponent(folder.name)).join('/')
+    const needsExplicitPrefix = folderNameConflictsWithCharacter(folders, characters)
+
+    return needsExplicitPrefix ? `${userProfileUrl(username)}/${PROFILE_FOLDER_PATH_PREFIX}/${path}` : `${userProfileUrl(username)}/${path}`
+}
+
+function folderNameConflictsWithCharacter(folders: readonly Pick<ProfileFolder, 'name'>[], characters: readonly {name: string}[]): boolean {
+    const firstName = folders[0]?.name.toLowerCase()
+
+    if (!firstName) {
+        return false
+    }
+
+    return characters.some((character) => character.name.toLowerCase() === firstName)
 }
 
 export function characterUrl(username: string, characterName: string): string {
