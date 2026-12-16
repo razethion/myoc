@@ -329,7 +329,8 @@ describe('GET /u/:username/:path character pages', () => {
 describe('character gallery owner controls', () => {
     it('shows the edit gear only for the signed-in character owner', async () => {
         await seedAuthenticatedUser({id: 'profile-user', username: 'demo'}, 'session-token')
-        await seedCharacter({id: 'char-razeth', name: 'RAZETH', userId: 'profile-user'})
+        await seedCharacter({description: 'A friendly dragon', id: 'char-razeth', name: 'RAZETH', userId: 'profile-user'})
+        await seedMedia({characterId: 'char-razeth', id: 'media-1', sfwImageKey: 'media-1-sfw', userId: 'profile-user'})
 
         const ownerData = (await loadPath('/u/demo/RAZETH', 'demo', 'RAZETH', 'session-token')) as unknown as ProfileCharacterData
         const owner = render(CharacterGallery, {props: {data: ownerData}})
@@ -338,6 +339,8 @@ describe('character gallery owner controls', () => {
         expect(owner.body).toContain('href="/edit/char-razeth"')
         expect(owner.body).toContain('aria-label="Content settings"')
         expect(owner.body).toContain('data-sveltekit-reload')
+        expect(owner.body).toContain('A friendly dragon')
+        expect(owner.body).toContain('gallery-image')
 
         const guestData = (await loadPath('/u/demo/RAZETH', 'demo', 'RAZETH')) as unknown as ProfileCharacterData
         const guest = render(CharacterGallery, {props: {data: guestData}})
