@@ -1090,6 +1090,62 @@ describe('character gallery controller', () => {
         expect((opened.document.getElementById('gallery-lightbox') as HTMLElement & {open: boolean}).open).toBe(false)
     })
 
+    it('resolves bookmark identifiers and deep-link transitions without history writes', async () => {
+        const noMedia = createHarness({hash: '#tab:Main'})
+        const noMediaPushState = vi.spyOn(noMedia.history, 'pushState')
+        const noMediaReplaceState = vi.spyOn(noMedia.history, 'replaceState')
+        noMedia.start()
+        const noMediaImage = noMedia.document.querySelector('[data-gallery-tab-panel="Main"] .gallery-image') as HTMLElement
+        noMediaImage.removeAttribute('data-bookmark-id')
+        noMediaImage.dataset.originalUrl = 'https://media.test/not-media/original.jpg'
+        dispatchEvent(noMedia, required(noMediaImage.closest('.gallery-media'), 'gallery media'), 'click')
+        await vi.waitFor(() => expect(noMedia.viewers()).toHaveLength(1))
+        expect((noMedia.document.getElementById('gallery-lightbox') as HTMLElement).dataset.bookmarkId).toBe('')
+        expect(noMediaPushState).not.toHaveBeenCalled()
+        expect(noMediaReplaceState).not.toHaveBeenCalled()
+
+        const transitions = createHarness({hash: '#tab=Concept+Art&image=media-3%3Asfw'})
+        transitions.start()
+        await vi.waitFor(() => expect(transitions.viewers()).toHaveLength(1))
+        const firstViewer = required(transitions.viewers()[0], 'viewer')
+        dispatchEvent(transitions, transitions.window, 'hashchange')
+        expect(firstViewer.destroy).not.toHaveBeenCalled()
+        expect(transitions.viewers()).toHaveLength(1)
+
+        transitions.locations.hash = '#tab=Main&image=media-2%3Asfw'
+        dispatchEvent(transitions, transitions.window, 'hashchange')
+        await vi.waitFor(() => expect(transitions.viewers()).toHaveLength(2))
+        expect(firstViewer.destroy).toHaveBeenCalled()
+        expect((transitions.document.getElementById('gallery-lightbox') as HTMLElement).dataset.bookmarkId).toBe('media-2:sfw')
+
+        const noPanelAttribute = createHarness({hash: '#tab:Main'})
+        noPanelAttribute.start()
+        query(noPanelAttribute.document, '[data-gallery-tab-panel="Main"]').removeAttribute('data-gallery-tab-panel')
+        noPanelAttribute.locations.hash = '#image=media-2%3Asfw'
+        dispatchEvent(noPanelAttribute, noPanelAttribute.window, 'hashchange')
+        await vi.waitFor(() => expect(noPanelAttribute.viewers()).toHaveLength(1))
+
+        const noLightbox = createHarness({hash: '#image=media-2%3Asfw', includeLightbox: false})
+        noLightbox.start()
+        await vi.waitFor(() => expect(noLightbox.fetchMock).toHaveBeenCalled())
+        expect(noLightbox.viewers()).toHaveLength(0)
+
+        const nsfwFallback = createHarness({hash: '#tab:Main'})
+        nsfwFallback.start()
+        const nsfwMedia = nsfwFallback.document.querySelector('[data-nsfw-toggle-target="true"]') as HTMLElement
+        const nsfwImage = nsfwMedia.querySelector('.gallery-image') as HTMLElement
+        const nsfwToggle = query(nsfwFallback.document, '[data-display-nsfw-media]')
+        nsfwMedia.removeAttribute('data-safe-bookmark-id')
+        dispatchEvent(nsfwFallback, nsfwToggle, 'click')
+        expect(nsfwImage.dataset.bookmarkId).toBe('media-1:nsfw')
+        dispatchEvent(nsfwFallback, nsfwToggle, 'click')
+        expect(nsfwImage.dataset.bookmarkId).toBe('media-1:nsfw')
+        nsfwImage.removeAttribute('data-bookmark-id')
+        nsfwMedia.removeAttribute('data-nsfw-bookmark-id')
+        dispatchEvent(nsfwFallback, nsfwToggle, 'click')
+        expect(nsfwImage.dataset.bookmarkId).toBe('')
+    })
+
     it('ignores a queued disposal close from the previous gallery controller', async () => {
         const first = createHarness({deferClose: true, hash: '#tab:Main'})
         first.start()
