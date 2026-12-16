@@ -6,8 +6,9 @@ import {isRedirect} from '@sveltejs/kit'
 import {render} from 'svelte/server'
 import {describe, expect, it} from 'vitest'
 import {seedAuthenticatedUser, seedCharacter, seedFolder, seedMedia, seedUser, useTestDatabase} from '../../../../backend/src/test/d1'
+import CharacterGallery from '../../lib/profile/CharacterGallery.svelte'
 import ProfileOverview from '../../lib/profile/ProfileOverview.svelte'
-import type {ProfileOverviewData} from '../../lib/server/profileData'
+import type {ProfileCharacterData, ProfileOverviewData} from '../../lib/server/profileData'
 import {load as profileRedirectLoad} from '../profile/[username]/+page.server'
 import {load as profilePathRedirectLoad} from '../profile/[username]/[...path]/+page.server'
 import {load as usersRedirectLoad} from '../users/[username]/+page.server'
@@ -322,6 +323,28 @@ describe('GET /u/:username/:path character pages', () => {
         expect(data.signedIn).toBe(true)
         expect(data.displayNsfwMedia).toBe(true)
         expect(data.canEdit).toBe(true)
+    })
+})
+
+describe('character gallery owner controls', () => {
+    it('shows the edit gear only for the signed-in character owner', async () => {
+        await seedAuthenticatedUser({id: 'profile-user', username: 'demo'}, 'session-token')
+        await seedCharacter({id: 'char-razeth', name: 'RAZETH', userId: 'profile-user'})
+
+        const ownerData = (await loadPath('/u/demo/RAZETH', 'demo', 'RAZETH', 'session-token')) as unknown as ProfileCharacterData
+        const owner = render(CharacterGallery, {props: {data: ownerData}})
+
+        expect(ownerData.canEdit).toBe(true)
+        expect(owner.body).toContain('href="/edit/char-razeth"')
+        expect(owner.body).toContain('aria-label="Content settings"')
+        expect(owner.body).toContain('data-sveltekit-reload')
+
+        const guestData = (await loadPath('/u/demo/RAZETH', 'demo', 'RAZETH')) as unknown as ProfileCharacterData
+        const guest = render(CharacterGallery, {props: {data: guestData}})
+
+        expect(guestData.canEdit).toBe(false)
+        expect(guest.body).not.toContain('/edit/char-razeth')
+        expect(guest.body).not.toContain('aria-label="Content settings"')
     })
 })
 
