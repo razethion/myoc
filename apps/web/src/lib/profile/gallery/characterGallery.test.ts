@@ -44,8 +44,6 @@ type FakeViewer = {
     addHandler: (name: string, handler: (...args: unknown[]) => void) => void
     addOnceHandler: ReturnType<typeof vi.fn>
     addOverlay: ReturnType<typeof vi.fn>
-    bookmarkOptions?: Record<string, unknown>
-    bookmarkUrl: ReturnType<typeof vi.fn>
     close: ReturnType<typeof vi.fn>
     destroy: ReturnType<typeof vi.fn>
     handlers: Record<string, Array<(...args: unknown[]) => void>>
@@ -150,13 +148,13 @@ function createHarness(
             ${
                 includeImages
                     ? `
-            <div class="gallery-media" data-nsfw-toggle-target="true" data-nsfw-url="https://media.test/nsfw-original.jpg" data-nsfw-preview-url="https://media.test/nsfw-preview.webp" data-nsfw-width="400" data-nsfw-height="300" data-nsfw-title="NSFW Artist" data-nsfw-bookmark-id="media-1:nsfw" data-nsfw-alt="NSFW alt" data-safe-url="https://media.test/safe-original.jpg" data-safe-preview-url="https://media.test/safe-preview.webp" data-safe-width="400" data-safe-height="300" data-safe-title="Safe Artist" data-safe-bookmark-id="media-1:sfw" data-safe-alt="Safe alt" data-safe-hidden="false">
+            <div class="gallery-media" data-nsfw-toggle-target="true" data-nsfw-url="https://media.test/nsfw-original.jpg" data-nsfw-preview-url="https://media.test/nsfw-preview.webp" data-nsfw-width="400" data-nsfw-height="300" data-nsfw-title="NSFW Artist" data-nsfw-alt="NSFW alt" data-safe-url="https://media.test/safe-original.jpg" data-safe-preview-url="https://media.test/safe-preview.webp" data-safe-width="400" data-safe-height="300" data-safe-title="Safe Artist" data-safe-alt="Safe alt" data-safe-hidden="false">
                 <div class="gallery-image-placeholder skeleton absolute inset-0"></div>
-                <img alt="Media one" class="gallery-image" data-bookmark-id="media-1:sfw" data-original-url="https://media.test/characters/u/c/media/media-1/sfw/original.jpg" data-title="Artist One" height="300" src="https://media.test/preview-1.webp" width="400">
+                <img alt="Media one" class="gallery-image" data-original-url="https://media.test/characters/u/c/media/media-1/sfw/original.jpg" data-title="Artist One" height="300" src="https://media.test/preview-1.webp" width="400">
                 <div class="nsfw-media-warning" hidden><span>18+</span></div>
             </div>
             <div class="gallery-media">
-                <img alt="Media two" class="gallery-image" data-bookmark-id="media-2:sfw" data-original-url="https://media.test/characters/u/c/media/media-2/sfw/original.jpg" data-title="Artist Two" height="200" src="https://media.test/preview-2.webp" width="300">
+                <img alt="Media two" class="gallery-image" data-original-url="https://media.test/characters/u/c/media/media-2/sfw/original.jpg" data-title="Artist Two" height="200" src="https://media.test/preview-2.webp" width="300">
             </div>`
                     : ''
             }
@@ -166,10 +164,10 @@ function createHarness(
                 includeImages
                     ? `
             <div class="gallery-media">
-                <img alt="Deferred media" class="gallery-image" data-bookmark-id="media-3:sfw" data-deferred-original-url="https://media.test/characters/u/c/media/media-3/sfw/original.jpg" data-deferred-preview-src="https://media.test/preview-3.webp" data-deferred-src="https://media.test/preview-3.webp" data-title="Artist Three" height="150" width="250">
+                <img alt="Deferred media" class="gallery-image" data-deferred-original-url="https://media.test/characters/u/c/media/media-3/sfw/original.jpg" data-deferred-preview-src="https://media.test/preview-3.webp" data-deferred-src="https://media.test/preview-3.webp" data-title="Artist Three" height="150" width="250">
             </div>
-            <div class="gallery-media" data-nsfw-toggle-target="true" data-nsfw-url="https://media.test/deferred-nsfw.jpg" data-nsfw-preview-url="https://media.test/deferred-nsfw-preview.webp" data-nsfw-width="250" data-nsfw-height="150" data-nsfw-title="Deferred NSFW" data-nsfw-bookmark-id="media-4:nsfw" data-nsfw-alt="Deferred NSFW alt" data-safe-url="https://media.test/deferred-safe.jpg" data-safe-preview-url="https://media.test/deferred-safe-preview.webp" data-safe-width="250" data-safe-height="150" data-safe-title="Deferred safe" data-safe-bookmark-id="media-4:sfw" data-safe-alt="Deferred safe alt" data-safe-hidden="true">
-                <img alt="Deferred nsfw" class="gallery-image" data-bookmark-id="media-4:sfw" data-deferred-original-url="https://media.test/characters/u/c/media/media-4/sfw/original.jpg" data-deferred-preview-src="https://media.test/preview-4.webp" data-deferred-src="https://media.test/preview-4.webp" data-title="Artist Four" height="150" width="250">
+            <div class="gallery-media" data-nsfw-toggle-target="true" data-nsfw-url="https://media.test/deferred-nsfw.jpg" data-nsfw-preview-url="https://media.test/deferred-nsfw-preview.webp" data-nsfw-width="250" data-nsfw-height="150" data-nsfw-title="Deferred NSFW" data-nsfw-alt="Deferred NSFW alt" data-safe-url="https://media.test/deferred-safe.jpg" data-safe-preview-url="https://media.test/deferred-safe-preview.webp" data-safe-width="250" data-safe-height="150" data-safe-title="Deferred safe" data-safe-alt="Deferred safe alt" data-safe-hidden="true">
+                <img alt="Deferred nsfw" class="gallery-image" data-deferred-original-url="https://media.test/characters/u/c/media/media-4/sfw/original.jpg" data-deferred-preview-src="https://media.test/preview-4.webp" data-deferred-src="https://media.test/preview-4.webp" data-title="Artist Four" height="150" width="250">
                 <div class="nsfw-media-warning"><span>18+</span></div>
             </div>`
                     : ''
@@ -407,9 +405,6 @@ function createHarness(
             addOverlay: vi.fn(({element}: {element: HTMLElement}) => {
                 viewerElement?.appendChild(element)
             }),
-            bookmarkUrl: vi.fn((bookmarkOptions: Record<string, unknown>) => {
-                viewer.bookmarkOptions = bookmarkOptions
-            }),
             close: vi.fn(),
             destroy: vi.fn(),
             handlers,
@@ -579,23 +574,15 @@ describe('character gallery controller', () => {
         expect(gallery.document.getElementById('lightbox-download')?.getAttribute('download')).toBe('nsfw-artist.jpg')
     })
 
-    it('drives viewer events, zoom controls, color sampling, copy feedback, and close history', async () => {
+    it('drives viewer events, zoom controls, color sampling, and copy feedback without history writes', async () => {
         const gallery = createHarness({hash: '#tab=Main'})
+        const pushState = vi.spyOn(gallery.history, 'pushState')
+        const replaceState = vi.spyOn(gallery.history, 'replaceState')
         gallery.start()
         const {lightbox, viewer, viewerElement} = await openFirstLightbox(gallery)
 
         expect(lightbox.open).toBe(true)
-        expect(viewer.bookmarkUrl).toHaveBeenCalledOnce()
-        const bookmarkOptions = viewer.bookmarkOptions ?? {}
-        expect((bookmarkOptions.preserveHashParams as () => Record<string, string>)()).toEqual({
-            image: 'media-1:sfw',
-            tab: 'Main',
-        })
-        ;(bookmarkOptions.replaceState as (url: string) => void)('/u/demo/Dragon?from=profile#tab=Main&image=media-2%3Asfw')
-        expect(gallery.locations.hash).toBe('#tab=Main&image=media-2%3Asfw')
-        expect(gallery.history.state['sveltekit:metadata']).toEqual(
-            expect.objectContaining({pageUrl: 'https://example.test/u/demo/Dragon?from=profile#tab=Main&image=media-2%3Asfw'}),
-        )
+        expect(gallery.locations.hash).toBe('#tab=Main')
 
         viewer.handlers['tile-drawn']?.[0]?.()
         viewer.handlers.open?.[0]?.()
@@ -641,6 +628,8 @@ describe('character gallery controller', () => {
         expect(lightbox.open).toBe(false)
         expect(viewer.destroy).toHaveBeenCalled()
         expect(gallery.locations.hash).toBe('#tab=Main')
+        expect(pushState).not.toHaveBeenCalled()
+        expect(replaceState).not.toHaveBeenCalled()
     })
 
     it('handles viewer setup failures, gif overlays, open failures, and missing lightbox elements', async () => {
@@ -936,7 +925,7 @@ describe('character gallery controller', () => {
         expect(pendingReader.cancel).toHaveBeenCalled()
     })
 
-    it('handles image load retries, fallback source errors, NSFW persistence, and non-gallery-URL bookmarks', async () => {
+    it('handles image load retries, fallback source errors, and NSFW persistence', async () => {
         const gallery = createHarness({hash: '#Main'})
         gallery.storage.set('myoc:guest-display-nsfw-media', 'true')
         gallery.start()
@@ -973,23 +962,13 @@ describe('character gallery controller', () => {
 
         const missingLightbox = createHarness({hash: '', includeLightbox: false, includeImages: true})
         missingLightbox.start()
-        const noBookmarkImage = missingLightbox.document.querySelector('[data-gallery-tab-panel="Main"] .gallery-image') as HTMLElement
-        noBookmarkImage.removeAttribute('data-bookmark-id')
-        noBookmarkImage.dataset.originalUrl = 'not-media'
-        const noBookmarkMedia = noBookmarkImage.closest('.gallery-media') as HTMLElement
-        dispatchEvent(missingLightbox, noBookmarkMedia, 'click')
+        const nonMediaImage = missingLightbox.document.querySelector('[data-gallery-tab-panel="Main"] .gallery-image') as HTMLElement
+        nonMediaImage.dataset.originalUrl = 'not-media'
+        const nonMediaTarget = nonMediaImage.closest('.gallery-media') as HTMLElement
+        dispatchEvent(missingLightbox, nonMediaTarget, 'click')
         await vi.waitFor(() => expect(missingLightbox.fetchMock).toHaveBeenCalled())
         missingLightbox.dispose?.()
         missingLightbox.dispose = null
-
-        const derivedBookmark = createHarness({hash: '#tab:Main'})
-        derivedBookmark.start()
-        const derivedImage = derivedBookmark.document.querySelector('[data-gallery-tab-panel="Main"] .gallery-image') as HTMLElement
-        derivedImage.removeAttribute('data-bookmark-id')
-        derivedImage.dataset.originalUrl = 'https://media.test/characters/u/c/media/media-2/sfw/original.jpg'
-        dispatchEvent(derivedBookmark, required(derivedImage.closest('.gallery-media'), 'gallery media'), 'click')
-        await vi.waitFor(() => expect(derivedBookmark.viewers()).toHaveLength(1))
-        expect((derivedBookmark.document.getElementById('gallery-lightbox') as HTMLElement).dataset.bookmarkId).toBe('media-2:sfw')
 
         const dimensions = createHarness({hash: '#tab:Main'})
         dimensions.start()
@@ -1006,7 +985,6 @@ describe('character gallery controller', () => {
         const invalidUrl = createHarness({hash: '#tab:Main', includeLightbox: false})
         invalidUrl.start()
         const invalidImage = invalidUrl.document.querySelector('[data-gallery-tab-panel="Main"] .gallery-image') as HTMLElement
-        invalidImage.removeAttribute('data-bookmark-id')
         invalidImage.dataset.originalUrl = 'http://['
         dispatchEvent(invalidUrl, required(invalidImage.closest('.gallery-media'), 'gallery media'), 'click')
         await vi.waitFor(() => expect(invalidUrl.fetchMock).toHaveBeenCalled())
@@ -1018,36 +996,17 @@ describe('character gallery controller', () => {
         expect(noToggle.document.querySelector('[data-display-nsfw-media]')?.textContent).toBe('Load 18+ media')
     })
 
-    it('handles deep-link bookmarks, tab fallbacks, and disposal while requests are pending', async () => {
-        const deepLink = createHarness({hash: '#image=media-3%3Asfw'})
-        deepLink.start()
-        await vi.waitFor(() => expect(deepLink.viewers()).toHaveLength(1))
-        expect((deepLink.document.querySelector('[data-gallery-tab-panel="Concept Art"]') as HTMLElement | null)?.hidden).toBe(false)
-        expect(deepLink.locations.hash).toContain('tab=Concept+Art')
+    it('ignores image hash deep links, falls back to the default tab, and handles disposal while requests are pending', async () => {
+        const imageHash = createHarness({hash: '#image=media-3%3Asfw'})
+        imageHash.start()
+        expect(imageHash.viewers()).toHaveLength(0)
+        expect((imageHash.document.getElementById('gallery-lightbox') as HTMLElement & {open: boolean}).open).toBe(false)
+        expect(imageHash.locations.hash).toBe('#image=media-3%3Asfw')
 
-        const nsfwDeepLink = createHarness({hash: '#image=media-1%3Ansfw'})
-        nsfwDeepLink.start()
-        await vi.waitFor(() => expect(nsfwDeepLink.viewers()).toHaveLength(1))
-        expect(nsfwDeepLink.document.querySelector('[data-display-nsfw-media]')?.getAttribute('aria-pressed')).toBe('true')
-
-        const emptyHash = createHarness({hash: '#image=media-1%3Asfw'})
-        emptyHash.start()
-        await vi.waitFor(() => expect(emptyHash.viewers()).toHaveLength(1))
-        emptyHash.locations.hash = ''
-        dispatchEvent(emptyHash, emptyHash.window, 'hashchange')
-        expect((emptyHash.document.getElementById('gallery-lightbox') as HTMLElement & {open: boolean}).open).toBe(false)
-
-        const missingImage = createHarness({hash: '#image=missing%3Asfw'})
-        missingImage.start()
-        expect((missingImage.document.querySelector('[data-gallery-fullscreen-loader]') as HTMLElement | null)?.hidden).toBe(true)
-
-        const hiddenBookmark = createHarness({hash: '#tab:Main'})
-        hiddenBookmark.start()
-        const hiddenImage = hiddenBookmark.document.querySelector('[data-gallery-tab-panel="Main"] .gallery-image') as HTMLElement
-        hiddenImage.dataset.nsfwHidden = 'true'
-        hiddenBookmark.locations.hash = '#image=media-1%3Asfw'
-        dispatchEvent(hiddenBookmark, hiddenBookmark.window, 'hashchange')
-        expect(query(hiddenBookmark.document, '[data-gallery-fullscreen-loader]').hidden).toBe(true)
+        const legacyTabHash = createHarness({hash: '#Main'})
+        legacyTabHash.start()
+        expect(legacyTabHash.locations.hash).toBe('#Main')
+        expect((legacyTabHash.document.querySelector('input[value="Main"]') as HTMLInputElement).checked).toBe(true)
 
         const fallbackTab = createHarness({hash: '#zoom=2'})
         fallbackTab.start()
@@ -1060,6 +1019,7 @@ describe('character gallery controller', () => {
         const fallbackMedia = fallbackTab.document.querySelector('[data-gallery-tab-panel="Main"] .gallery-media') as EventTarget
         dispatchEvent(fallbackTab, fallbackMedia, 'click')
         await vi.waitFor(() => expect(fallbackTab.viewers()).toHaveLength(1))
+        expect(fallbackTab.locations.hash).toBe('#zoom=2')
 
         const pending = createHarness({hash: '#tab:Main'})
         let resolvePending: ((value: unknown) => void) | undefined
@@ -1078,18 +1038,18 @@ describe('character gallery controller', () => {
         resolvePending?.(createResponse([new Uint8Array([1, 2, 3, 4])]))
         expect(pending.viewers()).toHaveLength(0)
 
-        const opened = createHarness({hash: '#image=media-1%3Asfw'})
+        const opened = createHarness({hash: '#tab:Main'})
         opened.start()
-        await vi.waitFor(() => expect(opened.viewers()).toHaveLength(1))
-        const viewer = required(opened.viewers()[0], 'viewer')
+        const {viewer} = await openFirstLightbox(opened)
         opened.dispose?.()
         opened.dispose = null
         expect(viewer.destroy).toHaveBeenCalled()
         expect((opened.document.getElementById('gallery-lightbox') as HTMLElement & {open: boolean}).open).toBe(false)
+        expect(opened.locations.hash).toBe('#tab:Main')
     })
 
     it('ignores a queued disposal close from the previous gallery controller', async () => {
-        const first = createHarness({deferClose: true, hash: '#tab=Main'})
+        const first = createHarness({deferClose: true, hash: '#tab:Main'})
         first.start()
         await openFirstLightbox(first)
         first.dispose?.()
@@ -1098,15 +1058,15 @@ describe('character gallery controller', () => {
         const second = createHarness({
             deferClose: true,
             dom: {document: first.document, window: first.window},
-            hash: '#image=media-2%3Asfw',
+            hash: '#tab:Main',
         })
-        second.fetchMock.mockImplementationOnce(() => new Promise(() => {}))
         second.start()
-        const initialHash = second.locations.hash
-        expect(initialHash).toContain('image=media-2%3Asfw')
+        const {lightbox, viewer} = await openFirstLightbox(second)
+        expect(lightbox.open).toBe(true)
 
         first.flushCloseEvents()
-        expect(second.locations.hash).toBe(initialHash)
+        expect(lightbox.open).toBe(true)
+        expect(viewer.destroy).not.toHaveBeenCalled()
     })
 
     it('handles missing and non-object history state without SvelteKit metadata', () => {

@@ -18,13 +18,11 @@ export function initCharacterGallery(options) {
     let galleryColorSampleImage = null
     let galleryColorSampleLoader = null
     let galleryColorSampleSrc = ''
-    let galleryCurrentLightboxBookmarkId = ''
     let galleryLightboxObjectUrl = ''
     let galleryLightboxObjectUrlOwner = null
     let galleryLightboxRequestId = 0
     let galleryOriginalActionSequence = 0
     let galleryActiveOriginalActionId = 0
-    let gallerySuppressNextCloseBookmarkReset = false
     let galleryContextMenuImage = null
     let galleryContextMenuLongPressTimer = 0
     const galleryOriginalRequests = new Set()
@@ -53,7 +51,6 @@ export function initCharacterGallery(options) {
         const dimensions = getGalleryImageDimensions(image)
         const width = Number(original.width || dimensions.width)
         const height = Number(original.height || dimensions.height)
-        const bookmarkId = image.dataset.bookmarkId || mediaBookmarkIdFromUrl(downloadSrc)
 
         if (!lightbox || !src) {
             objectUrlOwner?.releaseObjectUrl()
@@ -61,16 +58,11 @@ export function initCharacterGallery(options) {
         }
 
         const requestId = ++galleryLightboxRequestId
-        galleryCurrentLightboxBookmarkId = bookmarkId
-        lightbox.dataset.bookmarkId = bookmarkId
         lightboxTitle.textContent = 'Image viewer'
         lightboxCredit.textContent = title
         downloadLink.href = downloadSrc
         downloadLink.download = sanitizeDownloadName(title, downloadSrc)
         resetLightboxColorState()
-        if (!options.restoreBookmark) {
-            updateGalleryBookmarkHash({image: bookmarkId, zoom: null, x: null, y: null}, {mode: 'push'})
-        }
         if (!lightbox.open) {
             lightbox.showModal()
         }
@@ -107,7 +99,7 @@ export function initCharacterGallery(options) {
 
     function createLightboxViewer(src, width, height, sourceUrl = src, requestId = galleryLightboxRequestId, actionId = 0) {
         if (galleryDisposed || requestId !== galleryLightboxRequestId || (actionId && !isGalleryOriginalActionActive(actionId))) return
-        closeLightboxViewer({preserveObjectUrl: true, resetBookmark: false})
+        closeLightboxViewer({preserveObjectUrl: true})
 
         const viewerElement = document.getElementById('lightbox-viewer')
         const viewerWrap = document.getElementById('lightbox-viewer-wrap')
@@ -206,17 +198,6 @@ export function initCharacterGallery(options) {
             setLightboxColorStatus('Image unavailable')
             setGalleryFullscreenLoaderVisible(false)
         })
-        if (typeof viewer.bookmarkUrl === 'function') {
-            viewer.bookmarkUrl({
-                preserveHashParams: () => ({
-                    tab: getActiveGalleryTabName(),
-                    image: galleryCurrentLightboxBookmarkId,
-                }),
-                requiredHashParam: 'image',
-                replaceState: (url) => updateGalleryHistory(url, 'replace'),
-            })
-        }
-
         viewerElement.dataset.imageSrc = src
         viewerElement.dataset.imageWidth = String(width)
         viewerElement.dataset.imageHeight = String(height)
@@ -263,8 +244,6 @@ export function initCharacterGallery(options) {
     }
 
     function closeLightboxViewer(options = {}) {
-        const resetBookmark = options.resetBookmark !== false
-        const updateHistory = options.updateHistory !== false
         setLightboxColorPicking(false)
         const viewer = galleryLightboxViewer
         galleryLightboxViewer = null
@@ -286,14 +265,6 @@ export function initCharacterGallery(options) {
         galleryColorSampleImage = null
         galleryColorSampleSrc = ''
         if (!options.preserveObjectUrl) releaseGalleryLightboxObjectUrl()
-        if (resetBookmark) {
-            galleryCurrentLightboxBookmarkId = ''
-            const lightbox = document.getElementById('gallery-lightbox')
-            if (lightbox) delete lightbox.dataset.bookmarkId
-            if (updateHistory) {
-                updateGalleryBookmarkHash({image: null, zoom: null, x: null, y: null}, {mode: options.historyMode || 'replace'})
-            }
-        }
     }
 
     function initLightboxControls() {
@@ -320,13 +291,7 @@ export function initCharacterGallery(options) {
         addGalleryEventListener(lightbox, 'close', (event) => {
             if (galleryDisposalCloseEvents.delete(event)) return
             galleryLightboxRequestId += 1
-            const shouldUpdateHistory = !gallerySuppressNextCloseBookmarkReset
-            gallerySuppressNextCloseBookmarkReset = false
-            closeLightboxViewer({
-                historyMode: 'push',
-                resetBookmark: true,
-                updateHistory: shouldUpdateHistory,
-            })
+            closeLightboxViewer()
             setGalleryFullscreenLoaderVisible(false)
         })
 
@@ -624,65 +589,25 @@ export function initCharacterGallery(options) {
         return baseName + '.' + extension
     }
 
-    function parseGalleryBookmarkHash() {
+    function parseGalleryTabHash() {
         const rawHash = window.location.hash.replace(/^#/, '')
-        if (!rawHash) return {}
+        if (!rawHash) return ''
 
         if (!rawHash.includes('=')) {
-            return {tab: decodeURIComponent(rawHash)}
+            return decodeURIComponent(rawHash)
         }
 
-        const params = new URLSearchParams(rawHash)
-        return {
-            tab: params.get('tab') || '',
-            image: params.get('image') || '',
-            zoom: parseBookmarkNumber(params.get('zoom')),
-            x: parseBookmarkNumber(params.get('x')),
-            y: parseBookmarkNumber(params.get('y')),
-        }
+        return new URLSearchParams(rawHash).get('tab') || ''
     }
 
-    function parseBookmarkNumber(value) {
-        if (value === null || value === '') return undefined
-        const parsed = Number(value)
-        return Number.isFinite(parsed) ? parsed : undefined
-    }
-
-    function buildGalleryBookmarkHash(values) {
-        const params = new URLSearchParams()
-        if (values.tab) params.set('tab', values.tab)
-        if (values.image) params.set('image', values.image)
-        if (Number.isFinite(values.zoom)) params.set('zoom', String(values.zoom))
-        if (Number.isFinite(values.x)) params.set('x', String(values.x))
-        if (Number.isFinite(values.y)) params.set('y', String(values.y))
-        const hash = params.toString()
-        return hash ? '#' + hash : ''
-    }
-
-    function updateGalleryBookmarkHash(updates, options = {}) {
-        const current = parseGalleryBookmarkHash()
-        const next = {
-            tab: current.tab || getActiveGalleryTabName() || defaultTabName,
-            image: current.image || '',
-            zoom: current.zoom,
-            x: current.x,
-            y: current.y,
-            ...updates,
-        }
-
-        ;['image', 'zoom', 'x', 'y'].forEach((key) => {
-            if (next[key] === null) {
-                delete next[key]
-            }
-        })
-
-        const url = window.location.pathname + window.location.search + buildGalleryBookmarkHash(next)
+    function updateGalleryTabHash(tab) {
+        const url = window.location.pathname + window.location.search + '#' + new URLSearchParams({tab}).toString()
         if (url !== window.location.pathname + window.location.search + window.location.hash) {
-            updateGalleryHistory(url, options.mode === 'push' ? 'push' : 'replace')
+            updateGalleryHistory(url)
         }
     }
 
-    function updateGalleryHistory(url, mode) {
+    function updateGalleryHistory(url) {
         if (galleryDisposed) return
         const currentState = window.history.state
         const nextState = currentState && typeof currentState === 'object' ? {...currentState} : {}
@@ -690,29 +615,7 @@ export function initCharacterGallery(options) {
         if (metadata && typeof metadata === 'object') {
             nextState['sveltekit:metadata'] = {...metadata, pageUrl: new URL(url, window.location.href).href}
         }
-        if (mode === 'push') {
-            window.history.pushState(nextState, '', url)
-        } else {
-            window.history.replaceState(nextState, '', url)
-        }
-    }
-
-    function getActiveGalleryTabName() {
-        const checkedInput = document.querySelector('input[name="gallery-sort"]:checked')
-        if (checkedInput?.value) return checkedInput.value
-        const visiblePanel = Array.from(document.querySelectorAll('[data-gallery-tab-panel]')).find((panel) => !panel.hidden)
-        return visiblePanel?.dataset.galleryTabPanel || defaultTabName
-    }
-
-    function mediaBookmarkIdFromUrl(src) {
-        try {
-            const parts = new URL(src, window.location.href).pathname.split('/')
-            const mediaIndex = parts.indexOf('media')
-            if (mediaIndex !== -1 && parts[mediaIndex + 1] && parts[mediaIndex + 2]) {
-                return parts[mediaIndex + 1] + ':' + parts[mediaIndex + 2]
-            }
-        } catch {}
-        return ''
+        window.history.replaceState(nextState, '', url)
     }
 
     function showGalleryTab(tabId) {
@@ -757,18 +660,17 @@ export function initCharacterGallery(options) {
     function initGallerySortOptions() {
         const sortInputs = Array.from(document.querySelectorAll('input[name="gallery-sort"]'))
         const validSortValues = sortInputs.map((input) => input.value)
-        const bookmark = parseGalleryBookmarkHash()
-        const requestedSort = bookmark.tab || defaultTabName
+        const requestedSort = parseGalleryTabHash() || defaultTabName
         const initialSort = validSortValues.includes(requestedSort) ? requestedSort : defaultTabName
         sortInputs.forEach((input) => {
             input.checked = input.value === initialSort
         })
-        if (!window.location.hash && initialSort) updateGalleryBookmarkHash({tab: initialSort})
+        if (!window.location.hash && initialSort) updateGalleryTabHash(initialSort)
         sortInputs.forEach((input) => {
             addGalleryEventListener(input, 'change', () => {
                 if (!input.checked) return
                 showGalleryTab(input.value)
-                updateGalleryBookmarkHash({tab: input.value, image: null, zoom: null, x: null, y: null})
+                updateGalleryTabHash(input.value)
             })
         })
         return initialSort
@@ -804,10 +706,6 @@ export function initCharacterGallery(options) {
             addGalleryEventListener(interactionTarget, 'dragstart', (event) => event.preventDefault())
             bindGalleryLongPress(interactionTarget, image)
         })
-    }
-
-    function findGalleryImageByBookmarkId(bookmarkId) {
-        return Array.from(document.querySelectorAll('.gallery-image')).find((image) => image.dataset.bookmarkId === bookmarkId)
     }
 
     function initGalleryFullscreenLoader() {
@@ -875,48 +773,6 @@ export function initCharacterGallery(options) {
             const statusElement = loader.querySelector('[data-gallery-loader-status]')
             if (statusElement) statusElement.textContent = status
         })
-    }
-
-    function openBookmarkedGalleryImageFromHash() {
-        const bookmark = parseGalleryBookmarkHash()
-        const lightbox = document.getElementById('gallery-lightbox')
-        if (!bookmark.image) {
-            setGalleryFullscreenLoaderVisible(false)
-            if (lightbox?.open) {
-                gallerySuppressNextCloseBookmarkReset = true
-                lightbox.close()
-            }
-            return
-        }
-
-        if (lightbox?.open && lightbox.dataset.bookmarkId === bookmark.image) return
-
-        setGalleryFullscreenLoaderVisible(true)
-        if (bookmark.image.endsWith(':nsfw') && allowNsfwToggle) {
-            setNsfwMediaDisplay(true)
-        }
-
-        const image = findGalleryImageByBookmarkId(bookmark.image)
-        if (!image) {
-            setGalleryFullscreenLoaderVisible(false)
-            return
-        }
-
-        const panel = image.closest('[data-gallery-tab-panel]')
-        if (panel?.dataset.galleryTabPanel) {
-            showGalleryTab(panel.dataset.galleryTabPanel)
-            if (!bookmark.tab) {
-                updateGalleryBookmarkHash({tab: panel.dataset.galleryTabPanel})
-            }
-        }
-
-        requestGalleryImageAction(image, 'open', {restoreBookmark: true, showBookmarkLoader: true})
-    }
-
-    function initGalleryBookmarkOpening() {
-        openBookmarkedGalleryImageFromHash()
-        addGalleryEventListener(window, 'hashchange', openBookmarkedGalleryImageFromHash)
-        addGalleryEventListener(window, 'popstate', openBookmarkedGalleryImageFromHash)
     }
 
     function getGalleryOriginalUrl(image) {
@@ -1255,7 +1111,6 @@ export function initCharacterGallery(options) {
 
     function requestGalleryImageAction(image, action, options = {}) {
         if (galleryDisposed || image.dataset.nsfwHidden === 'true' || !getGalleryOriginalUrl(image)) {
-            if (options.showBookmarkLoader) setGalleryFullscreenLoaderVisible(false)
             return
         }
         const actionId = beginGalleryOriginalAction()
@@ -1264,7 +1119,7 @@ export function initCharacterGallery(options) {
         setGalleryFullscreenLoaderStatus('Preparing full-resolution image…')
         if (action === 'open' && galleryLightboxViewer) {
             galleryLightboxRequestId += 1
-            closeLightboxViewer({resetBookmark: false, updateHistory: false})
+            closeLightboxViewer()
         }
 
         const originalSrc = getGalleryOriginalUrl(image)
@@ -1458,7 +1313,6 @@ export function initCharacterGallery(options) {
         if (!image || !imageUrl) return
 
         const previewUrl = displayNsfwMedia ? media.dataset.nsfwPreviewUrl : media.dataset.safePreviewUrl
-        const bookmarkId = displayNsfwMedia ? media.dataset.nsfwBookmarkId : media.dataset.safeBookmarkId
         const width = Number((displayNsfwMedia ? media.dataset.nsfwWidth : media.dataset.safeWidth) || image.width || 1)
         const height = Number((displayNsfwMedia ? media.dataset.nsfwHeight : media.dataset.safeHeight) || image.height || 1)
         const title = displayNsfwMedia ? media.dataset.nsfwTitle : media.dataset.safeTitle
@@ -1469,7 +1323,6 @@ export function initCharacterGallery(options) {
         setGalleryMediaImageSource(image, previewUrl || imageUrl, imageUrl)
         image.alt = alt || image.alt
         image.dataset.title = title || image.dataset.title || image.alt
-        image.dataset.bookmarkId = bookmarkId || image.dataset.bookmarkId || ''
         image.setAttribute('aria-label', 'Open ' + (image.dataset.title || image.alt))
         image.dataset.nsfwDisplayed = displayNsfwMedia ? 'true' : 'false'
         image.dataset.nsfwHidden = isHidden ? 'true' : 'false'
@@ -1535,7 +1388,6 @@ export function initCharacterGallery(options) {
     initGalleryFullscreenLoader()
     showGalleryTab(initialGalleryTabName)
     initNsfwToggle()
-    initGalleryBookmarkOpening()
 
     return function disposeCharacterGallery() {
         if (galleryDisposed) return
@@ -1553,7 +1405,7 @@ export function initCharacterGallery(options) {
             lightbox.addEventListener('close', (event) => galleryDisposalCloseEvents.add(event), {once: true})
             lightbox.close()
         }
-        closeLightboxViewer({resetBookmark: true, updateHistory: false})
+        closeLightboxViewer()
         clearGalleryBindings(document)
         for (const request of Array.from(galleryOriginalRequests)) {
             request.cancel()

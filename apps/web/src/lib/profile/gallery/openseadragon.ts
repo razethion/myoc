@@ -1,12 +1,10 @@
 let openseadragonLoader: Promise<void> | null = null
 
 export function loadOpenseadragon(): Promise<void> {
-    openseadragonLoader ??= loadScript('/vendor/openseadragon/openseadragon.min.js')
-        .then(() => loadScript('/vendor/openseadragon/openseadragon-bookmark-url.js'))
-        .catch((cause) => {
-            openseadragonLoader = null
-            throw cause
-        })
+    openseadragonLoader ??= loadScript('/vendor/openseadragon/openseadragon.min.js').catch((cause) => {
+        openseadragonLoader = null
+        throw cause
+    })
 
     return openseadragonLoader
 }

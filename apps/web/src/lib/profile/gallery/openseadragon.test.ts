@@ -1,7 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 
 const viewerScript = '/vendor/openseadragon/openseadragon.min.js'
-const bookmarkScript = '/vendor/openseadragon/openseadragon-bookmark-url.js'
 
 class FakeScript extends EventTarget {
     dataset: Record<string, string> = {}
@@ -49,7 +48,7 @@ afterEach(() => {
 })
 
 describe('loadOpenseadragon', () => {
-    it('loads the viewer first, then the bookmark plugin, and reuses the loaded scripts', async () => {
+    it('loads the viewer and reuses the loaded script and pending promise', async () => {
         const {loadOpenseadragon} = await import('./openseadragon')
 
         const pending = loadOpenseadragon()
@@ -57,59 +56,49 @@ describe('loadOpenseadragon', () => {
         expect([...scripts.keys()]).toEqual([viewerScript])
 
         scripts.get(viewerScript)?.dispatchEvent(new Event('load'))
-        await Promise.resolve()
-        expect([...scripts.keys()]).toEqual([viewerScript, bookmarkScript])
-
-        scripts.get(bookmarkScript)?.dispatchEvent(new Event('load'))
         await expect(pending).resolves.toBeUndefined()
 
         await expect(loadOpenseadragon()).resolves.toBeUndefined()
-        expect(appendChild).toHaveBeenCalledTimes(2)
+        expect(appendChild).toHaveBeenCalledTimes(1)
     })
 
-    it('waits for an existing loading plugin and reuses an existing loaded viewer', async () => {
+    it('reuses an existing loaded viewer', async () => {
         const {loadOpenseadragon} = await import('./openseadragon')
-        addScript(viewerScript, true)
-        const plugin = addScript(bookmarkScript)
+        const viewer = addScript(viewerScript, true)
+        await expect(loadOpenseadragon()).resolves.toBeUndefined()
+        expect(appendChild).not.toHaveBeenCalled()
+        expect(viewer.dataset.loaded).toBe('true')
+    })
 
+    it('waits for an existing loading viewer', async () => {
+        const {loadOpenseadragon} = await import('./openseadragon')
+        const loading = addScript(viewerScript)
         let settled = false
         const pending = loadOpenseadragon().then(() => {
             settled = true
         })
         await Promise.resolve()
-        await Promise.resolve()
         expect(settled).toBe(false)
 
-        plugin.dispatchEvent(new Event('load'))
+        loading.dispatchEvent(new Event('load'))
         await expect(pending).resolves.toBeUndefined()
         expect(settled).toBe(true)
-        expect(appendChild).not.toHaveBeenCalled()
     })
 
-    it.each([viewerScript, bookmarkScript])('removes a failed %s before retrying', async (failedScript) => {
+    it('removes a failed viewer script before retrying', async () => {
         const {loadOpenseadragon} = await import('./openseadragon')
 
         const pending = loadOpenseadragon()
-        if (failedScript === bookmarkScript) {
-            scripts.get(viewerScript)?.dispatchEvent(new Event('load'))
-            await Promise.resolve()
-        }
-
-        const failed = scripts.get(failedScript)
+        const failed = scripts.get(viewerScript)
         expect(failed).toBeDefined()
         failed?.dispatchEvent(new Event('error'))
 
-        await expect(pending).rejects.toThrow(`Unable to load ${failedScript}`)
-        expect(scripts.has(failedScript)).toBe(false)
+        await expect(pending).rejects.toThrow(`Unable to load ${viewerScript}`)
+        expect(scripts.has(viewerScript)).toBe(false)
 
         const retry = loadOpenseadragon()
-        if (failedScript === viewerScript) {
-            scripts.get(viewerScript)?.dispatchEvent(new Event('load'))
-        }
-        await Promise.resolve()
-        expect(scripts.get(failedScript)).not.toBe(failed)
-
-        scripts.get(bookmarkScript)?.dispatchEvent(new Event('load'))
+        expect(scripts.get(viewerScript)).not.toBe(failed)
+        scripts.get(viewerScript)?.dispatchEvent(new Event('load'))
         await expect(retry).resolves.toBeUndefined()
     })
 })

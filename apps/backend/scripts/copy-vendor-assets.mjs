@@ -20,10 +20,6 @@ await mkdir(resolve(publicVendorRoot, 'openseadragon'), {recursive: true})
 await copyFile(openseadragonScriptPath, resolve(publicVendorRoot, 'openseadragon/openseadragon.min.js'))
 await copyFile(openseadragonSourceMapPath, resolve(publicVendorRoot, 'openseadragon/openseadragon.min.js.map'))
 await rm(resolve(publicVendorRoot, 'openseadragon/OpenSeadragonHTMLelements.js'), {force: true})
-await copyFile(
-    resolve(backendRoot, 'vendor/openseadragon/openseadragon-bookmark-url.js'),
-    resolve(publicVendorRoot, 'openseadragon/openseadragon-bookmark-url.js'),
-)
 await cp(join(openseadragonAssetPath, 'images'), resolve(publicVendorRoot, 'openseadragon/images'), {recursive: true})
 
 await mkdir(resolve(publicVendorRoot, 'simplewebauthn'), {recursive: true})

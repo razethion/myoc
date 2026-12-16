@@ -38,14 +38,14 @@ describe('clearGalleryBindings', () => {
         const media = fakeElement({lightboxBound: 'true', nsfwToggleTarget: 'true'})
         const imageWithMedia = fakeElement(
             {
-                bookmarkId: 'media-1:sfw',
+                mediaId: 'media-1:sfw',
                 loadingBound: 'true',
                 longPressTriggered: 'true',
             },
             () => media,
         )
         const standaloneImage = fakeElement({loadingBound: 'true', longPressTriggered: 'true'})
-        const lightbox = fakeElement({bookmarkId: 'lightbox-state', controlsBound: 'true'})
+        const lightbox = fakeElement({lightboxState: 'lightbox-state', controlsBound: 'true'})
         const contextMenu = fakeElement({bound: 'true'})
         const panels = [fakeElement({galleryTabActivated: 'true', galleryTabPanel: 'default'})]
 
@@ -59,9 +59,9 @@ describe('clearGalleryBindings', () => {
         )
 
         expect(media.dataset).toEqual({nsfwToggleTarget: 'true'})
-        expect(imageWithMedia.dataset).toEqual({bookmarkId: 'media-1:sfw'})
+        expect(imageWithMedia.dataset).toEqual({mediaId: 'media-1:sfw'})
         expect(standaloneImage.dataset).toEqual({})
-        expect(lightbox.dataset).toEqual({bookmarkId: 'lightbox-state'})
+        expect(lightbox.dataset).toEqual({lightboxState: 'lightbox-state'})
         expect(contextMenu.dataset).toEqual({})
         expect(panels[0]?.dataset).toEqual({galleryTabPanel: 'default'})
     })
