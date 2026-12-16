@@ -5,12 +5,13 @@ import type {RecentMediaGroup} from '../recentFeedLayout'
 type Props = {
     item: RecentMediaItem
     collapsible?: boolean
+    expanded?: boolean
     group?: RecentMediaGroup
     moreCount?: number
-    onclick?: () => void
+    onclick?: (event: MouseEvent) => void
 }
 
-let {item, collapsible = false, group, moreCount = 0, onclick}: Props = $props()
+let {item, collapsible = false, expanded = false, group, moreCount = 0, onclick}: Props = $props()
 
 let image = $state<HTMLImageElement>()
 let revealed = $state(false)
@@ -153,16 +154,27 @@ const ownerAvatar = $derived({
 
     {#if collapsible && group}
         <button
-            aria-expanded="false"
-            aria-label="Show {moreCount} more {uploadLabel} for {item.character.name} by {item.user.username}"
+            aria-expanded={expanded ? 'true' : 'false'}
+            aria-label={expanded
+                ? `Hide ${moreCount} ${uploadLabel} for ${item.character.name} by ${item.user.username}`
+                : `Show ${moreCount} more ${uploadLabel} for ${item.character.name} by ${item.user.username}`}
             class="btn btn-neutral absolute inset-x-3 top-3 z-20 h-auto min-h-12 min-w-0 justify-between gap-2 px-3 py-2 opacity-90 transition-opacity hover:opacity-100 focus-visible:opacity-100 motion-reduce:transition-none"
-            onclick={onclick}
+            data-recent-stack-toggle=""
+            data-stack-run={group.id}
+            onclick={(event) => onclick?.(event)}
             type="button"
         >
-            <span class="min-w-0 truncate text-left font-bold">Show {moreCount} more {uploadLabel}</span>
+            <span class="min-w-0 truncate text-left font-bold">{expanded ? `Hide ${moreCount} ${uploadLabel}` : `Show ${moreCount} more ${uploadLabel}`}</span>
             <svg aria-hidden="true" class="h-5 w-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
                 <path d="M5 12h14" stroke-linecap="round" stroke-width="2" />
-                <path class="transition-opacity motion-reduce:transition-none" d="M12 5v14" stroke-linecap="round" stroke-width="2" />
+                <path
+                    class={expanded
+                        ? 'opacity-0 transition-opacity motion-reduce:transition-none'
+                        : 'transition-opacity motion-reduce:transition-none'}
+                    d="M12 5v14"
+                    stroke-linecap="round"
+                    stroke-width="2"
+                />
             </svg>
         </button>
     {/if}

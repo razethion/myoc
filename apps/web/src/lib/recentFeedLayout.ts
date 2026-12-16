@@ -3,6 +3,7 @@ import type {RecentMediaItem} from '@myoc/server/recentFeed'
 const RECENT_MAX_TILES_PER_ROW = 5
 
 export type RecentMediaGroup = {
+    id: string
     key: string
     items: RecentMediaItem[]
 }
@@ -16,7 +17,7 @@ export function groupSequentialRecentMediaItems(items: RecentMediaItem[]): Recen
         if (lastGroup?.key === item.groupId) {
             lastGroup.items.push(item)
         } else {
-            groups.push({items: [item], key: item.groupId})
+            groups.push({id: item.id, items: [item], key: item.groupId})
         }
     }
 
@@ -42,7 +43,14 @@ export function recentRowSizes(itemCount: number, minimumRowSize: number, maximu
     return Array.from({length: rowCount}, (_, rowIndex) => balancedMinimum + (rowIndex < largerRowCount ? 1 : 0))
 }
 
-export type RecentLayoutEntry = {kind: 'card'; item: RecentMediaItem} | {group: RecentMediaGroup; head: RecentMediaItem; kind: 'stack'}
+type RecentExpandedStack = {
+    expanded: true
+    group: RecentMediaGroup
+}
+
+export type RecentLayoutEntry =
+    | {kind: 'card'; item: RecentMediaItem; stack?: RecentExpandedStack}
+    | {group: RecentMediaGroup; head: RecentMediaItem; kind: 'stack'}
 
 export function recentLayoutEntries(groups: RecentMediaGroup[], expandedKeys: Set<string>): RecentLayoutEntry[] {
     const entries: RecentLayoutEntry[] = []
@@ -54,26 +62,42 @@ export function recentLayoutEntries(groups: RecentMediaGroup[], expandedKeys: Se
             continue
         }
 
-        if (group.items.length > 1 && !expandedKeys.has(group.key)) {
+        if (group.items.length > 1 && !expandedKeys.has(group.id)) {
             entries.push({group, head, kind: 'stack'})
         } else {
-            for (const item of group.items) {
-                entries.push({item, kind: 'card'})
-            }
+            group.items.forEach((item, index) => {
+                entries.push(
+                    index === 0 && group.items.length > 1 ? {item, kind: 'card', stack: {expanded: true, group}} : {item, kind: 'card'},
+                )
+            })
         }
     }
 
     return entries
 }
 
-export function chunkRecentLayoutEntries(entries: RecentLayoutEntry[], minimumRowSize: number): RecentLayoutEntry[][] {
-    const sizes = recentRowSizes(entries.length, minimumRowSize)
+export function chunkRecentLayoutEntries(
+    entries: RecentLayoutEntry[],
+    minimumRowSize: number,
+    frozenRowSizes: readonly number[] = [],
+): RecentLayoutEntry[][] {
     const rows: RecentLayoutEntry[][] = []
     let index = 0
 
-    for (const size of sizes) {
-        rows.push(entries.slice(index, index + size))
-        index += size
+    for (const frozenSize of frozenRowSizes) {
+        if (index >= entries.length || frozenSize <= 0) {
+            break
+        }
+
+        const end = Math.min(index + frozenSize, entries.length)
+        rows.push(entries.slice(index, end))
+        index = end
+    }
+
+    const remaining = entries.slice(index)
+    for (const size of recentRowSizes(remaining.length, minimumRowSize)) {
+        rows.push(remaining.slice(0, size))
+        remaining.splice(0, size)
     }
 
     return rows

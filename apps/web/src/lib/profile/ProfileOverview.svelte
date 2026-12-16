@@ -25,7 +25,9 @@ const visibleCharacters = $derived.by(() => {
 })
 const visibleSocialLinks = $derived(data.socialLinks.filter((link) => link.url))
 const isFolderPage = $derived(data.currentFolder !== null)
-const canonicalUrl = $derived(absoluteUrl(data.siteUrl, isFolderPage ? folderUrl(data.profileUser.username, data.folderPath) : profileUrl))
+const canonicalUrl = $derived(
+    absoluteUrl(data.siteUrl, isFolderPage ? folderUrl(data.profileUser.username, data.folderPath, data.characters) : profileUrl),
+)
 const socialImageUrl = $derived(profileSocialImageUrl(data))
 const socialImageAlt = $derived(profileSocialImageAlt(data))
 const hasProfilePhoto = $derived(Boolean(data.profileUser.profilePhotoKey))
@@ -44,7 +46,7 @@ function characterLink(character: ProfileCharacter): string {
 }
 
 function childFolderLink(folder: ProfileFolder): string {
-    return folderUrl(data.profileUser.username, [...data.folderPath, folder])
+    return folderUrl(data.profileUser.username, [...data.folderPath, folder], data.characters)
 }
 
 const SOCIAL_LABELS: Record<string, string> = {

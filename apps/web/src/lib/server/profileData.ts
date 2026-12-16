@@ -18,6 +18,7 @@ import {
     getProfileSocialLinks,
     getProfileUser,
     includeUnplacedMediaInGalleryTabs,
+    PROFILE_FOLDER_PATH_PREFIX,
     type ProfileCharacter,
     type ProfileCharacterPage,
     type ProfileFolder,
@@ -109,14 +110,20 @@ export async function loadProfilePageData(
     const db = requireProfileDatabase()
 
     const profileUser = await loadProfileUser(requestedUsername)
-    const pathSegments = getProfilePathSegments(rawPath)
+    const rawPathSegments = getProfilePathSegments(rawPath)
+    const explicitFolderPath = rawPathSegments[0] === PROFILE_FOLDER_PATH_PREFIX
+    const pathSegments = explicitFolderPath ? rawPathSegments.slice(1) : rawPathSegments
     const siteUrl = new URL(options.requestUrl).origin
     const mediaBaseUrl = env.MEDIA_PUBLIC_BASE_URL
     const currentUser = options.currentUser
     const signedIn = Boolean(currentUser)
     const guestInitial = profileUser.username.trim().charAt(0).toUpperCase()
 
-    if (pathSegments.length === 1) {
+    if (explicitFolderPath && pathSegments.length === 0) {
+        notFound()
+    }
+
+    if (!explicitFolderPath && pathSegments.length === 1) {
         const character = await getProfileCharacter(db, profileUser.id, pathSegments[0] as string)
 
         if (character) {
@@ -173,20 +180,17 @@ async function loadOverviewData(
         notFound()
     }
 
-    if (requestedUsername !== profileUser.username) {
-        const canonicalPath = [userProfileUrl(profileUser.username), ...pathSegments.map((segment) => encodeURIComponent(segment))].join(
-            '/',
-        )
+    const currentFolder = folderPath.at(-1) ?? null
+    const isFolderPage = currentFolder !== null
+    const canonicalPath = isFolderPage ? folderUrl(profileUser.username, folderPath, characters) : userProfileUrl(profileUser.username)
 
+    if (requestedUsername !== profileUser.username) {
         redirect(301, `${canonicalPath}${new URL(requestUrl).search}`)
     }
 
-    const currentFolder = folderPath.at(-1) ?? null
     const canEdit = currentUser?.id === profileUser.id
-    const isFolderPage = currentFolder !== null
     const pageTitle = isFolderPage ? `${currentFolder.name} | ${profileUser.username} | MyOC` : `${profileUser.username} | MyOC`
     const profileImageUrl = profileImageFor(profileUser, mediaBaseUrl)
-    const canonicalPath = isFolderPage ? folderUrl(profileUser.username, folderPath) : userProfileUrl(profileUser.username)
     const canonicalUrl = absoluteUrl(siteUrl, canonicalPath)
     const description = compactDescription(profileUser.bio, homePageDescription(homeStats))
     const hasProfilePhoto = Boolean(profileUser.profilePhotoKey)
@@ -199,7 +203,7 @@ async function loadOverviewData(
         description,
         folders,
         folderPath,
-        folderUrlFor: folderPath.map((_, index) => folderUrl(profileUser.username, folderPath.slice(0, index + 1))),
+        folderUrlFor: folderPath.map((_, index) => folderUrl(profileUser.username, folderPath.slice(0, index + 1), characters)),
         guestInitial,
         mediaBaseUrl,
         pageTitle,
