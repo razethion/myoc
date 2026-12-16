@@ -1,0 +1,293 @@
+.justified-gallery {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    width: 100%;
+}
+
+.justified-row {
+    align-items: stretch;
+    display: flex;
+    gap: 0.5rem;
+    width: 100%;
+}
+
+.gallery-media {
+    aspect-ratio: var(--media-width) / var(--media-height);
+    background: var(--color-base-300);
+    container-type: inline-size;
+    flex: var(--media-aspect) 1 0;
+    min-width: 0;
+    overflow: hidden;
+    position: relative;
+    -webkit-touch-callout: none;
+    user-select: none;
+}
+
+.justified-row:not(.row-force-full-width) {
+    justify-content: flex-start;
+}
+
+.justified-row:not(.row-force-full-width) .gallery-media:only-child {
+    flex: 0 1 min(100%, 34rem);
+}
+
+.justified-row.row-force-full-width .gallery-media:only-child {
+    flex: 1 1 100%;
+    max-width: none;
+    width: 100%;
+}
+
+.gallery-image {
+    display: block;
+    height: 100%;
+    object-fit: contain;
+    opacity: 1;
+    pointer-events: none;
+    user-select: none;
+    width: 100%;
+    -webkit-user-drag: none;
+}
+
+.gallery-image-placeholder {
+    border-radius: inherit;
+    pointer-events: none;
+}
+
+.gallery-media:not(.image-loading) .gallery-image-placeholder {
+    display: none;
+}
+
+.gallery-media.gallery-media-openable {
+    cursor: zoom-in;
+}
+
+.gallery-media.image-loading .gallery-image {
+    color: transparent;
+    opacity: 0;
+}
+
+.gallery-media.gallery-media-openable:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
+}
+
+.nsfw-media-warning {
+    align-items: center;
+    background: rgba(0, 0, 0, 0.18);
+    display: flex;
+    inset: 0;
+    justify-content: center;
+    padding: 0.5rem;
+    pointer-events: none;
+    position: absolute;
+    text-align: center;
+}
+
+.nsfw-media-badge {
+    align-items: center;
+    aspect-ratio: 1;
+    background: rgba(255, 60, 60, 0.37);
+    border-radius: 0.5rem;
+    box-shadow: 0 0.3rem 0.85rem rgba(0, 0, 0, 0.1);
+    color: #000;
+    display: flex;
+    flex-direction: column;
+    font-size: clamp(0.62rem, 12cqw, 0.9rem);
+    font-weight: 800;
+    gap: 0.08rem;
+    height: clamp(2.25rem, 44cqw, 3.5rem);
+    justify-content: center;
+    line-height: 1;
+    max-height: 72%;
+    max-width: 72%;
+    width: clamp(2.25rem, 44cqw, 3.5rem);
+}
+
+.nsfw-media-badge svg {
+    height: 42%;
+    width: 42%;
+}
+
+.gallery-tab-panel[hidden] {
+    display: none;
+}
+
+.gallery-lightbox-shell {
+    border-radius: 0;
+    display: grid;
+    grid-template-rows: auto minmax(18rem, 1fr) auto;
+    height: 100dvh;
+    max-height: 100dvh;
+    position: relative;
+    width: 100vw;
+}
+
+.gallery-lightbox-toolbar {
+    align-items: center;
+    border-bottom: 1px solid color-mix(in oklab, var(--color-base-content) 18%, transparent);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    justify-content: space-between;
+    min-width: 0;
+    padding: 0.75rem;
+}
+
+.gallery-lightbox-title {
+    min-width: 12rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gallery-lightbox-viewer-wrap {
+    background:
+        linear-gradient(45deg, color-mix(in oklab, var(--color-base-300) 88%, black) 25%, transparent 25%),
+        linear-gradient(-45deg, color-mix(in oklab, var(--color-base-300) 88%, black) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, color-mix(in oklab, var(--color-base-300) 88%, black) 75%),
+        linear-gradient(-45deg, transparent 75%, color-mix(in oklab, var(--color-base-300) 88%, black) 75%);
+    background-color: var(--color-base-200);
+    background-position:
+        0 0,
+        0 0.5rem,
+        0.5rem -0.5rem,
+        -0.5rem 0;
+    background-size: 1rem 1rem;
+    min-height: 0;
+    position: relative;
+}
+
+.gallery-lightbox-viewer {
+    height: 100%;
+    min-height: 18rem;
+    touch-action: none;
+    width: 100%;
+}
+
+.gallery-lightbox-viewer.is-color-picking {
+    cursor: crosshair;
+}
+
+#lightbox-color-picker-wrap[hidden],
+#lightbox-color-controls[hidden] {
+    display: none;
+}
+
+.gallery-lightbox-gif-overlay {
+    display: block;
+    height: 100%;
+    object-fit: fill;
+    pointer-events: none;
+    user-select: none;
+    width: 100%;
+}
+
+.gallery-lightbox-footer {
+    align-items: center;
+    border-top: 1px solid color-mix(in oklab, var(--color-base-content) 18%, transparent);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    justify-content: space-between;
+    min-width: 0;
+    padding: 0.75rem;
+}
+
+.gallery-lightbox-credit {
+    min-width: 0;
+}
+
+.gallery-color-preview {
+    background: var(--color-base-300);
+    border: 1px solid color-mix(in oklab, var(--color-base-content) 25%, transparent);
+    height: 5rem;
+    image-rendering: pixelated;
+    width: 5rem;
+}
+
+.gallery-color-swatch {
+    background: var(--picked-color, transparent);
+    border: 1px solid color-mix(in oklab, var(--color-base-content) 30%, transparent);
+    display: inline-block;
+    height: 1.25rem;
+    width: 1.25rem;
+}
+
+.gallery-lightbox-empty-state {
+    align-items: center;
+    background: color-mix(in oklab, var(--color-base-100) 78%, transparent);
+    display: none;
+    inset: 0;
+    justify-content: center;
+    padding: 1rem;
+    position: absolute;
+    text-align: center;
+}
+
+.gallery-lightbox-viewer-wrap.viewer-unavailable .gallery-lightbox-empty-state {
+    display: flex;
+}
+
+.gallery-fullscreen-loader {
+    align-items: center;
+    background: rgb(0 0 0 / 92%);
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    inset: 0;
+    justify-content: center;
+    padding: 1.5rem;
+    position: fixed;
+    text-align: center;
+    z-index: 80;
+}
+
+.gallery-fullscreen-loader[hidden] {
+    display: none;
+}
+
+.gallery-lightbox-shell .gallery-fullscreen-loader {
+    position: absolute;
+    z-index: 10;
+}
+
+.gallery-fullscreen-loader progress {
+    accent-color: var(--color-white);
+    appearance: none;
+    background-color: color-mix(in oklab, var(--color-white) 28%, transparent);
+    border: 1px solid color-mix(in oklab, var(--color-white) 72%, transparent);
+    border-radius: 999px;
+    color: var(--color-white);
+    height: 1rem;
+    overflow: hidden;
+    width: min(22rem, 80vw);
+}
+
+.gallery-fullscreen-loader progress::-moz-progress-bar {
+    background-color: var(--color-white);
+}
+
+.gallery-fullscreen-loader progress::-webkit-progress-bar {
+    background-color: color-mix(in oklab, var(--color-white) 28%, transparent);
+}
+
+.gallery-fullscreen-loader progress::-webkit-progress-value {
+    background-color: var(--color-white);
+}
+
+@media (max-width: 640px) {
+    .gallery-lightbox-shell {
+        height: 100dvh;
+        width: 100vw;
+    }
+
+    .gallery-lightbox-toolbar,
+    .gallery-lightbox-footer {
+        align-items: stretch;
+    }
+
+    .gallery-lightbox-title {
+        flex-basis: 100%;
+    }
+}
