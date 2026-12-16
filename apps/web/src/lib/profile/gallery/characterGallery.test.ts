@@ -1109,6 +1109,34 @@ describe('character gallery controller', () => {
         expect(savedPushState).not.toHaveBeenCalled()
         expect(savedReplaceState).not.toHaveBeenCalled()
 
+        dispatchEvent(saved, byId(saved.document, 'lightbox-close'), 'click')
+        const secondImage = saved.document.querySelectorAll('[data-gallery-tab-panel="Main"] .gallery-image')[1] as HTMLElement
+        dispatchEvent(saved, required(secondImage.closest('.gallery-media'), 'gallery media'), 'click')
+        await vi.waitFor(() => expect(saved.viewers()).toHaveLength(2))
+        const secondViewer = required(saved.viewers()[1], 'viewer')
+        secondViewer.handlers.open?.[0]?.()
+        expect(secondViewer.viewport.goHome).toHaveBeenCalledWith(true)
+        expect(secondViewer.viewport.zoomTo).not.toHaveBeenCalled()
+        expect(secondViewer.viewport.panTo).not.toHaveBeenCalled()
+
+        const sameImage = createHarness({hash: '#image=media-1%3Asfw&zoom=2'})
+        sameImage.start()
+        await vi.waitFor(() => expect(sameImage.viewers()).toHaveLength(1))
+        const sameViewer = required(sameImage.viewers()[0], 'viewer')
+        sameViewer.handlers.open?.[0]?.()
+        expect(sameViewer.viewport.zoomTo).toHaveBeenCalledWith(2, null, true)
+        sameViewer.viewport.zoomTo.mockClear()
+        dispatchEvent(sameImage, sameImage.window, 'hashchange')
+        expect(sameViewer.viewport.zoomTo).not.toHaveBeenCalled()
+        sameImage.locations.hash = '#image=media-1%3Asfw&zoom=3'
+        dispatchEvent(sameImage, sameImage.window, 'hashchange')
+        expect(sameImage.viewers()).toHaveLength(1)
+        expect(sameViewer.destroy).not.toHaveBeenCalled()
+        expect(sameViewer.viewport.zoomTo).toHaveBeenCalledWith(3, null, true)
+        sameImage.locations.hash = '#image=media-1%3Asfw'
+        dispatchEvent(sameImage, sameImage.window, 'hashchange')
+        expect(sameViewer.viewport.goHome).toHaveBeenCalledWith(true)
+
         const zoomOnly = createHarness({hash: '#image=media-1%3Asfw&zoom=1.5'})
         zoomOnly.start()
         await vi.waitFor(() => expect(zoomOnly.viewers()).toHaveLength(1))
@@ -1117,6 +1145,15 @@ describe('character gallery controller', () => {
         expect(zoomViewer.viewport.zoomTo).toHaveBeenCalledWith(1.5, null, true)
         expect(zoomViewer.viewport.panTo).not.toHaveBeenCalled()
         expect(zoomViewer.viewport.goHome).not.toHaveBeenCalled()
+
+        const panOnly = createHarness({hash: '#image=media-1%3Asfw&x=0.25&y=0.75'})
+        panOnly.start()
+        await vi.waitFor(() => expect(panOnly.viewers()).toHaveLength(1))
+        const panViewer = required(panOnly.viewers()[0], 'viewer')
+        panViewer.handlers.open?.[0]?.()
+        expect(panViewer.viewport.panTo).toHaveBeenCalledWith(expect.objectContaining({x: 0.25, y: 0.75}), true)
+        expect(panViewer.viewport.zoomTo).not.toHaveBeenCalled()
+        expect(panViewer.viewport.goHome).not.toHaveBeenCalled()
 
         const invalid = createHarness({hash: '#image=media-1%3Asfw&zoom=not-a-number&x=0.5&y='})
         invalid.start()

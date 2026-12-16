@@ -21,6 +21,8 @@ export function initCharacterGallery(options) {
     let galleryLightboxObjectUrl = ''
     let galleryLightboxObjectUrlOwner = null
     let galleryLightboxRequestId = 0
+    let galleryLightboxViewerReady = false
+    let galleryLightboxViewportKey = ''
     let galleryOriginalActionSequence = 0
     let galleryActiveOriginalActionId = 0
     let galleryContextMenuImage = null
@@ -94,12 +96,12 @@ export function initCharacterGallery(options) {
                     galleryLightboxObjectUrl !== original.objectUrl
                 )
                     return
-                createLightboxViewer(src, width, height, downloadSrc, requestId, actionId)
+                createLightboxViewer(src, width, height, downloadSrc, requestId, actionId, bookmarkId)
             })
         })
     }
 
-    function createLightboxViewer(src, width, height, sourceUrl = src, requestId = galleryLightboxRequestId, actionId = 0) {
+    function createLightboxViewer(src, width, height, sourceUrl, requestId, actionId, bookmarkId) {
         if (galleryDisposed || requestId !== galleryLightboxRequestId || (actionId && !isGalleryOriginalActionActive(actionId))) return
         closeLightboxViewer({preserveObjectUrl: true})
 
@@ -186,21 +188,16 @@ export function initCharacterGallery(options) {
 
         viewer.addHandler('tile-drawn', revealViewer)
 
-        const savedViewport = parseGalleryBookmarkHash()
-        const savedZoom = savedViewport.zoom
-        const savedX = savedViewport.x
-        const savedY = savedViewport.y
-
         viewer.addHandler('open', () => {
             if (!isCurrentViewer()) return
             if (shouldUseHtmlOverlay) {
                 addGifLightboxOverlay(viewer, src, width, height)
             }
-            const hasSavedZoom = Number.isFinite(savedZoom)
-            const hasSavedPan = Number.isFinite(savedX) && Number.isFinite(savedY)
-            if (!hasSavedZoom && !hasSavedPan) viewer.viewport.goHome(true)
-            if (hasSavedZoom) viewer.viewport.zoomTo(savedZoom, null, true)
-            if (hasSavedPan) viewer.viewport.panTo(new window.OpenSeadragon.Point(savedX, savedY), true)
+            galleryLightboxViewerReady = true
+            const bookmark = parseGalleryBookmarkHash()
+            const savedViewport = bookmark.image && bookmark.image === bookmarkId ? bookmark : {}
+            galleryLightboxViewportKey = galleryViewportKey(savedViewport)
+            applyGalleryViewport(viewer, savedViewport)
             setGalleryFullscreenLoaderStatus('Rendering image…')
         })
         viewer.addHandler('open-failed', () => {
@@ -256,6 +253,8 @@ export function initCharacterGallery(options) {
 
     function closeLightboxViewer(options = {}) {
         setLightboxColorPicking(false)
+        galleryLightboxViewerReady = false
+        galleryLightboxViewportKey = ''
         const viewer = galleryLightboxViewer
         galleryLightboxViewer = null
         if (viewer) {
@@ -628,6 +627,18 @@ export function initCharacterGallery(options) {
         return Number.isFinite(parsed) ? parsed : undefined
     }
 
+    function galleryViewportKey(bookmark) {
+        return [bookmark.zoom ?? '', bookmark.x ?? '', bookmark.y ?? ''].join('|')
+    }
+
+    function applyGalleryViewport(viewer, bookmark) {
+        const hasZoom = Number.isFinite(bookmark.zoom)
+        const hasPan = Number.isFinite(bookmark.x) && Number.isFinite(bookmark.y)
+        if (hasZoom) viewer.viewport.zoomTo(bookmark.zoom, null, true)
+        if (hasPan) viewer.viewport.panTo(new window.OpenSeadragon.Point(bookmark.x, bookmark.y), true)
+        if (!hasZoom && !hasPan) viewer.viewport.goHome(true)
+    }
+
     function updateGalleryTabHash(tab) {
         const url = window.location.pathname + window.location.search + '#' + new URLSearchParams({tab}).toString()
         if (url !== window.location.pathname + window.location.search + window.location.hash) {
@@ -827,7 +838,14 @@ export function initCharacterGallery(options) {
             return
         }
 
-        if (lightbox?.open && lightbox.dataset.bookmarkId === bookmark.image) return
+        if (lightbox?.open && lightbox.dataset.bookmarkId === bookmark.image) {
+            const viewportKey = galleryViewportKey(bookmark)
+            if (galleryLightboxViewerReady && viewportKey !== galleryLightboxViewportKey) {
+                galleryLightboxViewportKey = viewportKey
+                applyGalleryViewport(galleryLightboxViewer, bookmark)
+            }
+            return
+        }
 
         setGalleryFullscreenLoaderVisible(true)
         if (bookmark.image.endsWith(':nsfw') && allowNsfwToggle) {
