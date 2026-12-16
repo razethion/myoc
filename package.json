@@ -34,14 +34,14 @@
     "deploy": "npm run build && npm run deploy --workspace @myoc/backend && npm run deploy --workspace @myoc/web"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9",
+    "@biomejs/biome": "^2.6.10",
     "@cloudflare/vitest-plugin": "^1.10.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tailwindcss/cli": "^4.3.5",
     "@vitest/coverage-istanbul": "~5.1.2",
     "daisyui": "^5.8.3",
     "entities": "^9.0.0",
-    "knip": "^6.50.0",
+    "knip": "^6.54.0",
     "linkedom": "^0.18.15",
     "tailwindcss": "^4.3.5",
     "typescript": "7.1.1-rc",
