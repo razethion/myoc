@@ -1,5 +1,12 @@
 // @ts-nocheck -- client editor controller migrated from the Hono view
 export function initHeightChartEditor(data) {
+    const listenerAbort = new AbortController()
+    function on(target, type, handler, options) {
+        const listenerOptions = typeof options === 'object' && options !== null ? {...options} : {}
+        listenerOptions.signal = listenerAbort.signal
+        target.addEventListener(type, handler, listenerOptions)
+    }
+
     const character = data.character
     const csrfToken = data.csrfToken
     const INCHES_PER_METER = 39.37007874015748
@@ -380,7 +387,7 @@ export function initHeightChartEditor(data) {
         updateCalibrationUi()
         const image = els.calibrationFrame.querySelector('.height-chart-calibration-image')
         if (image && !image.complete) {
-            image.addEventListener('load', updateCalibrationUi, {once: true})
+            on(image, 'load', updateCalibrationUi, {once: true})
         }
     }
 
@@ -620,7 +627,7 @@ export function initHeightChartEditor(data) {
         return await response.json()
     }
 
-    els.heightFeet.addEventListener('input', () => {
+    on(els.heightFeet, 'input', () => {
         const feet = Number(els.heightFeet.value || 0)
         const inches = Number(els.heightInches.value || 0)
         state.heightMeters = Math.max(1, Math.round(feet * 12 + inches)) / INCHES_PER_METER
@@ -630,7 +637,7 @@ export function initHeightChartEditor(data) {
         renderCalibration()
     })
 
-    els.heightInches.addEventListener('input', () => {
+    on(els.heightInches, 'input', () => {
         const feet = Number(els.heightFeet.value || 0)
         const inches = Number(els.heightInches.value || 0)
         state.heightMeters = Math.max(1, Math.round(feet * 12 + inches)) / INCHES_PER_METER
@@ -640,7 +647,7 @@ export function initHeightChartEditor(data) {
         renderCalibration()
     })
 
-    els.heightMeters.addEventListener('input', () => {
+    on(els.heightMeters, 'input', () => {
         state.heightMeters = Math.max(0.01, Number(els.heightMeters.value || 0))
         state.editRevision += 1
         const parts = imperialParts(state.heightMeters)
@@ -650,7 +657,7 @@ export function initHeightChartEditor(data) {
         renderCalibration()
     })
 
-    els.imageInput.addEventListener('change', async () => {
+    on(els.imageInput, 'change', async () => {
         const file = els.imageInput.files && els.imageInput.files[0]
         if (!file) return
         try {
@@ -662,7 +669,7 @@ export function initHeightChartEditor(data) {
         }
     })
 
-    els.removeImage.addEventListener('click', () => {
+    on(els.removeImage, 'click', () => {
         if (state.objectUrl) URL.revokeObjectURL(state.objectUrl)
         state.image = null
         state.previewSrc = ''
@@ -673,7 +680,7 @@ export function initHeightChartEditor(data) {
         renderAll()
     })
 
-    document.addEventListener('input', (event) => {
+    on(document, 'input', (event) => {
         const target = event.target
         const browser = document.defaultView
         if (!browser || !(target instanceof browser.HTMLInputElement)) return
@@ -687,7 +694,7 @@ export function initHeightChartEditor(data) {
         }
     })
 
-    document.addEventListener('change', (event) => {
+    on(document, 'change', (event) => {
         const target = event.target
         const browser = document.defaultView
         if (!browser || !(target instanceof browser.HTMLInputElement)) return
@@ -704,7 +711,7 @@ export function initHeightChartEditor(data) {
         }
     })
 
-    document.addEventListener('pointerdown', (event) => {
+    on(document, 'pointerdown', (event) => {
         const target = event.target
         const browser = document.defaultView
         if (!browser || !(target instanceof browser.Element)) return
@@ -734,13 +741,13 @@ export function initHeightChartEditor(data) {
             document.removeEventListener('pointercancel', stopDragging)
         }
 
-        document.addEventListener('pointermove', moveMarker)
-        document.addEventListener('pointerup', stopDragging)
-        document.addEventListener('pointercancel', stopDragging)
+        on(document, 'pointermove', moveMarker)
+        on(document, 'pointerup', stopDragging)
+        on(document, 'pointercancel', stopDragging)
         moveMarker(event)
     })
 
-    els.saveButton.addEventListener('click', async () => {
+    on(els.saveButton, 'click', async () => {
         const savedRevision = state.editRevision
         const savedPendingFile = state.pendingFile
         const savedObjectUrl = state.objectUrl
@@ -782,9 +789,19 @@ export function initHeightChartEditor(data) {
         }
     })
 
-    document.defaultView?.addEventListener('resize', () => {
-        renderChart()
-        updateCalibrationUi()
-    })
+    if (document.defaultView) {
+        on(document.defaultView, 'resize', () => {
+            renderChart()
+            updateCalibrationUi()
+        })
+    }
     renderAll()
+
+    return () => {
+        listenerAbort.abort()
+        if (state.objectUrl) {
+            URL.revokeObjectURL(state.objectUrl)
+            state.objectUrl = ''
+        }
+    }
 }

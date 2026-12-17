@@ -58,10 +58,12 @@ export class RouteTable {
         pathname: string,
         contextFactory: (params: Record<string, string>, path: string) => RouteContext,
     ): Promise<Response> | null {
+        const normalizedMethod = method.toUpperCase()
+        const handlerMethod = normalizedMethod === 'HEAD' ? 'GET' : normalizedMethod
         const segments = pathname.split('/').filter(Boolean).map(decodeSegment)
 
         for (const route of this.routes) {
-            if (route.method !== method.toUpperCase()) {
+            if (route.method !== handlerMethod) {
                 continue
             }
 
@@ -71,7 +73,15 @@ export class RouteTable {
                 continue
             }
 
-            return route.handler(contextFactory(params, pathname))
+            const responsePromise = route.handler(contextFactory(params, pathname))
+
+            if (normalizedMethod === 'HEAD') {
+                return responsePromise.then(
+                    (response) => new Response(null, {headers: response.headers, status: response.status, statusText: response.statusText}),
+                )
+            }
+
+            return responsePromise
         }
 
         return null

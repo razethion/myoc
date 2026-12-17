@@ -1,7 +1,7 @@
 <script lang="ts">
 import {serializeJsonForHtmlScript} from '@myoc/server/scriptJson'
-import {onMount} from 'svelte'
 import {initHeightChartEditor} from '#lib/character/heightChartEditor.mjs'
+import {browser} from '$app/env'
 import '#lib/character/heightChartEditor.css'
 
 let {
@@ -30,14 +30,20 @@ let {
 const character = $derived(data.character)
 const pageDataJson = $derived(serializeJsonForHtmlScript({character: data.character}))
 
-onMount(() => {
-    initHeightChartEditor({
+$effect(() => {
+    if (!browser) return
+    const characterId = data.character.id
+    void characterId
+    const disposeController = initHeightChartEditor({
         character: data.character,
         csrfToken: data.currentUser.csrfToken,
         directUploadFileMaxBytes: data.directUploadFileMaxBytes,
         galleryChunkSize: data.galleryChunkSize,
         maxImageFileBytes: data.maxImageFileBytes,
     })
+    return () => {
+        disposeController?.()
+    }
 })
 </script>
 

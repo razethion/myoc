@@ -1,8 +1,8 @@
 <script lang="ts">
 import {serializeJsonForHtmlScript} from '@myoc/server/scriptJson'
-import {onMount} from 'svelte'
 import {initCharacterSettings} from '#lib/character/characterSettings.mjs'
 import {initUploadCenter} from '#lib/character/uploadCenter.mjs'
+import {browser} from '$app/env'
 import '#lib/character/characterSettings.css'
 
 let {
@@ -66,9 +66,12 @@ const CHARACTER_NAME_INPUT_PATTERN = String.raw`(?=.*[A-Za-z0-9])[A-Za-z0-9 _'.\
 const CHARACTER_NAME_INPUT_TITLE =
     'Use letters, numbers, spaces, apostrophes, quotation marks, hyphens, underscores, periods, and parentheses. Include at least one letter or number.'
 
-onMount(() => {
-    initUploadCenter()
-    initCharacterSettings({
+$effect(() => {
+    if (!browser) return
+    const characterId = data.character.id
+    void characterId
+    const disposeUploadCenter = initUploadCenter()
+    const disposeController = initCharacterSettings({
         character: data.character,
         characterProfileBaseUrl: data.characterProfileBaseUrl,
         csrfToken: data.currentUser.csrfToken,
@@ -77,6 +80,10 @@ onMount(() => {
         media: data.media,
         galleryTabs: data.galleryTabs,
     })
+    return () => {
+        disposeController?.()
+        disposeUploadCenter?.()
+    }
 })
 </script>
 

@@ -1,5 +1,12 @@
 // @ts-nocheck -- client editor controller migrated from the Hono view
 export function initCharacterManagement(data) {
+    const listenerAbort = new AbortController()
+    function on(target, type, handler, options) {
+        const listenerOptions = typeof options === 'object' && options !== null ? {...options} : {}
+        listenerOptions.signal = listenerAbort.signal
+        target.addEventListener(type, handler, listenerOptions)
+    }
+
     const csrfToken = data.csrfToken
     let folders = data.folders
     let characters = data.characters
@@ -78,7 +85,7 @@ export function initCharacterManagement(data) {
     }
 
     function bindProfileCropperSelectionBounds(cropperCanvas, cropperImage, cropperSelection) {
-        cropperSelection.addEventListener('change', (event) => {
+        on(cropperSelection, 'change', (event) => {
             if (!selectionWithinBounds(event.detail, getProfileCropperImageBounds(cropperCanvas, cropperImage))) {
                 event.preventDefault()
             }
@@ -968,9 +975,38 @@ export function initCharacterManagement(data) {
         return URL.createObjectURL(new Blob([bytes], {type: file.type || 'application/octet-stream'}))
     }
 
+    async function ensureCropperReady() {
+        if (typeof globalThis.Cropper !== 'undefined') return
+        const existing = Array.from(document.querySelectorAll('script')).find(
+            (script) => script.src && script.src.includes('/vendor/cropperjs/cropper.min.js'),
+        )
+        if (existing) {
+            await new Promise((resolve, reject) => {
+                existing.addEventListener('load', resolve, {once: true})
+                existing.addEventListener('error', () => reject(new Error('Profile image editor could not load. Refresh and try again.')), {
+                    once: true,
+                })
+                if (existing.readyState === 'complete') resolve()
+            })
+        } else {
+            await new Promise((resolve, reject) => {
+                const script = document.createElement('script')
+                script.src = '/vendor/cropperjs/cropper.min.js'
+                script.addEventListener('load', resolve, {once: true})
+                script.addEventListener('error', () => reject(new Error('Profile image editor could not load. Refresh and try again.')), {
+                    once: true,
+                })
+                document.head.append(script)
+            })
+        }
+        if (typeof globalThis.Cropper === 'undefined') {
+            throw new Error('Profile image editor could not load. Refresh and try again.')
+        }
+    }
+
     async function loadCharacterProfileForCropping(file) {
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
-        if (typeof Cropper === 'undefined') throw new Error('Profile image editor could not load. Refresh and try again.')
+        await ensureCropperReady()
         if (characterProfileCropperInstance) characterProfileCropperInstance.destroy()
         if (characterProfileObjectUrl) URL.revokeObjectURL(characterProfileObjectUrl)
         characterProfileObjectUrl = await createPreviewObjectUrl(file)
@@ -1020,7 +1056,7 @@ export function initCharacterManagement(data) {
     async function loadFolderImageForCropping(kind, file) {
         if (kind === 'edit' && (!editTargetFolderId || !folderById(editTargetFolderId))) throw new Error('Select a folder first.')
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
-        if (typeof Cropper === 'undefined') throw new Error('Folder image editor could not load. Refresh and try again.')
+        await ensureCropperReady()
         const context = folderImageCropContext(kind)
         resetFolderImageCropper(kind, false)
         context.state.objectUrl = await createPreviewObjectUrl(file)
@@ -1161,13 +1197,13 @@ export function initCharacterManagement(data) {
         showToast('Folder updated.')
     }
 
-    document.getElementById('create-character-button').addEventListener('click', () => {
+    on(document.getElementById('create-character-button'), 'click', () => {
         renderFolderControls()
         createCharacterModal.showModal()
         document.getElementById('new-character-name').focus()
     })
 
-    document.getElementById('create-folder-button').addEventListener('click', () => {
+    on(document.getElementById('create-folder-button'), 'click', () => {
         renderFolderControls()
         createFolderForm.reset()
         resetFolderImageCropper('new')
@@ -1175,7 +1211,7 @@ export function initCharacterManagement(data) {
         document.getElementById('new-folder-name').focus()
     })
 
-    characterProfileInput.addEventListener('change', async () => {
+    on(characterProfileInput, 'change', async () => {
         resetCharacterProfileCropper()
         const file = characterProfileInput.files && characterProfileInput.files[0]
         if (!file) return
@@ -1188,7 +1224,7 @@ export function initCharacterManagement(data) {
         }
     })
 
-    editFolderImageInput.addEventListener('change', async () => {
+    on(editFolderImageInput, 'change', async () => {
         const file = editFolderImageInput.files && editFolderImageInput.files[0]
         if (!file) return
         try {
@@ -1201,19 +1237,19 @@ export function initCharacterManagement(data) {
         }
     })
 
-    document.querySelector('[data-cancel-edit-folder-image-crop]').addEventListener('click', () => {
+    on(document.querySelector('[data-cancel-edit-folder-image-crop]'), 'click', () => {
         const folder = editTargetFolderId ? folderById(editTargetFolderId) : null
         resetFolderImageCropper('edit')
         updateEditFolderCurrentImage(folder)
     })
 
-    editFolderRemoveImageButton.addEventListener('click', () => {
+    on(editFolderRemoveImageButton, 'click', () => {
         editFolderRemoveImage = true
         resetFolderImageCropper('edit')
         updateEditFolderCurrentImage(null)
     })
 
-    editFolderForm.addEventListener('submit', async (event) => {
+    on(editFolderForm, 'submit', async (event) => {
         event.preventDefault()
         const button = editFolderForm.querySelector('[type="submit"]')
         button.disabled = true
@@ -1226,7 +1262,7 @@ export function initCharacterManagement(data) {
         }
     })
 
-    newFolderImageInput.addEventListener('change', async () => {
+    on(newFolderImageInput, 'change', async () => {
         const file = newFolderImageInput.files && newFolderImageInput.files[0]
         if (!file) return
         try {
@@ -1237,11 +1273,11 @@ export function initCharacterManagement(data) {
         }
     })
 
-    document.querySelector('[data-cancel-new-folder-image-crop]').addEventListener('click', () => {
+    on(document.querySelector('[data-cancel-new-folder-image-crop]'), 'click', () => {
         resetFolderImageCropper('new')
     })
 
-    createCharacterForm.addEventListener('submit', async (event) => {
+    on(createCharacterForm, 'submit', async (event) => {
         event.preventDefault()
         const button = createCharacterForm.querySelector('[type="submit"]')
         button.disabled = true
@@ -1278,7 +1314,7 @@ export function initCharacterManagement(data) {
         }
     })
 
-    createFolderForm.addEventListener('submit', async (event) => {
+    on(createFolderForm, 'submit', async (event) => {
         event.preventDefault()
         const button = createFolderForm.querySelector('[type="submit"]')
         button.disabled = true
@@ -1308,12 +1344,12 @@ export function initCharacterManagement(data) {
         }
     })
 
-    document.addEventListener('change', (event) => {
+    on(document, 'change', (event) => {
         if (!event.target.closest('[data-folder-character-checkbox]')) return
         updateFolderCharacterSelectionCount()
     })
 
-    document.addEventListener('click', async (event) => {
+    on(document, 'click', async (event) => {
         const selectFolderButton = event.target.closest('[data-select-folder]')
         const addSelectedCharactersButton = event.target.closest('[data-add-selected-characters-to-folder]')
         const removePlacementButton = event.target.closest('[data-remove-placement]')
@@ -1392,7 +1428,7 @@ export function initCharacterManagement(data) {
         }
     })
 
-    deleteCharacterForm.addEventListener('submit', async (event) => {
+    on(deleteCharacterForm, 'submit', async (event) => {
         event.preventDefault()
         if (!deleteTargetCharacterId) return
         try {
@@ -1414,7 +1450,7 @@ export function initCharacterManagement(data) {
         }
     })
 
-    deleteFolderModal.addEventListener('click', async (event) => {
+    on(deleteFolderModal, 'click', async (event) => {
         if (event.target.matches('[data-cancel-delete-folder]')) {
             deleteFolderModal.close()
             return
@@ -1444,7 +1480,7 @@ export function initCharacterManagement(data) {
         }
     })
 
-    document.addEventListener('dragstart', (event) => {
+    on(document, 'dragstart', (event) => {
         const folder = event.target.closest('[data-folder-sort-item]')
         const profileCharacter = event.target.closest('[data-profile-character-id]')
         const placementCharacter = event.target.closest('[data-placement-character-id]')
@@ -1472,9 +1508,9 @@ export function initCharacterManagement(data) {
         }
     })
 
-    document.addEventListener('dragend', clearDragState)
+    on(document, 'dragend', clearDragState)
 
-    document.addEventListener('dragover', (event) => {
+    on(document, 'dragover', (event) => {
         if (!dragged) return
         if (dragged.type === 'folder') {
             const placement = folderPlacementFromEvent(event)
@@ -1496,7 +1532,7 @@ export function initCharacterManagement(data) {
         }
     })
 
-    document.addEventListener('dragleave', (event) => {
+    on(document, 'dragleave', (event) => {
         const dropzone = event.target.closest('[data-profile-dropzone], [data-placement-dropzone]')
         const nextTarget = event.relatedTarget
         const isStillInside = nextTarget && nextTarget.nodeType && dropzone && dropzone.contains(nextTarget)
@@ -1506,7 +1542,7 @@ export function initCharacterManagement(data) {
         }
     })
 
-    document.addEventListener('drop', async (event) => {
+    on(document, 'drop', async (event) => {
         if (!dragged) return
 
         if (dragged.type === 'folder') {
@@ -1523,42 +1559,52 @@ export function initCharacterManagement(data) {
         }
     })
 
-    document.addEventListener('pointerdown', beginPointerDragCandidate)
-    window.addEventListener('pointermove', handlePointerDragMove, {passive: false})
-    window.addEventListener('pointerup', handlePointerDragEnd)
-    window.addEventListener('pointercancel', cancelPointerDrag)
+    on(document, 'pointerdown', beginPointerDragCandidate)
+    on(window, 'pointermove', handlePointerDragMove, {passive: false})
+    on(window, 'pointerup', handlePointerDragEnd)
+    on(window, 'pointercancel', cancelPointerDrag)
 
     document
         .querySelectorAll(
             '[data-close-create-character-modal], [data-close-create-folder-modal], [data-close-edit-folder-modal], [data-close-delete-character-modal]',
         )
         .forEach((button) => {
-            button.addEventListener('click', () => button.closest('dialog').close())
+            on(button, 'click', () => button.closest('dialog').close())
         })
 
-    createCharacterModal.addEventListener('close', () => {
+    on(createCharacterModal, 'close', () => {
         createCharacterForm.reset()
         resetCharacterProfileCropper()
     })
-    createFolderModal.addEventListener('close', () => {
+    on(createFolderModal, 'close', () => {
         createFolderForm.reset()
         resetFolderImageCropper('new')
     })
-    editFolderModal.addEventListener('close', () => {
+    on(editFolderModal, 'close', () => {
         editFolderForm.reset()
         resetFolderImageCropper('edit')
         editTargetFolderId = null
         editFolderRemoveImage = false
         updateEditFolderCurrentImage(null)
     })
-    deleteCharacterModal.addEventListener('close', () => {
+    on(deleteCharacterModal, 'close', () => {
         deleteCharacterForm.reset()
         deleteTargetCharacterId = null
         deleteTargetCharacterName = ''
     })
-    deleteFolderModal.addEventListener('close', () => {
+    on(deleteFolderModal, 'close', () => {
         deleteTargetFolderId = null
     })
 
     renderAll()
+
+    return () => {
+        listenerAbort.abort()
+        clearDragState()
+        resetCharacterProfileCropper()
+        resetFolderImageCropper('new')
+        resetFolderImageCropper('edit')
+        folderDropMarker.remove()
+        characterDropMarker.remove()
+    }
 }

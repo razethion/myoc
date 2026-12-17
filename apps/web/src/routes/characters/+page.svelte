@@ -1,8 +1,8 @@
 <script lang="ts">
 import {serializeJsonForHtmlScript} from '@myoc/server/scriptJson'
-import {onMount} from 'svelte'
 import {initCharacterManagement} from '#lib/character/characterManagement.mjs'
 import {initUploadCenter} from '#lib/character/uploadCenter.mjs'
+import {browser} from '$app/env'
 import '#lib/character/characterManagement.css'
 
 let {
@@ -60,15 +60,22 @@ function formatCount(count: number, singular: string, plural = `${singular}s`): 
     return `${count} ${count === 1 ? singular : plural}`
 }
 
-onMount(() => {
-    initUploadCenter()
-    initCharacterManagement({
+$effect(() => {
+    if (!browser) return
+    const userId = data.currentUser.id
+    void userId
+    const disposeUploadCenter = initUploadCenter()
+    const disposeController = initCharacterManagement({
         csrfToken: data.currentUser.csrfToken,
         folders: data.folders,
         characters: data.characters,
         placements: data.placements,
         initialSelectedFolderId: data.folders[0]?.id ?? null,
     })
+    return () => {
+        disposeController?.()
+        disposeUploadCenter?.()
+    }
 })
 </script>
 

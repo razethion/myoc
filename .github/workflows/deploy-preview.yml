@@ -676,7 +676,10 @@ jobs:
             compatibility_date: '2026-09-01',
             compatibility_flags: ['nodejs_als'],
             workers_dev: true,
-            vars: { MEDIA_PUBLIC_BASE_URL: process.env.MEDIA_BASE_URL },
+            vars: {
+              IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
+              MEDIA_PUBLIC_BASE_URL: process.env.MEDIA_BASE_URL,
+            },
             d1_databases: backendConfig.d1_databases,
             kv_namespaces: [
               {
@@ -684,6 +687,23 @@ jobs:
                 id: process.env.CACHE_ID,
               },
             ],
+            r2_buckets: backendConfig.r2_buckets,
+            queues: {
+              producers: [
+                { binding: 'IMAGE_PROCESSING_QUEUE', queue: process.env.IMAGE_QUEUE },
+                { binding: 'IMAGE_PROCESSING_DLQ', queue: process.env.IMAGE_DLQ },
+              ],
+            },
+            ratelimits: backendConfig.ratelimits,
+            durable_objects: {
+              bindings: [
+                {
+                  name: 'MYOC_DOCKER_SHARP_CONTAINER',
+                  class_name: 'MyocDockerSharpContainer',
+                  script_name: process.env.BACKEND_WORKER_NAME,
+                },
+              ],
+            },
             observability: {
               logs: {
                 enabled: true,

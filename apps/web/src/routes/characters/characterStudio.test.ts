@@ -4,7 +4,15 @@ import {env, withEnv} from 'cloudflare:workers'
 import {createCsrfToken} from '@myoc/server/session'
 import {render} from 'svelte/server'
 import {describe, expect, it, vi} from 'vitest'
-import {queryOne, seedAuthenticatedUser, seedCharacter, seedFolder, seedMedia, useTestDatabase} from '../../../../backend/src/test/d1'
+import {
+    queryOne,
+    seedAuthenticatedUser,
+    seedCharacter,
+    seedFolder,
+    seedMedia,
+    seedUser,
+    useTestDatabase,
+} from '../../../../backend/src/test/d1'
 import {POST as createCharacter} from '../api/characters/+server'
 import {POST as createJob} from '../api/image-uploads/+server'
 import {DELETE as deleteJob, GET as getJob} from '../api/image-uploads/[jobId]/+server'
@@ -266,10 +274,30 @@ describe('character studio pages', () => {
 
     it('returns 404 for a character the user does not own', async () => {
         await seedStudioUser()
+        await seedUser({id: 'other-user', username: 'other'})
+        await seedCharacter({id: 'other-character', userId: 'other-user', name: 'Foreign', profileImageKey: 'foreign-profile'})
 
         await expect(
             withEnv(studioEnv(), () =>
-                loadSettings({...eventFor('/edit/other', sessionToken), params: {characterId: 'missing-character'}} as never),
+                loadSettings({...eventFor('/edit/other-character', sessionToken), params: {characterId: 'other-character'}} as never),
+            ),
+        ).rejects.toMatchObject({status: 404})
+        await expect(
+            withEnv(studioEnv(), () =>
+                loadHeightChart({
+                    ...eventFor('/edit/other-character/height-chart', sessionToken),
+                    params: {characterId: 'other-character'},
+                } as never),
+            ),
+        ).rejects.toMatchObject({status: 404})
+    })
+
+    it('returns 404 for a missing character', async () => {
+        await seedStudioUser()
+
+        await expect(
+            withEnv(studioEnv(), () =>
+                loadSettings({...eventFor('/edit/missing', sessionToken), params: {characterId: 'missing-character'}} as never),
             ),
         ).rejects.toMatchObject({status: 404})
         await expect(
