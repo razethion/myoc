@@ -688,11 +688,6 @@ jobs:
               },
             ],
             r2_buckets: backendConfig.r2_buckets,
-            queues: {
-              producers: [
-                { binding: 'IMAGE_PROCESSING_QUEUE', queue: process.env.IMAGE_QUEUE },
-              ],
-            },
             ratelimits: backendConfig.ratelimits,
             durable_objects: {
               bindings: [

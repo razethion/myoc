@@ -56,14 +56,6 @@
       "remote": true
     }
   ],
-  "queues": {
-    "producers": [
-      {
-        "binding": "IMAGE_PROCESSING_QUEUE",
-        "queue": "myoc-image-processing"
-      }
-    ]
-  },
   "ratelimits": [
     {
       "name": "IMAGE_UPLOAD_NETWORK_RATE_LIMITER",

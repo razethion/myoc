@@ -665,6 +665,12 @@ export async function consumeImageUploadProcessingMessage(
 }
 
 async function dispatchImageUploadOutbox(env: Bindings, now: Date): Promise<number> {
+    const queue = env.IMAGE_PROCESSING_QUEUE
+
+    if (!queue) {
+        return 0
+    }
+
     const rows = await env.DB.prepare(
         `SELECT id, task_id
          FROM image_queue_outbox
@@ -681,7 +687,7 @@ async function dispatchImageUploadOutbox(env: Bindings, now: Date): Promise<numb
         const message = {version: 1, kind: 'upload', taskId: row.task_id} satisfies ImageUploadProcessingMessage
 
         try {
-            await env.IMAGE_PROCESSING_QUEUE.send(message, {contentType: 'json'})
+            await queue.send(message, {contentType: 'json'})
             await env.DB.batch([
                 env.DB.prepare(
                     `UPDATE image_queue_outbox
@@ -1971,20 +1977,22 @@ async function reportPendingImageTaskFailures(
             })
             const deadLetterQueue = env.IMAGE_PROCESSING_DLQ
 
-            if (deadLetterQueue) {
-                await deadLetterQueue.send(
-                    {
-                        version: 1,
-                        kind: 'upload',
-                        taskId: failure.id,
-                        failureId: failure.failure_event_id,
-                        jobId: failure.job_id,
-                        errorCode: failure.error_code,
-                        error: failure.error_message.slice(0, 2_000),
-                    } satisfies ImageProcessingFailureMessage,
-                    {contentType: 'json'},
-                )
+            if (!deadLetterQueue) {
+                throw new Error('Image processing DLQ binding is not configured.')
             }
+
+            await deadLetterQueue.send(
+                {
+                    version: 1,
+                    kind: 'upload',
+                    taskId: failure.id,
+                    failureId: failure.failure_event_id,
+                    jobId: failure.job_id,
+                    errorCode: failure.error_code,
+                    error: failure.error_message.slice(0, 2_000),
+                } satisfies ImageProcessingFailureMessage,
+                {contentType: 'json'},
+            )
             await env.DB.prepare(
                 `UPDATE image_processing_tasks
                  SET failure_reported_at = CURRENT_TIMESTAMP

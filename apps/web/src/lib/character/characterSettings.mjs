@@ -1112,6 +1112,7 @@ export function initCharacterSettings(data) {
             body: JSON.stringify(completeBody),
         })
         if (result.job) {
+            if (disposed) throw new Error('The editor closed before the upload finished.')
             if (progress) progress({status: 'Processing', percent: 95, detail: 'Processing image'})
             return await new Promise((resolve, reject) => {
                 window.myocUploadCenter?.track(result, {
@@ -1132,6 +1133,7 @@ export function initCharacterSettings(data) {
                 })
             })
         }
+        if (disposed) throw new Error('The editor closed before the upload finished.')
         addUploadedMedia(result.media, progress)
         return result.media
     }
