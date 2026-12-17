@@ -665,7 +665,9 @@ export async function consumeImageUploadProcessingMessage(
 }
 
 async function dispatchImageUploadOutbox(env: Bindings, now: Date): Promise<number> {
-    const queue = env.IMAGE_PROCESSING_QUEUE
+    // The web Worker can produce only to the dedicated upload queue, which isolates
+    // upload work from the administrative processing queue.
+    const queue = env.IMAGE_UPLOAD_QUEUE ?? env.IMAGE_PROCESSING_QUEUE
 
     if (!queue) {
         return 0
@@ -1939,7 +1941,7 @@ async function failTask(db: D1Database, task: TaskRow, leaseId: string, code: st
 }
 
 async function reportPendingImageTaskFailures(
-    env: Pick<Bindings, 'DB' | 'IMAGE_PROCESSING_DLQ'>,
+    env: Pick<Bindings, 'DB' | 'IMAGE_PROCESSING_DLQ' | 'IMAGE_UPLOAD_QUEUE'>,
     filter: {jobId?: string; taskId?: string} = {},
 ): Promise<void> {
     const conditions = ["state = 'failed'", 'failure_event_id IS NOT NULL', 'failure_reported_at IS NULL']
@@ -1975,24 +1977,28 @@ async function reportPendingImageTaskFailures(
                 errorCode: failure.error_code,
                 errorMessage: failure.error_message,
             })
+            const failureMessage = {
+                version: 1,
+                kind: 'upload',
+                taskId: failure.id,
+                failureId: failure.failure_event_id,
+                jobId: failure.job_id,
+                errorCode: failure.error_code,
+                error: failure.error_message.slice(0, 2_000),
+            } satisfies ImageProcessingFailureMessage
             const deadLetterQueue = env.IMAGE_PROCESSING_DLQ
+            const uploadQueue = env.IMAGE_UPLOAD_QUEUE
 
-            if (!deadLetterQueue) {
-                throw new Error('Image processing DLQ binding is not configured.')
+            if (deadLetterQueue) {
+                await deadLetterQueue.send(failureMessage, {contentType: 'json'})
+            } else if (uploadQueue) {
+                // The web Worker has no dead-letter queue binding. Send the failure to
+                // the dedicated upload queue; the backend consumer validates it and
+                // forwards it to the dead-letter queue.
+                await uploadQueue.send(failureMessage, {contentType: 'json'})
+            } else {
+                throw new Error('Image processing failure queue binding is not configured.')
             }
-
-            await deadLetterQueue.send(
-                {
-                    version: 1,
-                    kind: 'upload',
-                    taskId: failure.id,
-                    failureId: failure.failure_event_id,
-                    jobId: failure.job_id,
-                    errorCode: failure.error_code,
-                    error: failure.error_message.slice(0, 2_000),
-                } satisfies ImageProcessingFailureMessage,
-                {contentType: 'json'},
-            )
             await env.DB.prepare(
                 `UPDATE image_processing_tasks
                  SET failure_reported_at = CURRENT_TIMESTAMP

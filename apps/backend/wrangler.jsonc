@@ -51,6 +51,10 @@
         "queue": "myoc-image-processing"
       },
       {
+        "binding": "IMAGE_UPLOAD_QUEUE",
+        "queue": "myoc-image-upload"
+      },
+      {
         "binding": "IMAGE_PROCESSING_DLQ",
         "queue": "myoc-image-processing-dlq"
       }
@@ -58,6 +62,15 @@
     "consumers": [
       {
         "queue": "myoc-image-processing",
+        "max_batch_size": 1,
+        "max_batch_timeout": 0,
+        "max_retries": 10,
+        "dead_letter_queue": "myoc-image-processing-dlq",
+        "max_concurrency": 8,
+        "retry_delay": 1
+      },
+      {
+        "queue": "myoc-image-upload",
         "max_batch_size": 1,
         "max_batch_timeout": 0,
         "max_retries": 10,
@@ -92,7 +105,8 @@
     "D1_DATABASE_ID": "909ada8f-fc57-47ad-83e1-18ffe863debb",
     "IMAGE_PROCESSING_DLQ_NAME": "myoc-image-processing-dlq",
     "IMAGE_UPLOAD_ASYNC_ENABLED": "true",
-    "MEDIA_PUBLIC_BASE_URL": "https://m.myoc.art"
+    "MEDIA_PUBLIC_BASE_URL": "https://m.myoc.art",
+    "IMAGE_UPLOAD_QUEUE_NAME": "myoc-image-upload"
   },
   "secrets": {
     "required": ["D1_REST_API_TOKEN", "PREVIEW_PROCESSOR_TOKEN", "RECENT_FEED_CURSOR_SECRET"]

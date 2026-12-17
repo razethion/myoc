@@ -82,5 +82,13 @@
         "script_name": "myoc-backend"
       }
     ]
+  },
+  "queues": {
+    "producers": [
+      {
+        "binding": "IMAGE_UPLOAD_QUEUE",
+        "queue": "myoc-image-upload"
+      }
+    ]
   }
 }

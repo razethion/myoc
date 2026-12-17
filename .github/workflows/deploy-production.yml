@@ -51,6 +51,7 @@ jobs:
         run: |
           for queue in \
             myoc-image-processing \
+            myoc-image-upload \
             myoc-image-processing-dlq
           do
             npx wrangler queues info "$queue" >/dev/null 2>&1 || npx wrangler queues create "$queue"

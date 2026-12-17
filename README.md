@@ -117,8 +117,11 @@ It uses the saved cropped image before compression. If that source is missing, i
 under a retained-original key and uses those bytes for this run and later runs. A new image upload supplies a new cropped source.
 The current thumbnail stays available until its replacement is ready. A concurrent user upload takes precedence.
 
-All image jobs use `IMAGE_PROCESSING_QUEUE` and `IMAGE_PROCESSING_DLQ`. Queue messages identify the job type;
-they do not select a container. Uploads and both regeneration jobs share the container pool.
+Administrative regeneration jobs use `IMAGE_PROCESSING_QUEUE`. Upload work uses the dedicated
+`IMAGE_UPLOAD_QUEUE`, so the web Worker can dispatch uploads without access to the administrative queue.
+The backend consumes `IMAGE_UPLOAD_QUEUE` and forwards verified upload failure reports to `IMAGE_PROCESSING_DLQ`.
+Queue messages identify the job type; they do not select a container. Uploads and both regeneration jobs share the
+container pool.
 
 In Admin Options, **Repair missing or non-AVIF previews and blurs** limits media preview regeneration to variants
 with a missing preview key or a stored preview format other than AVIF. NSFW variants also qualify when their blur key

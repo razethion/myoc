@@ -1497,6 +1497,71 @@ describe('image upload jobs', () => {
         }
     })
 
+    it('dispatches new upload work to the dedicated upload queue when bound', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        const uploadQueue = createQueue()
+        const webEnv = {
+            ...setup.env,
+            IMAGE_PROCESSING_QUEUE: undefined,
+            IMAGE_UPLOAD_QUEUE: uploadQueue.queue,
+        } as unknown as Bindings
+
+        const job = await createSquareImageUploadJob(webEnv, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'dedicated-upload-queue',
+            bytes: await pngBytes(),
+            now,
+        })
+
+        expect(job.state).toBe('waiting')
+        expect(uploadQueue.messages).toHaveLength(1)
+        expect(queuedMessages(setup.lanes)).toHaveLength(0)
+    })
+
+    it('keeps the outbox pending when no upload queue binding exists', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        const envWithoutQueue = {
+            ...setup.env,
+            IMAGE_PROCESSING_QUEUE: undefined,
+            IMAGE_UPLOAD_QUEUE: undefined,
+        } as unknown as Bindings
+
+        const job = await createSquareImageUploadJob(envWithoutQueue, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'missing-upload-queue',
+            bytes: await pngBytes(),
+            now,
+        })
+
+        expect(job.state).toBe('waiting')
+        expect(await queryOne<{state: string}>('SELECT state FROM image_queue_outbox', [], db)).toEqual({state: 'pending'})
+    })
+
+    it('dispatches upload work to the dedicated queue when only that queue is bound', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        const uploadQueue = createQueue()
+        setup.env.IMAGE_UPLOAD_QUEUE = uploadQueue.queue
+
+        await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'prefer-dedicated-upload-queue',
+            bytes: await pngBytes(),
+            now,
+        })
+
+        expect(uploadQueue.messages).toHaveLength(1)
+        expect(queuedMessages(setup.lanes)).toHaveLength(0)
+    })
+
     it('keeps an outbox row pending after a send failure and dispatches it later', async () => {
         await seedUser({id: 'user-1'})
         const setup = createEnv()
@@ -1557,6 +1622,77 @@ describe('image upload jobs', () => {
         expect(await queryOne<{state: string}>('SELECT state FROM image_cleanup_tasks WHERE id = ?', ['cleanup-1'], db)).toEqual({
             state: 'done',
         })
+    })
+
+    it('reports a failed task through the dedicated upload queue so a web retry can proceed', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv(() => new Response('invalid', {status: 422}))
+        const uploadQueue = createQueue<ImageProcessingFailureMessage>()
+        const job = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'failure-report-upload-queue',
+            bytes: await pngBytes(),
+            now,
+        })
+        const webEnv = {
+            ...setup.env,
+            IMAGE_PROCESSING_DLQ: undefined,
+            IMAGE_UPLOAD_QUEUE: uploadQueue.queue,
+        } as unknown as Bindings
+
+        await consumeQueued(webEnv, firstQueuedMessage(setup.lanes))
+
+        expect(setup.deadLetter.messages).toEqual([])
+        expect(uploadQueue.messages).toEqual([
+            {
+                body: expect.objectContaining({
+                    kind: 'upload',
+                    jobId: job.id,
+                    errorCode: 'invalid_image',
+                }),
+            },
+        ])
+        expect(
+            await queryOne<{failure_reported_at: string | null}>('SELECT failure_reported_at FROM image_processing_tasks', [], db),
+        ).not.toEqual({failure_reported_at: null})
+
+        const retried = await retryImageUploadJob(webEnv, 'user-1', job.id, 'retry-after-upload-report', now)
+        expect(retried).toMatchObject({state: 'waiting'})
+    })
+
+    it('keeps a failed task pending when no failure queue binding exists', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv(() => new Response('invalid', {status: 422}))
+        const job = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'missing-failure-queue',
+            bytes: await pngBytes(),
+            now,
+        })
+        const envWithoutFailureQueue = {
+            ...setup.env,
+            IMAGE_PROCESSING_DLQ: undefined,
+            IMAGE_UPLOAD_QUEUE: undefined,
+        } as unknown as Bindings
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+        try {
+            await consumeQueued(envWithoutFailureQueue, firstQueuedMessage(setup.lanes))
+
+            expect(await queryAll<{message_id: string}>('SELECT message_id FROM admin_error_logs', [], db)).toHaveLength(1)
+            expect(
+                await queryOne<{failure_reported_at: string | null}>('SELECT failure_reported_at FROM image_processing_tasks', [], db),
+            ).toEqual({failure_reported_at: null})
+            await expect(
+                retryImageUploadJob(envWithoutFailureQueue, 'user-1', job.id, 'retry-without-failure-queue', now),
+            ).rejects.toBeInstanceOf(ImageUploadConflictError)
+        } finally {
+            error.mockRestore()
+        }
     })
 
     it('keeps a failed task pending when the failure queue is unavailable and reports it during reconciliation', async () => {

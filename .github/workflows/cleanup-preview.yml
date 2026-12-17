@@ -92,6 +92,7 @@ jobs:
           DB_NAME: myoc-pr-${{ inputs.pull_request }}
           IMAGE_DLQ: myoc-pr-${{ inputs.pull_request }}-image-processing-dlq
           IMAGE_QUEUE: myoc-pr-${{ inputs.pull_request }}-image-processing
+          IMAGE_UPLOAD_QUEUE: myoc-pr-${{ inputs.pull_request }}-image-upload
           LEGACY_BACKUP_BUCKET: myoc-pr-${{ inputs.pull_request }}-backups
           LEGACY_IMAGE_QUEUE_0: myoc-pr-${{ inputs.pull_request }}-image-processing-0
           LEGACY_IMAGE_QUEUE_1: myoc-pr-${{ inputs.pull_request }}-image-processing-1
@@ -179,6 +180,7 @@ jobs:
           # releases its producer bindings so the Queues can be deleted.
           for queue in \
             "$IMAGE_QUEUE" \
+            "$IMAGE_UPLOAD_QUEUE" \
             "$LEGACY_PREVIEW_QUEUE_0" \
             "$LEGACY_PREVIEW_QUEUE_1" \
             "$LEGACY_PREVIEW_QUEUE_2" \
@@ -200,6 +202,7 @@ jobs:
 
           # Delete source Queues before their dead letter Queues.
           delete_queue "$IMAGE_QUEUE"
+          delete_queue "$IMAGE_UPLOAD_QUEUE"
           delete_queue "$LEGACY_PREVIEW_QUEUE_0"
           delete_queue "$LEGACY_PREVIEW_QUEUE_1"
           delete_queue "$LEGACY_PREVIEW_QUEUE_2"

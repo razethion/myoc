@@ -215,11 +215,12 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PREVIEW_PROCESSOR_TOKEN: ${{ secrets.PREVIEW_PROCESSOR_TOKEN }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
-          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
-            echo "::error::Configure the development environment Cloudflare credentials."
+          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$PREVIEW_PROCESSOR_TOKEN" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
+            echo "::error::Configure the development environment Cloudflare and preview processor credentials."
             exit 1
           fi
 
@@ -409,6 +410,7 @@ jobs:
           echo "preview_workflow=myoc-regenerate-media-previews-pr-${PR_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "image_queue=myoc-pr-${PR_NUMBER}-image-processing" >> "$GITHUB_OUTPUT"
           echo "image_dlq=myoc-pr-${PR_NUMBER}-image-processing-dlq" >> "$GITHUB_OUTPUT"
+          echo "image_upload_queue=myoc-pr-${PR_NUMBER}-image-upload" >> "$GITHUB_OUTPUT"
 
       - name: Provision isolated dev storage
         id: resources
@@ -420,6 +422,7 @@ jobs:
           MEDIA_BUCKET: ${{ steps.names.outputs.media_bucket }}
           IMAGE_QUEUE: ${{ steps.names.outputs.image_queue }}
           IMAGE_DLQ: ${{ steps.names.outputs.image_dlq }}
+          IMAGE_UPLOAD_QUEUE: ${{ steps.names.outputs.image_upload_queue }}
           WRANGLER: ${{ steps.wrangler.outputs.path }}
         working-directory: ${{ runner.temp }}/myoc-dev-control
         run: |
@@ -498,7 +501,7 @@ jobs:
             exit 1
           fi
 
-          for queue in "$IMAGE_QUEUE" "$IMAGE_DLQ"; do
+          for queue in "$IMAGE_QUEUE" "$IMAGE_UPLOAD_QUEUE" "$IMAGE_DLQ"; do
             "$WRANGLER" queues info "$queue" > /dev/null 2>&1 || "$WRANGLER" queues create "$queue"
           done
 
@@ -518,6 +521,7 @@ jobs:
           PREVIEW_WORKFLOW: ${{ steps.names.outputs.preview_workflow }}
           IMAGE_QUEUE: ${{ steps.names.outputs.image_queue }}
           IMAGE_DLQ: ${{ steps.names.outputs.image_dlq }}
+          IMAGE_UPLOAD_QUEUE: ${{ steps.names.outputs.image_upload_queue }}
           PR_NUMBER: ${{ needs.prepare.outputs.pull_request }}
           BACKEND_WORKER_NAME: ${{ steps.names.outputs.backend_worker }}
           WEB_WORKER_NAME: ${{ steps.names.outputs.web_worker }}
@@ -567,11 +571,21 @@ jobs:
             queues: {
               producers: [
                 { binding: 'IMAGE_PROCESSING_QUEUE', queue: process.env.IMAGE_QUEUE },
+                { binding: 'IMAGE_UPLOAD_QUEUE', queue: process.env.IMAGE_UPLOAD_QUEUE },
                 { binding: 'IMAGE_PROCESSING_DLQ', queue: process.env.IMAGE_DLQ },
               ],
               consumers: [
                 {
                   queue: process.env.IMAGE_QUEUE,
+                  max_batch_size: 1,
+                  max_batch_timeout: 0,
+                  max_retries: 10,
+                  dead_letter_queue: process.env.IMAGE_DLQ,
+                  max_concurrency: 8,
+                  retry_delay: 1,
+                },
+                {
+                  queue: process.env.IMAGE_UPLOAD_QUEUE,
                   max_batch_size: 1,
                   max_batch_timeout: 0,
                   max_retries: 10,
@@ -602,6 +616,7 @@ jobs:
               CLOUDFLARE_ACCOUNT_ID: process.env.ACCOUNT_ID,
               D1_DATABASE_ID: process.env.DB_ID,
               IMAGE_PROCESSING_DLQ_NAME: process.env.IMAGE_DLQ,
+              IMAGE_UPLOAD_QUEUE_NAME: process.env.IMAGE_UPLOAD_QUEUE,
               IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
               MEDIA_PUBLIC_BASE_URL: process.env.MEDIA_BASE_URL,
               RECENT_FEED_CLEANUP_ENABLED: 'true',
@@ -689,6 +704,11 @@ jobs:
             ],
             r2_buckets: backendConfig.r2_buckets,
             ratelimits: backendConfig.ratelimits,
+            queues: {
+              producers: [
+                { binding: 'IMAGE_UPLOAD_QUEUE', queue: process.env.IMAGE_UPLOAD_QUEUE },
+              ],
+            },
             durable_objects: {
               bindings: [
                 {
@@ -775,6 +795,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          PREVIEW_PROCESSOR_TOKEN: ${{ secrets.PREVIEW_PROCESSOR_TOKEN }}
           PR_NUMBER: ${{ needs.prepare.outputs.pull_request }}
           WRANGLER: ${{ steps.wrangler.outputs.path }}
         working-directory: ${{ runner.temp }}/myoc-dev-control
@@ -782,7 +803,17 @@ jobs:
           set -euo pipefail
           trap 'rm -f processor-token.txt cursor-secret.txt preview-secrets.json' EXIT
 
-          openssl rand -hex 32 > processor-token.txt
+          # Keep the processor token stable across partial redeploys of the same preview.
+          node -e "
+            const crypto = require('node:crypto');
+            const secret = process.env.PREVIEW_PROCESSOR_TOKEN || '';
+            if (!secret) process.exit(1);
+            process.stdout.write(
+              crypto.createHmac('sha256', secret)
+                .update(process.env.PR_NUMBER + ':preview-processor-v1')
+                .digest('hex')
+            );
+          " > processor-token.txt
           openssl rand -hex 32 > cursor-secret.txt
           processor_token="$(tr -d '\n' < processor-token.txt)"
           cursor_secret="$(tr -d '\n' < cursor-secret.txt)"
