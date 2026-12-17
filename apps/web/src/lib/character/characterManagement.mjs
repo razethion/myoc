@@ -28,6 +28,10 @@ export function initCharacterManagement(data) {
     let currentCharacterSortKey = ''
     let pointerDragCandidate = null
     let pointerDragState = null
+    let characterProfileCropGeneration = 0
+    const folderImageCropGenerations = {new: 0, edit: 0}
+    let disposed = false
+    let cropperScriptPromise = null
 
     const profileCropperTemplate = [
         '<cropper-canvas>',
@@ -978,28 +982,38 @@ export function initCharacterManagement(data) {
 
     async function ensureCropperReady() {
         if (typeof globalThis.Cropper !== 'undefined') return
-        const existing = Array.from(document.querySelectorAll('script')).find(
-            (script) => script.src && script.src.includes('/vendor/cropperjs/cropper.min.js'),
-        )
-        if (existing) {
-            await new Promise((resolve, reject) => {
-                existing.addEventListener('load', resolve, {once: true})
-                existing.addEventListener('error', () => reject(new Error('Profile image editor could not load. Refresh and try again.')), {
-                    once: true,
-                })
-                if (existing.readyState === 'complete') resolve()
-            })
-        } else {
-            await new Promise((resolve, reject) => {
+
+        if (!cropperScriptPromise) {
+            cropperScriptPromise = new Promise((resolve, reject) => {
+                const existing = Array.from(document.querySelectorAll('script')).find(
+                    (script) => script.src && script.src.includes('/vendor/cropperjs/cropper.min.js'),
+                )
+                if (existing) existing.remove()
                 const script = document.createElement('script')
                 script.src = '/vendor/cropperjs/cropper.min.js'
-                script.addEventListener('load', resolve, {once: true})
-                script.addEventListener('error', () => reject(new Error('Profile image editor could not load. Refresh and try again.')), {
-                    once: true,
-                })
+                const fail = () => {
+                    script.remove()
+                    cropperScriptPromise = null
+                    reject(new Error('Profile image editor could not load. Refresh and try again.'))
+                }
+                script.addEventListener(
+                    'load',
+                    () => {
+                        if (typeof globalThis.Cropper === 'undefined') {
+                            fail()
+                            return
+                        }
+                        cropperScriptPromise = null
+                        resolve()
+                    },
+                    {once: true},
+                )
+                script.addEventListener('error', fail, {once: true})
                 document.head.append(script)
             })
         }
+
+        await cropperScriptPromise
         if (typeof globalThis.Cropper === 'undefined') {
             throw new Error('Profile image editor could not load. Refresh and try again.')
         }
@@ -1007,14 +1021,29 @@ export function initCharacterManagement(data) {
 
     async function loadCharacterProfileForCropping(file) {
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
+        const generation = characterProfileCropGeneration
         await ensureCropperReady()
+        if (disposed || generation !== characterProfileCropGeneration) return
         if (characterProfileCropperInstance) characterProfileCropperInstance.destroy()
         if (characterProfileObjectUrl) URL.revokeObjectURL(characterProfileObjectUrl)
-        characterProfileObjectUrl = await createPreviewObjectUrl(file)
+        const objectUrl = await createPreviewObjectUrl(file)
+        if (disposed || generation !== characterProfileCropGeneration) {
+            URL.revokeObjectURL(objectUrl)
+            return
+        }
+        characterProfileObjectUrl = objectUrl
         characterProfileCropImage.src = characterProfileObjectUrl
         characterProfileCropper.classList.remove('hidden')
-        characterProfileCropperInstance = createProfileCropper(characterProfileCropImage)
-        await initializeProfileCropper(characterProfileCropperInstance)
+        const cropper = createProfileCropper(characterProfileCropImage)
+        characterProfileCropperInstance = cropper
+        await initializeProfileCropper(cropper)
+        if (disposed || generation !== characterProfileCropGeneration) {
+            if (characterProfileCropperInstance === cropper) {
+                cropper.destroy()
+                characterProfileCropperInstance = null
+            }
+            return
+        }
     }
 
     async function createCroppedCharacterProfileDataUrl() {
@@ -1024,6 +1053,7 @@ export function initCharacterManagement(data) {
     }
 
     function resetCharacterProfileCropper() {
+        characterProfileCropGeneration += 1
         if (characterProfileCropperInstance) {
             characterProfileCropperInstance.destroy()
             characterProfileCropperInstance = null
@@ -1058,13 +1088,28 @@ export function initCharacterManagement(data) {
         if (kind === 'edit' && (!editTargetFolderId || !folderById(editTargetFolderId))) throw new Error('Select a folder first.')
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
         await ensureCropperReady()
+        if (disposed) return
         const context = folderImageCropContext(kind)
         resetFolderImageCropper(kind, false)
-        context.state.objectUrl = await createPreviewObjectUrl(file)
+        const generation = folderImageCropGenerations[kind]
+        const objectUrl = await createPreviewObjectUrl(file)
+        if (disposed || generation !== folderImageCropGenerations[kind]) {
+            URL.revokeObjectURL(objectUrl)
+            return
+        }
+        context.state.objectUrl = objectUrl
         context.image.src = context.state.objectUrl
         context.panel.classList.remove('hidden')
-        context.state.cropper = createProfileCropper(context.image)
-        await initializeProfileCropper(context.state.cropper)
+        const cropper = createProfileCropper(context.image)
+        context.state.cropper = cropper
+        await initializeProfileCropper(cropper)
+        if (disposed || generation !== folderImageCropGenerations[kind]) {
+            if (context.state.cropper === cropper) {
+                cropper.destroy()
+                context.state.cropper = null
+            }
+            return
+        }
     }
 
     async function createCroppedFolderImageCanvas(kind) {
@@ -1086,6 +1131,7 @@ export function initCharacterManagement(data) {
     }
 
     function resetFolderImageCropper(kind, clearInput = true) {
+        folderImageCropGenerations[kind] += 1
         const context = folderImageCropContext(kind)
         if (context.state.cropper) {
             context.state.cropper.destroy()
@@ -1600,6 +1646,7 @@ export function initCharacterManagement(data) {
     renderAll()
 
     return () => {
+        disposed = true
         listenerAbort.abort()
         clearDragState()
         resetCharacterProfileCropper()

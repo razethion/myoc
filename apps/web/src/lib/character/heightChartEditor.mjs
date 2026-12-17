@@ -42,6 +42,7 @@ export function initHeightChartEditor(data) {
         height: 0,
         bounds: null,
     }
+    let disposed = false
 
     const els = {
         chartPlot: document.getElementById('height-chart-plot'),
@@ -213,6 +214,7 @@ export function initHeightChartEditor(data) {
     }
 
     function showToast(message, isSuccess) {
+        if (disposed) return
         if (!els.toastRegion) return
         const toast = document.createElement('div')
         toast.className = 'alert shadow-lg ' + (isSuccess ? 'alert-success' : 'alert-error')
@@ -222,6 +224,7 @@ export function initHeightChartEditor(data) {
     }
 
     function setLoading(isLoading) {
+        if (disposed) return
         if (!els.saveButton) return
         els.saveButton.disabled = isLoading
         els.saveButton.classList.toggle('loading', isLoading)
@@ -229,6 +232,7 @@ export function initHeightChartEditor(data) {
     }
 
     function syncHeightInputs() {
+        if (disposed) return
         const parts = imperialParts(state.heightMeters)
         if (els.heightFeet) els.heightFeet.value = String(parts.feet)
         if (els.heightInches) els.heightInches.value = String(parts.inches)
@@ -286,6 +290,7 @@ export function initHeightChartEditor(data) {
     }
 
     function renderChart() {
+        if (disposed) return
         if (!els.chartPlot) return
 
         if (!state.image || !state.previewSrc) {
@@ -342,6 +347,7 @@ export function initHeightChartEditor(data) {
     }
 
     function renderCalibration() {
+        if (disposed) return
         if (!state.image || !state.previewSrc || !els.calibrationFrame) return
 
         const space = calibrationSpace()
@@ -393,6 +399,7 @@ export function initHeightChartEditor(data) {
     }
 
     function updateCalibrationUi() {
+        if (disposed) return
         if (!state.image || !els.calibrationFrame) return
 
         const space = calibrationSpace()
@@ -454,6 +461,7 @@ export function initHeightChartEditor(data) {
     }
 
     function renderAll() {
+        if (disposed) return
         syncHeightInputs()
         renderChart()
         renderCalibration()
@@ -474,17 +482,23 @@ export function initHeightChartEditor(data) {
         }
 
         if (state.objectUrl) URL.revokeObjectURL(state.objectUrl)
-        state.objectUrl = await createPreviewObjectUrl(file)
+        const objectUrl = await createPreviewObjectUrl(file)
+        if (disposed) {
+            URL.revokeObjectURL(objectUrl)
+            return
+        }
+        state.objectUrl = objectUrl
 
         const dimensions = await new Promise((resolve, reject) => {
             const image = new Image()
             image.onload = () => resolve({width: image.naturalWidth || 1, height: image.naturalHeight || 1})
             image.onerror = () => reject(new Error('Could not read image dimensions.'))
-            image.src = state.objectUrl
+            image.src = objectUrl
         })
+        if (disposed) return
 
         state.pendingFile = file
-        state.previewSrc = state.objectUrl
+        state.previewSrc = objectUrl
         state.image = {
             key: '',
             contentType: file.type || 'image/png',
@@ -755,6 +769,7 @@ export function initHeightChartEditor(data) {
         try {
             setLoading(true)
             const result = await apiSave()
+            if (disposed) return
             if (state.pendingFile !== savedPendingFile || state.objectUrl !== savedObjectUrl) {
                 if (state.image === null && state.pendingFile === null) {
                     showToast('Height data saved. Your image removal is not saved yet. Save again to apply it.', true)
@@ -784,9 +799,9 @@ export function initHeightChartEditor(data) {
             )
             renderAll()
         } catch (error) {
-            showToast(error.message || 'Could not save height data.', false)
+            if (!disposed) showToast(error.message || 'Could not save height data.', false)
         } finally {
-            setLoading(false)
+            if (!disposed) setLoading(false)
         }
     })
 
@@ -799,6 +814,7 @@ export function initHeightChartEditor(data) {
     renderAll()
 
     return () => {
+        disposed = true
         listenerAbort.abort()
         if (state.objectUrl) {
             URL.revokeObjectURL(state.objectUrl)

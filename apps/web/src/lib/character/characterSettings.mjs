@@ -204,6 +204,12 @@ export function initCharacterSettings(data) {
     const previewObjectUrls = new Map()
     const bulkPreviewObjectUrls = new Set()
     const pendingProfileUploadKey = 'myoc:character-profile-upload:' + character.id
+    const previewGenerations = new Map()
+    let profileCropGeneration = 0
+    let bulkSelectionGeneration = 0
+    let bulkSelectionReady = false
+    let disposed = false
+    let cropperScriptPromise = null
 
     function rememberPendingProfileUpload(payload) {
         try {
@@ -476,28 +482,38 @@ export function initCharacterSettings(data) {
 
     async function ensureCropperReady() {
         if (typeof globalThis.Cropper !== 'undefined') return
-        const existing = Array.from(document.querySelectorAll('script')).find(
-            (script) => script.src && script.src.includes('/vendor/cropperjs/cropper.min.js'),
-        )
-        if (existing) {
-            await new Promise((resolve, reject) => {
-                existing.addEventListener('load', resolve, {once: true})
-                existing.addEventListener('error', () => reject(new Error('Profile image editor could not load. Refresh and try again.')), {
-                    once: true,
-                })
-                if (existing.readyState === 'complete') resolve()
-            })
-        } else {
-            await new Promise((resolve, reject) => {
+
+        if (!cropperScriptPromise) {
+            cropperScriptPromise = new Promise((resolve, reject) => {
+                const existing = Array.from(document.querySelectorAll('script')).find(
+                    (script) => script.src && script.src.includes('/vendor/cropperjs/cropper.min.js'),
+                )
+                if (existing) existing.remove()
                 const script = document.createElement('script')
                 script.src = '/vendor/cropperjs/cropper.min.js'
-                script.addEventListener('load', resolve, {once: true})
-                script.addEventListener('error', () => reject(new Error('Profile image editor could not load. Refresh and try again.')), {
-                    once: true,
-                })
+                const fail = () => {
+                    script.remove()
+                    cropperScriptPromise = null
+                    reject(new Error('Profile image editor could not load. Refresh and try again.'))
+                }
+                script.addEventListener(
+                    'load',
+                    () => {
+                        if (typeof globalThis.Cropper === 'undefined') {
+                            fail()
+                            return
+                        }
+                        cropperScriptPromise = null
+                        resolve()
+                    },
+                    {once: true},
+                )
+                script.addEventListener('error', fail, {once: true})
                 document.head.append(script)
             })
         }
+
+        await cropperScriptPromise
         if (typeof globalThis.Cropper === 'undefined') {
             throw new Error('Profile image editor could not load. Refresh and try again.')
         }
@@ -510,14 +526,29 @@ export function initCharacterSettings(data) {
 
     async function loadCharacterProfileForCropping(file) {
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
+        const generation = profileCropGeneration
         await ensureCropperReady()
+        if (disposed || generation !== profileCropGeneration) return
         if (characterProfileCropperInstance) characterProfileCropperInstance.destroy()
         if (characterProfileObjectUrl) URL.revokeObjectURL(characterProfileObjectUrl)
-        characterProfileObjectUrl = await createPreviewObjectUrl(file)
+        const objectUrl = await createPreviewObjectUrl(file)
+        if (disposed || generation !== profileCropGeneration) {
+            URL.revokeObjectURL(objectUrl)
+            return
+        }
+        characterProfileObjectUrl = objectUrl
         characterProfileCropImage.src = characterProfileObjectUrl
         characterProfileCropper.classList.remove('hidden')
-        characterProfileCropperInstance = createProfileCropper(characterProfileCropImage)
-        await initializeProfileCropper(characterProfileCropperInstance)
+        const cropper = createProfileCropper(characterProfileCropImage)
+        characterProfileCropperInstance = cropper
+        await initializeProfileCropper(cropper)
+        if (disposed || generation !== profileCropGeneration) {
+            if (characterProfileCropperInstance === cropper) {
+                cropper.destroy()
+                characterProfileCropperInstance = null
+            }
+            return
+        }
     }
 
     async function createCroppedCharacterProfileFile() {
@@ -535,6 +566,7 @@ export function initCharacterSettings(data) {
     }
 
     function resetCharacterProfileCropper() {
+        profileCropGeneration += 1
         if (characterProfileCropperInstance) {
             characterProfileCropperInstance.destroy()
             characterProfileCropperInstance = null
@@ -971,9 +1003,24 @@ export function initCharacterSettings(data) {
     }
 
     async function renderFilePreview(input, preview, emptyText) {
+        const generation = (previewGenerations.get(input) || 0) + 1
+        previewGenerations.set(input, generation)
         const file = input.files[0]
-        const src = file && file.type.startsWith('image/') ? await createPreviewObjectUrl(file) : ''
+        if (!file || !file.type.startsWith('image/')) {
+            renderImagePreview(preview, '', emptyText)
+            return
+        }
+        const src = await createPreviewObjectUrl(file)
+        if (disposed || previewGenerations.get(input) !== generation || !preview.isConnected) {
+            URL.revokeObjectURL(src)
+            return
+        }
         renderImagePreview(preview, src, emptyText)
+    }
+
+    function clearFilePreview(input, preview, emptyText) {
+        previewGenerations.set(input, (previewGenerations.get(input) || 0) + 1)
+        renderImagePreview(preview, '', emptyText)
     }
 
     const allowedGalleryImageTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']
@@ -1593,20 +1640,29 @@ export function initCharacterSettings(data) {
     })
 
     on(bulkUploadFileInput, 'change', async () => {
+        bulkSelectionGeneration += 1
+        const generation = bulkSelectionGeneration
+        bulkSelectionReady = false
         revokeBulkPreviewObjectUrls()
-        bulkUploadFiles = Array.from(bulkUploadFileInput.files).filter((file) => file.type.startsWith('image/'))
+        const files = Array.from(bulkUploadFileInput.files).filter((file) => file.type.startsWith('image/'))
+        bulkUploadFiles = files
         bulkUploadList.replaceChildren()
-        for (let index = 0; index < bulkUploadFiles.length; index += 1) {
-            const file = bulkUploadFiles[index]
+        const submitButton = bulkUploadForm.querySelector('button[type="submit"]')
+        if (submitButton) submitButton.disabled = files.length > 0
+        if (files.length === 0) {
+            bulkSelectionReady = true
+            return
+        }
+
+        const previews = []
+        for (let index = 0; index < files.length; index += 1) {
+            const file = files[index]
             const item = document.createElement('div')
             item.className = 'grid gap-3 rounded border border-base-300 bg-base-200 p-3 sm:grid-cols-[4rem_1fr] sm:items-center'
             const preview = document.createElement('img')
             preview.alt = file.name
             preview.className = 'h-16 w-16 rounded object-cover'
             preview.loading = 'lazy'
-            const previewUrl = await createPreviewObjectUrl(file)
-            bulkPreviewObjectUrls.add(previewUrl)
-            preview.src = previewUrl
             const input = document.createElement('input')
             input.className = 'input input-bordered w-full'
             input.dataset.bulkArtistInput = String(index)
@@ -1627,6 +1683,24 @@ export function initCharacterSettings(data) {
             controls.append(input, nsfwLabel)
             item.append(preview, controls)
             bulkUploadList.append(item)
+            previews.push(preview)
+        }
+
+        const results = await Promise.allSettled(files.map((file) => createPreviewObjectUrl(file)))
+        const urls = results.filter((result) => result.status === 'fulfilled').map((result) => result.value)
+        if (disposed || generation !== bulkSelectionGeneration) {
+            for (const url of urls) URL.revokeObjectURL(url)
+            return
+        }
+        for (let index = 0; index < urls.length; index += 1) {
+            bulkPreviewObjectUrls.add(urls[index])
+            previews[index].src = urls[index]
+        }
+        bulkSelectionReady = true
+        if (submitButton && bulkUploadForm.isConnected) submitButton.disabled = false
+        const failed = results.find((result) => result.status === 'rejected')
+        if (failed && bulkUploadForm.isConnected) {
+            showAlert(failed.reason?.message || 'Could not prepare image previews.', false)
         }
     })
 
@@ -1636,6 +1710,7 @@ export function initCharacterSettings(data) {
         let activeIndex = -1
         try {
             if (bulkUploadFiles.length === 0) throw new Error('Choose at least one image file.')
+            if (!bulkSelectionReady) throw new Error('Wait for image previews to finish loading.')
             setLoading(submitButton, true, 'Uploading...')
             openBulkUploadProgress(bulkUploadFiles)
             for (let index = 0; index < bulkUploadFiles.length; index += 1) {
@@ -1920,17 +1995,23 @@ export function initCharacterSettings(data) {
 
     on(uploadImageModal, 'close', () => {
         uploadImageForm.reset()
-        renderImagePreview(uploadSfwPreview, '', 'No SFW image selected')
-        renderImagePreview(uploadNsfwPreview, '', 'No NSFW image selected')
+        clearFilePreview(uploadImageSfwFileInput, uploadSfwPreview, 'No SFW image selected')
+        clearFilePreview(uploadImageNsfwFileInput, uploadNsfwPreview, 'No NSFW image selected')
     })
     on(bulkUploadModal, 'close', () => {
+        bulkSelectionGeneration += 1
+        bulkSelectionReady = false
         bulkUploadForm.reset()
         revokeBulkPreviewObjectUrls()
         bulkUploadList.replaceChildren()
         bulkUploadFiles = []
+        const submitButton = bulkUploadForm.querySelector('button[type="submit"]')
+        if (submitButton) submitButton.disabled = false
     })
     on(editImageArtistModal, 'close', () => {
         editImageArtistForm.reset()
+        clearFilePreview(editImageSfwFileInput, editSfwPreview, 'No SFW image uploaded')
+        clearFilePreview(editImageNsfwFileInput, editNsfwPreview, 'No NSFW image uploaded')
         editTargetMediaId = null
         editRemoveSfw = false
         editRemoveNsfw = false
@@ -1976,6 +2057,9 @@ export function initCharacterSettings(data) {
     updateDeleteButtonState()
 
     return () => {
+        disposed = true
+        bulkSelectionGeneration += 1
+        bulkSelectionReady = false
         listenerAbort.abort()
         cleanupGalleryDrag()
         resetCharacterProfileCropper()

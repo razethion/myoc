@@ -235,6 +235,11 @@ export function initUploadCenter() {
         listenerAbort = null
         if (timer !== null) clearTimeout(timer)
         timer = null
+        for (const record of records.values()) {
+            record.onReady = null
+            record.onFailed = null
+            record.onSettled = null
+        }
         root = null
         list = null
         clearButton = null
