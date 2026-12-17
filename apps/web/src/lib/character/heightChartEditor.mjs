@@ -43,6 +43,7 @@ export function initHeightChartEditor(data) {
         bounds: null,
     }
     let disposed = false
+    let imageLoadGeneration = 0
 
     const els = {
         chartPlot: document.getElementById('height-chart-plot'),
@@ -481,9 +482,11 @@ export function initHeightChartEditor(data) {
             throw new Error('Height chart image must be 200 MB or smaller.')
         }
 
+        imageLoadGeneration += 1
+        const generation = imageLoadGeneration
         if (state.objectUrl) URL.revokeObjectURL(state.objectUrl)
         const objectUrl = await createPreviewObjectUrl(file)
-        if (disposed) {
+        if (disposed || generation !== imageLoadGeneration) {
             URL.revokeObjectURL(objectUrl)
             return
         }
@@ -495,7 +498,13 @@ export function initHeightChartEditor(data) {
             image.onerror = () => reject(new Error('Could not read image dimensions.'))
             image.src = objectUrl
         })
-        if (disposed) return
+        if (disposed || generation !== imageLoadGeneration) {
+            if (state.objectUrl === objectUrl) {
+                URL.revokeObjectURL(objectUrl)
+                state.objectUrl = ''
+            }
+            return
+        }
 
         state.pendingFile = file
         state.previewSrc = objectUrl
@@ -685,6 +694,7 @@ export function initHeightChartEditor(data) {
     })
 
     on(els.removeImage, 'click', () => {
+        imageLoadGeneration += 1
         if (state.objectUrl) URL.revokeObjectURL(state.objectUrl)
         state.image = null
         state.previewSrc = ''
@@ -815,6 +825,7 @@ export function initHeightChartEditor(data) {
 
     return () => {
         disposed = true
+        imageLoadGeneration += 1
         listenerAbort.abort()
         if (state.objectUrl) {
             URL.revokeObjectURL(state.objectUrl)

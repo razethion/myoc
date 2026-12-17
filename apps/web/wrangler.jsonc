@@ -61,10 +61,6 @@
       {
         "binding": "IMAGE_PROCESSING_QUEUE",
         "queue": "myoc-image-processing"
-      },
-      {
-        "binding": "IMAGE_PROCESSING_DLQ",
-        "queue": "myoc-image-processing-dlq"
       }
     ]
   },

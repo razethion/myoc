@@ -1971,22 +1971,20 @@ async function reportPendingImageTaskFailures(
             })
             const deadLetterQueue = env.IMAGE_PROCESSING_DLQ
 
-            if (!deadLetterQueue) {
-                throw new Error('Image processing DLQ binding is not configured.')
+            if (deadLetterQueue) {
+                await deadLetterQueue.send(
+                    {
+                        version: 1,
+                        kind: 'upload',
+                        taskId: failure.id,
+                        failureId: failure.failure_event_id,
+                        jobId: failure.job_id,
+                        errorCode: failure.error_code,
+                        error: failure.error_message.slice(0, 2_000),
+                    } satisfies ImageProcessingFailureMessage,
+                    {contentType: 'json'},
+                )
             }
-
-            await deadLetterQueue.send(
-                {
-                    version: 1,
-                    kind: 'upload',
-                    taskId: failure.id,
-                    failureId: failure.failure_event_id,
-                    jobId: failure.job_id,
-                    errorCode: failure.error_code,
-                    error: failure.error_message.slice(0, 2_000),
-                } satisfies ImageProcessingFailureMessage,
-                {contentType: 'json'},
-            )
             await env.DB.prepare(
                 `UPDATE image_processing_tasks
                  SET failure_reported_at = CURRENT_TIMESTAMP

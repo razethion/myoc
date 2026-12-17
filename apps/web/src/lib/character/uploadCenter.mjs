@@ -197,6 +197,7 @@ export function initUploadCenter() {
                 onReady: options.onReady,
                 onFailed: options.onFailed,
                 onSettled: options.onSettled,
+                settleOnDetach: options.settleOnDetach === true,
                 delayIndex: 0,
                 etag: '',
                 error: '',
@@ -215,6 +216,7 @@ export function initUploadCenter() {
                 onReady: options.onReady,
                 onFailed: options.onFailed,
                 onSettled: options.onSettled,
+                settleOnDetach: options.settleOnDetach === true,
                 delayIndex: 0,
                 etag: '',
                 error: '',
@@ -236,6 +238,9 @@ export function initUploadCenter() {
         if (timer !== null) clearTimeout(timer)
         timer = null
         for (const record of records.values()) {
+            if (record.settleOnDetach && typeof record.onFailed === 'function') {
+                record.onFailed({message: 'Upload interrupted because the editor closed.'})
+            }
             record.onReady = null
             record.onFailed = null
             record.onSettled = null

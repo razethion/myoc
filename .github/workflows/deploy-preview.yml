@@ -691,7 +691,6 @@ jobs:
             queues: {
               producers: [
                 { binding: 'IMAGE_PROCESSING_QUEUE', queue: process.env.IMAGE_QUEUE },
-                { binding: 'IMAGE_PROCESSING_DLQ', queue: process.env.IMAGE_DLQ },
               ],
             },
             ratelimits: backendConfig.ratelimits,

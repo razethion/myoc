@@ -1117,6 +1117,7 @@ export function initCharacterSettings(data) {
                 window.myocUploadCenter?.track(result, {
                     label: 'Gallery image',
                     csrfToken,
+                    settleOnDetach: true,
                     onReady(jobResult) {
                         if (!jobResult.media) {
                             reject(new Error('The completed upload did not include media.'))
@@ -1687,12 +1688,15 @@ export function initCharacterSettings(data) {
         }
 
         const results = await Promise.allSettled(files.map((file) => createPreviewObjectUrl(file)))
-        const urls = results.filter((result) => result.status === 'fulfilled').map((result) => result.value)
+        const urls = results.map((result) => (result.status === 'fulfilled' ? result.value : null))
         if (disposed || generation !== bulkSelectionGeneration) {
-            for (const url of urls) URL.revokeObjectURL(url)
+            for (const url of urls) {
+                if (url) URL.revokeObjectURL(url)
+            }
             return
         }
         for (let index = 0; index < urls.length; index += 1) {
+            if (!urls[index]) continue
             bulkPreviewObjectUrls.add(urls[index])
             previews[index].src = urls[index]
         }
