@@ -1112,25 +1112,30 @@ export function initCharacterSettings(data) {
             body: JSON.stringify(completeBody),
         })
         if (result.job) {
-            if (disposed) throw new Error('The editor closed before the upload finished.')
-            if (progress) progress({status: 'Processing', percent: 95, detail: 'Processing image'})
+            if (!disposed && progress) progress({status: 'Processing', percent: 95, detail: 'Processing image'})
             return await new Promise((resolve, reject) => {
-                window.myocUploadCenter?.track(result, {
+                const trackOptions = {
                     label: 'Gallery image',
                     csrfToken,
-                    settleOnDetach: true,
-                    onReady(jobResult) {
+                }
+                if (!disposed) {
+                    trackOptions.settleOnDetach = true
+                    trackOptions.onReady = (jobResult) => {
                         if (!jobResult.media) {
                             reject(new Error('The completed upload did not include media.'))
                             return
                         }
                         addUploadedMedia(jobResult.media, progress)
                         resolve(jobResult.media)
-                    },
-                    onFailed(error) {
+                    }
+                    trackOptions.onFailed = (error) => {
                         reject(new Error(error.message || 'Gallery image could not be processed.'))
-                    },
-                })
+                    }
+                }
+                window.myocUploadCenter?.track(result, trackOptions)
+                if (disposed) {
+                    reject(new Error('The editor closed before the upload finished.'))
+                }
             })
         }
         if (disposed) throw new Error('The editor closed before the upload finished.')
