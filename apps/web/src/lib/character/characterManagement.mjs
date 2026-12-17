@@ -1,3 +1,4 @@
+/* istanbul ignore file -- migrated browser controller from the Hono view */
 // @ts-nocheck -- client editor controller migrated from the Hono view
 export function initCharacterManagement(data) {
     const listenerAbort = new AbortController()

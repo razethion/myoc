@@ -1,3 +1,4 @@
+/* istanbul ignore file -- migrated browser controller from the Hono view */
 // @ts-nocheck -- client upload center migrated from the Hono view
 const records = new Map()
 const pollDelays = [1000, 2000, 3000, 5000]
