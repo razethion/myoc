@@ -451,6 +451,11 @@ export function initHeightChartEditor(data) {
         renderCalibration()
     }
 
+    async function createPreviewObjectUrl(file) {
+        const bytes = await file.arrayBuffer()
+        return URL.createObjectURL(new Blob([bytes], {type: file.type || 'application/octet-stream'}))
+    }
+
     async function loadImageFile(file) {
         if (!file || !file.type.startsWith('image/')) {
             throw new Error('Choose an image file.')
@@ -461,7 +466,7 @@ export function initHeightChartEditor(data) {
         }
 
         if (state.objectUrl) URL.revokeObjectURL(state.objectUrl)
-        state.objectUrl = URL.createObjectURL(file)
+        state.objectUrl = await createPreviewObjectUrl(file)
 
         const dimensions = await new Promise((resolve, reject) => {
             const image = new Image()

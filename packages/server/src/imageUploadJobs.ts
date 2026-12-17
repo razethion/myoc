@@ -2125,5 +2125,11 @@ function errorMessage(error: unknown): string {
 
 function mediaObjectUrl(baseUrl: string, key: string): string {
     const encodedKey = key.split('/').map(encodeURIComponent).join('/')
-    return `${baseUrl.replace(/\/+$/, '')}/${encodedKey}`
+    let end = baseUrl.length
+
+    while (end > 0 && baseUrl[end - 1] === '/') {
+        end -= 1
+    }
+
+    return `${baseUrl.slice(0, end)}/${encodedKey}`
 }

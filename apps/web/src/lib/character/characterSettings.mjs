@@ -418,12 +418,17 @@ export function initCharacterSettings(data) {
         return file && file.name ? file.name + ' — ' + message : message
     }
 
+    async function createPreviewObjectUrl(file) {
+        const bytes = await file.arrayBuffer()
+        return URL.createObjectURL(new Blob([bytes], {type: file.type || 'application/octet-stream'}))
+    }
+
     async function loadCharacterProfileForCropping(file) {
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
         if (typeof Cropper === 'undefined') throw new Error('Profile image editor could not load. Refresh and try again.')
         if (characterProfileCropperInstance) characterProfileCropperInstance.destroy()
         if (characterProfileObjectUrl) URL.revokeObjectURL(characterProfileObjectUrl)
-        characterProfileObjectUrl = URL.createObjectURL(file)
+        characterProfileObjectUrl = await createPreviewObjectUrl(file)
         characterProfileCropImage.src = characterProfileObjectUrl
         characterProfileCropper.classList.remove('hidden')
         characterProfileCropperInstance = createProfileCropper(characterProfileCropImage)
@@ -878,9 +883,10 @@ export function initCharacterSettings(data) {
         preview.append(image)
     }
 
-    function renderFilePreview(input, preview, emptyText) {
+    async function renderFilePreview(input, preview, emptyText) {
         const file = input.files[0]
-        renderImagePreview(preview, file && file.type.startsWith('image/') ? URL.createObjectURL(file) : '', emptyText)
+        const src = file && file.type.startsWith('image/') ? await createPreviewObjectUrl(file) : ''
+        renderImagePreview(preview, src, emptyText)
     }
 
     const allowedGalleryImageTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']
@@ -1503,17 +1509,18 @@ export function initCharacterSettings(data) {
         }
     })
 
-    bulkUploadFileInput.addEventListener('change', () => {
+    bulkUploadFileInput.addEventListener('change', async () => {
         bulkUploadFiles = Array.from(bulkUploadFileInput.files).filter((file) => file.type.startsWith('image/'))
         bulkUploadList.replaceChildren()
-        bulkUploadFiles.forEach((file, index) => {
+        for (let index = 0; index < bulkUploadFiles.length; index += 1) {
+            const file = bulkUploadFiles[index]
             const item = document.createElement('div')
             item.className = 'grid gap-3 rounded border border-base-300 bg-base-200 p-3 sm:grid-cols-[4rem_1fr] sm:items-center'
             const preview = document.createElement('img')
             preview.alt = file.name
             preview.className = 'h-16 w-16 rounded object-cover'
             preview.loading = 'lazy'
-            preview.src = URL.createObjectURL(file)
+            preview.src = await createPreviewObjectUrl(file)
             const input = document.createElement('input')
             input.className = 'input input-bordered w-full'
             input.dataset.bulkArtistInput = String(index)
@@ -1534,7 +1541,7 @@ export function initCharacterSettings(data) {
             controls.append(input, nsfwLabel)
             item.append(preview, controls)
             bulkUploadList.append(item)
-        })
+        }
     })
 
     bulkUploadForm.addEventListener('submit', async (event) => {

@@ -963,12 +963,17 @@ export function initCharacterManagement(data) {
         clearDragState()
     }
 
+    async function createPreviewObjectUrl(file) {
+        const bytes = await file.arrayBuffer()
+        return URL.createObjectURL(new Blob([bytes], {type: file.type || 'application/octet-stream'}))
+    }
+
     async function loadCharacterProfileForCropping(file) {
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
         if (typeof Cropper === 'undefined') throw new Error('Profile image editor could not load. Refresh and try again.')
         if (characterProfileCropperInstance) characterProfileCropperInstance.destroy()
         if (characterProfileObjectUrl) URL.revokeObjectURL(characterProfileObjectUrl)
-        characterProfileObjectUrl = URL.createObjectURL(file)
+        characterProfileObjectUrl = await createPreviewObjectUrl(file)
         characterProfileCropImage.src = characterProfileObjectUrl
         characterProfileCropper.classList.remove('hidden')
         characterProfileCropperInstance = createProfileCropper(characterProfileCropImage)
@@ -1018,7 +1023,7 @@ export function initCharacterManagement(data) {
         if (typeof Cropper === 'undefined') throw new Error('Folder image editor could not load. Refresh and try again.')
         const context = folderImageCropContext(kind)
         resetFolderImageCropper(kind, false)
-        context.state.objectUrl = URL.createObjectURL(file)
+        context.state.objectUrl = await createPreviewObjectUrl(file)
         context.image.src = context.state.objectUrl
         context.panel.classList.remove('hidden')
         context.state.cropper = createProfileCropper(context.image)
