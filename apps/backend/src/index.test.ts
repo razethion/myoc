@@ -304,6 +304,59 @@ describe('worker queue handler', () => {
         expect(consumeImageUploadProcessingMessage).not.toHaveBeenCalled()
     })
 
+    it.each(['jobId', 'taskId', 'errorCode'] as const)('rejects an upload failure report with a mismatched %s', async (mismatch) => {
+        const recordedTaskId = crypto.randomUUID()
+        const recordedJobId = crypto.randomUUID()
+        const failureId = crypto.randomUUID()
+        const error = 'The uploaded image could not be processed.'
+        await db
+            .prepare(
+                `INSERT INTO admin_error_logs (source, message_id, job_id, task_id, error_code, error_message)
+                     VALUES ('image-processing', ?, ?, ?, 'invalid_image', ?)`,
+            )
+            .bind(failureId, recordedJobId, recordedTaskId, error)
+            .run()
+        const body = {
+            version: 1,
+            kind: 'upload',
+            taskId: mismatch === 'taskId' ? crypto.randomUUID() : recordedTaskId,
+            failureId,
+            jobId: mismatch === 'jobId' ? crypto.randomUUID() : recordedJobId,
+            errorCode: mismatch === 'errorCode' ? 'processor_failed' : 'invalid_image',
+            error,
+        } as const satisfies ImageProcessingFailureMessage
+        const deadLetter = createTestQueue<ImageProcessingFailureMessage>()
+        const testEnv = createWorkerEnv({
+            DB: db,
+            IMAGE_PROCESSING_DLQ: deadLetter.queue as unknown as Bindings['IMAGE_PROCESSING_DLQ'],
+        })
+        const ack = vi.fn()
+        const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        const batch = {
+            queue: testEnv.IMAGE_UPLOAD_QUEUE_NAME,
+            messages: [
+                {
+                    ack,
+                    attempts: 1,
+                    body,
+                    id: 'mismatched-upload-failure',
+                    retry: vi.fn(),
+                    timestamp: new Date(),
+                },
+            ],
+        } as unknown as MessageBatch
+
+        try {
+            await worker.queue(batch, testEnv, {} as ExecutionContext)
+            expect(ack).toHaveBeenCalledOnce()
+            expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('image_upload_failure_report_rejected'))
+            expect(deadLetter.messages).toEqual([])
+            expect(consumeImageUploadProcessingMessage).not.toHaveBeenCalled()
+        } finally {
+            errorLog.mockRestore()
+        }
+    })
+
     it('rejects an upload failure report without a durable failure record', async () => {
         const body = {
             version: 1,

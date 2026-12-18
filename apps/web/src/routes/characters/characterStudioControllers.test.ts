@@ -150,12 +150,14 @@ describe('character studio client controllers', () => {
         const track = vi.fn()
         const resume = vi.fn()
         const domWindow = globalThis.window as unknown as Record<string, unknown>
+        const previousUploadCenter = domWindow.myocUploadCenter
         domWindow.myocUploadCenter = {track, resume}
         const file = new File([new Uint8Array([1, 2, 3, 4])], 'test.png', {type: 'image/png'})
         const fileInput = document.getElementById('gallery-image-sfw-file') as HTMLInputElement
         const nsfwFileInput = document.getElementById('gallery-image-nsfw-file') as HTMLInputElement
         Object.defineProperty(fileInput, 'files', {value: [file], configurable: true})
         Object.defineProperty(nsfwFileInput, 'files', {value: [], configurable: true})
+        const originalFetch = globalThis.fetch
         const originalCreateImageBitmap = globalThis.createImageBitmap
         const originalXMLHttpRequest = globalThis.XMLHttpRequest
         globalThis.createImageBitmap = vi.fn(async () => ({width: 100, height: 100, close: vi.fn()})) as unknown as typeof createImageBitmap
@@ -172,28 +174,29 @@ describe('character studio client controllers', () => {
         } as unknown as typeof XMLHttpRequest
 
         let resolveComplete: ((response: Response) => void) | undefined
+        let markCompleteStarted: (() => void) | undefined
         const completeStarted = new Promise<void>((resolve) => {
-            const originalFetch = globalThis.fetch
-            globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-                const url = String(input)
-                if (url.endsWith('/media/chunked/init')) {
-                    return new Response(
-                        JSON.stringify({mediaId: 'media-1', uploads: {sfw: {uploadId: 'upload-1', imageKey: 'key-1', chunkSize: 4}}}),
-                        {
-                            status: 200,
-                            headers: {'content-type': 'application/json'},
-                        },
-                    )
-                }
-                if (url.endsWith('/media/chunked/complete')) {
-                    resolve()
-                    return await new Promise<Response>((resolveResponse) => {
-                        resolveComplete = resolveResponse
-                    })
-                }
-                return await originalFetch(input, init)
-            }) as typeof fetch
+            markCompleteStarted = resolve
         })
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input)
+            if (url.endsWith('/media/chunked/init')) {
+                return new Response(
+                    JSON.stringify({mediaId: 'media-1', uploads: {sfw: {uploadId: 'upload-1', imageKey: 'key-1', chunkSize: 4}}}),
+                    {
+                        status: 200,
+                        headers: {'content-type': 'application/json'},
+                    },
+                )
+            }
+            if (url.endsWith('/media/chunked/complete')) {
+                markCompleteStarted?.()
+                return await new Promise<Response>((resolveResponse) => {
+                    resolveComplete = resolveResponse
+                })
+            }
+            return await originalFetch(input, init)
+        }) as typeof fetch
 
         let disposeController: (() => void) | undefined
         try {
@@ -234,8 +237,11 @@ describe('character studio client controllers', () => {
             expect(options.onSettled).toBeUndefined()
         } finally {
             disposeController?.()
+            globalThis.fetch = originalFetch
             globalThis.createImageBitmap = originalCreateImageBitmap
             globalThis.XMLHttpRequest = originalXMLHttpRequest
+            if (previousUploadCenter === undefined) delete domWindow.myocUploadCenter
+            else domWindow.myocUploadCenter = previousUploadCenter
         }
     })
 
