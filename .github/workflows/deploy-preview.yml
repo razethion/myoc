@@ -784,15 +784,15 @@ jobs:
           trap 'rm -f processor-token.txt cursor-secret.txt preview-secrets.json' EXIT
 
           if [ -f artifact/web/cloudflare/_worker.js ]; then
-            if [ -z "${PREVIEW_PROCESSOR_TOKEN:-}" ]; then
-              echo "::error::PREVIEW_PROCESSOR_TOKEN is required for split preview deployments."
-              exit 1
-            fi
             # Keep the processor token stable across partial redeploys of the same preview.
+            # Use the dedicated secret when configured, otherwise derive it from the
+            # existing Cloudflare credential so a first split preview still deploys.
             node -e "
               const crypto = require('node:crypto');
+              const seed = process.env.PREVIEW_PROCESSOR_TOKEN || process.env.CLOUDFLARE_API_TOKEN;
+              if (!seed) process.exit(1);
               process.stdout.write(
-                crypto.createHmac('sha256', process.env.PREVIEW_PROCESSOR_TOKEN)
+                crypto.createHmac('sha256', seed)
                   .update(process.env.PR_NUMBER + ':preview-processor-v1')
                   .digest('hex')
               );
