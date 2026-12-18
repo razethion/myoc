@@ -215,12 +215,11 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          PREVIEW_PROCESSOR_TOKEN: ${{ secrets.PREVIEW_PROCESSOR_TOKEN }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
-          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$PREVIEW_PROCESSOR_TOKEN" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
-            echo "::error::Configure the development environment Cloudflare and preview processor credentials."
+          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
+            echo "::error::Configure the development environment Cloudflare credentials."
             exit 1
           fi
 
@@ -784,17 +783,23 @@ jobs:
           set -euo pipefail
           trap 'rm -f processor-token.txt cursor-secret.txt preview-secrets.json' EXIT
 
-          # Keep the processor token stable across partial redeploys of the same preview.
-          node -e "
-            const crypto = require('node:crypto');
-            const secret = process.env.PREVIEW_PROCESSOR_TOKEN || '';
-            if (!secret) process.exit(1);
-            process.stdout.write(
-              crypto.createHmac('sha256', secret)
-                .update(process.env.PR_NUMBER + ':preview-processor-v1')
-                .digest('hex')
-            );
-          " > processor-token.txt
+          if [ -f artifact/web/cloudflare/_worker.js ]; then
+            if [ -z "${PREVIEW_PROCESSOR_TOKEN:-}" ]; then
+              echo "::error::PREVIEW_PROCESSOR_TOKEN is required for split preview deployments."
+              exit 1
+            fi
+            # Keep the processor token stable across partial redeploys of the same preview.
+            node -e "
+              const crypto = require('node:crypto');
+              process.stdout.write(
+                crypto.createHmac('sha256', process.env.PREVIEW_PROCESSOR_TOKEN)
+                  .update(process.env.PR_NUMBER + ':preview-processor-v1')
+                  .digest('hex')
+              );
+            " > processor-token.txt
+          else
+            openssl rand -hex 32 > processor-token.txt
+          fi
           openssl rand -hex 32 > cursor-secret.txt
           processor_token="$(tr -d '\n' < processor-token.txt)"
           cursor_secret="$(tr -d '\n' < cursor-secret.txt)"

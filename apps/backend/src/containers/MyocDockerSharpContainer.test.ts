@@ -95,11 +95,12 @@ describe('MyocDockerSharpContainer', () => {
         const container = new MyocDockerSharpContainer({} as DurableObjectState<Record<never, never>>, {
             PREVIEW_PROCESSOR_TOKEN: 'preview-token',
         })
-        const active = Array.from({length: 4}, async (_, index) => container.fetch(new Request(`https://container/image-${index}`)))
+        const authorized = (url: string) => new Request(url, {headers: {authorization: 'Bearer preview-token'}, method: 'POST'})
+        const active = Array.from({length: 4}, async (_, index) => container.fetch(authorized(`https://container/image-${index}`)))
         let activeResults: PromiseSettledResult<Response>[]
 
         try {
-            const rejected = await container.fetch(new Request('https://container/image-5'))
+            const rejected = await container.fetch(authorized('https://container/image-5'))
             expect(rejected.status).toBe(429)
             expect(rejected.headers.get('retry-after')).toBe('1')
         } finally {
@@ -108,7 +109,40 @@ describe('MyocDockerSharpContainer', () => {
         }
 
         expect(activeResults.every((result) => result.status === 'fulfilled')).toBe(true)
-        await expect(container.fetch(new Request('https://container/image-6'))).resolves.toHaveProperty('status', 200)
+        await expect(container.fetch(authorized('https://container/image-6'))).resolves.toHaveProperty('status', 200)
+    })
+
+    it('rejects unauthorized requests before claiming admission slots', async () => {
+        const fetcher = vi.fn(async () => new Response('ok'))
+        vi.stubGlobal('fetch', fetcher)
+        const container = new MyocDockerSharpContainer({} as DurableObjectState<Record<never, never>>, {
+            PREVIEW_PROCESSOR_TOKEN: 'preview-token',
+        })
+        const requests = [
+            new Request('https://container/images/preview', {method: 'POST'}),
+            new Request('https://container/images/preview', {headers: {authorization: 'Bearer wrong'}, method: 'POST'}),
+            new Request('https://container/images/preview', {headers: {authorization: 'Bearer preview-tokeX'}, method: 'POST'}),
+            new Request('https://container/images/preview', {headers: {authorization: 'Basic preview-token'}, method: 'POST'}),
+        ]
+
+        const responses = await Promise.all(requests.map((request) => container.fetch(request)))
+        expect(responses.map((response) => response.status)).toEqual([401, 401, 401, 401])
+        expect(fetcher).not.toHaveBeenCalled()
+
+        const emptyTokenContainer = new MyocDockerSharpContainer({} as DurableObjectState<Record<never, never>>, {
+            PREVIEW_PROCESSOR_TOKEN: '',
+        })
+        await expect(
+            emptyTokenContainer.fetch(
+                new Request('https://container/images/preview', {headers: {authorization: 'Bearer '}, method: 'POST'}),
+            ),
+        ).resolves.toHaveProperty('status', 401)
+
+        const authorized = await container.fetch(
+            new Request('https://container/images/preview', {headers: {authorization: 'Bearer preview-token'}, method: 'POST'}),
+        )
+        expect(authorized.status).toBe(200)
+        expect(fetcher).toHaveBeenCalledOnce()
     })
 
     it.each(['m.myoc.art', 'm.dev.myoc.art'])(
