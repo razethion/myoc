@@ -1,0 +1,139 @@
+.management-shell {
+    background:
+        radial-gradient(circle at top left, color-mix(in oklab, currentColor 7%, transparent), transparent 28rem),
+        linear-gradient(135deg, color-mix(in oklab, currentColor 4%, transparent), transparent 32rem);
+}
+.management-item[aria-grabbed='true'] {
+    opacity: 0.48;
+}
+.drag-handle {
+    align-items: center;
+    cursor: grab;
+    display: inline-flex;
+    justify-content: center;
+    line-height: 1;
+    min-height: 2.5rem;
+    min-width: 2.25rem;
+    touch-action: none;
+    user-select: none;
+}
+.management-item[aria-grabbed='true'] .drag-handle {
+    cursor: grabbing;
+}
+.management-drag-ghost {
+    box-sizing: border-box;
+    left: 0;
+    opacity: 0.9;
+    pointer-events: none;
+    position: fixed;
+    top: 0;
+    z-index: 90;
+}
+.management-is-dragging,
+.management-is-dragging * {
+    cursor: grabbing !important;
+    user-select: none;
+}
+.folder-drop-marker {
+    position: fixed;
+    z-index: 80;
+    height: 2px;
+    border-radius: 999px;
+    background: currentColor;
+    box-shadow:
+        0 0 0 1px color-mix(in oklab, currentColor 16%, transparent),
+        0 0 18px color-mix(in oklab, currentColor 35%, transparent);
+    pointer-events: none;
+}
+.character-drop-marker {
+    border-radius: 999px;
+    background: currentColor;
+    box-shadow:
+        0 0 0 1px color-mix(in oklab, currentColor 16%, transparent),
+        0 0 18px color-mix(in oklab, currentColor 35%, transparent);
+    height: 3px;
+    margin-block: 0.35rem;
+    pointer-events: none;
+}
+.folder-row.drag-over,
+.character-dropzone.drag-over,
+.profile-dropzone.drag-over {
+    outline: 2px dashed currentColor;
+    outline-offset: 4px;
+}
+.folder-row.drag-over {
+    background: color-mix(in oklab, currentColor 9%, transparent);
+}
+.folder-tree-children {
+    margin-left: clamp(0.875rem, 2.5vw, 1.35rem);
+    padding-left: 0.75rem;
+    border-left: 1px solid color-mix(in oklab, currentColor 14%, transparent);
+}
+.folder-dropzone:empty::before,
+.character-dropzone:empty::before,
+.profile-dropzone:empty::before {
+    display: block;
+    color: color-mix(in oklab, currentColor 55%, transparent);
+    font-size: 0.875rem;
+    padding: 0.75rem;
+}
+.folder-dropzone:empty::before {
+    content: 'Drop folders here';
+}
+.character-dropzone:empty::before {
+    content: 'Add characters to this folder';
+}
+.profile-dropzone:empty::before {
+    content: 'Create a character to start ordering your profile';
+}
+.folder-dropzone,
+.character-dropzone,
+.profile-dropzone {
+    min-height: 3rem;
+}
+#create-character-modal {
+    align-items: flex-start;
+    overflow-y: auto;
+    --create-character-modal-top-space: max(4rem, calc(env(safe-area-inset-top) + 3rem));
+    --create-character-modal-bottom-space: max(6rem, calc(env(safe-area-inset-bottom) + 5rem));
+    padding: var(--create-character-modal-top-space) 0.75rem var(--create-character-modal-bottom-space);
+}
+#create-character-modal .modal-box {
+    margin: 0;
+    max-height: calc(100dvh - var(--create-character-modal-top-space) - var(--create-character-modal-bottom-space));
+    max-height: calc(100svh - var(--create-character-modal-top-space) - var(--create-character-modal-bottom-space));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
+}
+[data-character-profile-cropper] cropper-canvas,
+[data-new-folder-image-cropper] cropper-canvas,
+[data-edit-folder-image-cropper] cropper-canvas {
+    display: block;
+    height: min(62dvh, 34rem) !important;
+    min-height: 24rem;
+    width: 100%;
+}
+@media (min-width: 640px) {
+    #create-character-modal {
+        align-items: center;
+        padding: 1rem;
+    }
+    #create-character-modal .modal-box {
+        max-height: calc(100dvh - 2rem);
+    }
+}
+.toast-message {
+    animation: toast-fade 2600ms ease forwards;
+}
+@keyframes toast-fade {
+    0%,
+    80% {
+        opacity: 1;
+        transform: translateY(0);
+    }
+    100% {
+        opacity: 0;
+        transform: translateY(0.5rem);
+    }
+}
