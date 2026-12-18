@@ -256,6 +256,54 @@ describe('worker queue handler', () => {
         expect(consumeImageProcessingDeadLetterQueue).not.toHaveBeenCalled()
     })
 
+    it('leaves a verified upload failure report unacknowledged when dead-letter forwarding fails', async () => {
+        const taskId = crypto.randomUUID()
+        const jobId = crypto.randomUUID()
+        const failureId = crypto.randomUUID()
+        const body = {
+            version: 1,
+            kind: 'upload',
+            taskId,
+            failureId,
+            jobId,
+            errorCode: 'invalid_image',
+            error: 'The uploaded image could not be processed.',
+        } as const satisfies ImageProcessingFailureMessage
+        const deadLetter = createTestQueue<ImageProcessingFailureMessage>()
+        vi.mocked(deadLetter.queue.send).mockRejectedValueOnce(new Error('Dead-letter queue unavailable'))
+        const testEnv = createWorkerEnv({
+            DB: db,
+            IMAGE_PROCESSING_DLQ: deadLetter.queue as unknown as Bindings['IMAGE_PROCESSING_DLQ'],
+        })
+        await db
+            .prepare(
+                `INSERT INTO admin_error_logs (source, message_id, job_id, task_id, error_code, error_message)
+                 VALUES ('image-processing', ?, ?, ?, ?, ?)`,
+            )
+            .bind(failureId, jobId, taskId, body.errorCode, body.error)
+            .run()
+        const ack = vi.fn()
+        const batch = {
+            queue: testEnv.IMAGE_UPLOAD_QUEUE_NAME,
+            messages: [
+                {
+                    ack,
+                    attempts: 1,
+                    body,
+                    id: 'failed-upload-failure-forward',
+                    retry: vi.fn(),
+                    timestamp: new Date(),
+                },
+            ],
+        } as unknown as MessageBatch
+
+        await expect(worker.queue(batch, testEnv, {} as ExecutionContext)).rejects.toThrow('Dead-letter queue unavailable')
+
+        expect(ack).not.toHaveBeenCalled()
+        expect(deadLetter.messages).toEqual([])
+        expect(consumeImageUploadProcessingMessage).not.toHaveBeenCalled()
+    })
+
     it('rejects an upload failure report without a durable failure record', async () => {
         const body = {
             version: 1,

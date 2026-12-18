@@ -1,6 +1,6 @@
 import {parseHTML} from 'linkedom'
 import {render} from 'svelte/server'
-import {describe, expect, it} from 'vitest'
+import {describe, expect, it, vi} from 'vitest'
 import {initCharacterManagement} from '#lib/character/characterManagement.mjs'
 import {initCharacterSettings} from '#lib/character/characterSettings.mjs'
 import {initHeightChartEditor} from '#lib/character/heightChartEditor.mjs'
@@ -129,6 +129,114 @@ describe('character studio client controllers', () => {
 
         expect(() => disposeController?.()).not.toThrow()
         expect(() => disposeUploadCenter?.()).not.toThrow()
+    })
+
+    it('tracks an accepted gallery job without editor callbacks after the settings controller closes', async () => {
+        const data = {
+            currentUser,
+            character: {id: 'c', userId: 'u', name: 'C', profileImageKey: 'p', description: 'desc'},
+            media: [],
+            galleryTabs: [],
+            mediaBaseUrl: 'https://media.example',
+            profileImageUrl: 'https://media.example/p.webp',
+            characterProfileBaseUrl: '/u/demo/',
+            characterViewUrl: '/u/demo/C',
+            maxGalleryImagesPerRow: 5,
+            galleryChunkSize: 5 * 1024 * 1024,
+        }
+        const {body} = render(SettingsPage, {props: {data: data as never}})
+        installDom(`<!doctype html><html><head></head><body>${body}</body></html>`)
+
+        const track = vi.fn()
+        const resume = vi.fn()
+        const domWindow = globalThis.window as unknown as Record<string, unknown>
+        domWindow.myocUploadCenter = {track, resume}
+        const file = new File([new Uint8Array([1, 2, 3, 4])], 'test.png', {type: 'image/png'})
+        const fileInput = document.getElementById('gallery-image-sfw-file') as HTMLInputElement
+        const nsfwFileInput = document.getElementById('gallery-image-nsfw-file') as HTMLInputElement
+        Object.defineProperty(fileInput, 'files', {value: [file], configurable: true})
+        Object.defineProperty(nsfwFileInput, 'files', {value: [], configurable: true})
+        const originalCreateImageBitmap = globalThis.createImageBitmap
+        const originalXMLHttpRequest = globalThis.XMLHttpRequest
+        globalThis.createImageBitmap = vi.fn(async () => ({width: 100, height: 100, close: vi.fn()})) as unknown as typeof createImageBitmap
+        globalThis.XMLHttpRequest = class {
+            upload = {} as {onprogress?: (event: {lengthComputable: boolean; loaded: number; total: number}) => void}
+            status = 200
+            responseText = '{}'
+            open() {}
+            setRequestHeader() {}
+            send() {
+                this.upload.onprogress?.({lengthComputable: true, loaded: 4, total: 4})
+                ;(this as unknown as {onload?: () => void}).onload?.()
+            }
+        } as unknown as typeof XMLHttpRequest
+
+        let resolveComplete: ((response: Response) => void) | undefined
+        const completeStarted = new Promise<void>((resolve) => {
+            const originalFetch = globalThis.fetch
+            globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = String(input)
+                if (url.endsWith('/media/chunked/init')) {
+                    return new Response(
+                        JSON.stringify({mediaId: 'media-1', uploads: {sfw: {uploadId: 'upload-1', imageKey: 'key-1', chunkSize: 4}}}),
+                        {
+                            status: 200,
+                            headers: {'content-type': 'application/json'},
+                        },
+                    )
+                }
+                if (url.endsWith('/media/chunked/complete')) {
+                    resolve()
+                    return await new Promise<Response>((resolveResponse) => {
+                        resolveComplete = resolveResponse
+                    })
+                }
+                return await originalFetch(input, init)
+            }) as typeof fetch
+        })
+
+        let disposeController: (() => void) | undefined
+        try {
+            disposeController = initCharacterSettings({
+                character: data.character,
+                characterProfileBaseUrl: data.characterProfileBaseUrl,
+                csrfToken: 'csrf',
+                maxGalleryImagesPerRow: 5,
+                galleryChunkSize: 5 * 1024 * 1024,
+                media: data.media,
+                galleryTabs: data.galleryTabs,
+            })
+            const uploadForm = document.getElementById('upload-image-form') as HTMLFormElement
+            uploadForm.dispatchEvent(
+                new (domWindow.Event as new (type: string, init?: EventInit) => Event)('submit', {bubbles: true, cancelable: true}),
+            )
+            await completeStarted
+            disposeController?.()
+            resolveComplete?.(
+                new Response(JSON.stringify({job: {id: 'job-1', state: 'processing'}, statusUrl: '/api/image-uploads/job-1'}), {
+                    status: 200,
+                    headers: {'content-type': 'application/json'},
+                }),
+            )
+            await new Promise((resolve) => setTimeout(resolve, 20))
+
+            expect(track).toHaveBeenCalledOnce()
+            const [payload, options] = track.mock.calls[0] as [
+                {job: {id: string}; statusUrl: string},
+                {label: string; csrfToken: string; [key: string]: unknown},
+            ]
+            expect(payload).toEqual(
+                expect.objectContaining({job: expect.objectContaining({id: 'job-1'}), statusUrl: '/api/image-uploads/job-1'}),
+            )
+            expect(options).toEqual({label: 'Gallery image', csrfToken: 'csrf'})
+            expect(options.onReady).toBeUndefined()
+            expect(options.onFailed).toBeUndefined()
+            expect(options.onSettled).toBeUndefined()
+        } finally {
+            disposeController?.()
+            globalThis.createImageBitmap = originalCreateImageBitmap
+            globalThis.XMLHttpRequest = originalXMLHttpRequest
+        }
     })
 
     it('initializes and disposes the height chart page controller', () => {
