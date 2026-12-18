@@ -428,24 +428,34 @@ describe('SvelteKit character and image upload APIs', () => {
     })
 
     it('forwards queue-owning upload routes to the backend service binding', async () => {
-        const requests: Array<{url: string; init: RequestInit & {duplex?: 'half'}}> = []
+        const requests: Array<{
+            url: string
+            init: RequestInit & {duplex?: 'half'}
+            headers: Headers
+            body: Uint8Array | null
+        }> = []
         const backend = {
             fetch: vi.fn(async (url: RequestInfo | URL, init?: RequestInit & {duplex?: 'half'}) => {
-                requests.push({url: String(url), init: init ?? {}})
+                let body: Uint8Array | null = null
+                if (init?.body) {
+                    const response = new Response(init.body as BodyInit)
+                    body = new Uint8Array(await response.arrayBuffer())
+                }
+                requests.push({url: String(url), init: init ?? {}, headers: new Headers(init?.headers), body})
                 return new Response(JSON.stringify({ok: true}), {status: 202, headers: {'content-type': 'application/json'}})
             }),
         }
         const bindings = studioEnv({HONO: backend})
-        const form = new FormData()
-        form.set('kind', 'character-profile')
-        form.set('targetId', 'char-one')
-        form.set('source', createPngFile(512, 512, 'image/png', 'profile.png'))
-
+        const createBody = 'proxy-create-body'
         const createResponse = await withEnv(bindings, () =>
             createJob(
                 eventFor('/api/image-uploads', sessionToken, {
-                    body: form,
-                    headers: {'idempotency-key': 'studio-upload-key', 'x-csrf-token': 'csrf'},
+                    body: createBody,
+                    headers: {
+                        'content-type': 'multipart/form-data; boundary=test',
+                        'idempotency-key': 'studio-upload-key',
+                        'x-csrf-token': 'csrf',
+                    },
                     method: 'POST',
                 }) as never,
             ),
@@ -453,8 +463,13 @@ describe('SvelteKit character and image upload APIs', () => {
         expect(asResponse(createResponse).status).toBe(202)
         expect(requests[0]).toMatchObject({
             url: 'https://example.test/api/image-uploads',
-            init: {method: 'POST', duplex: 'half', body: expect.anything()},
+            init: {method: 'POST', duplex: 'half'},
         })
+        expect(requests[0]?.headers.get('cookie')).toBe(`myoc_session=${sessionToken}`)
+        expect(requests[0]?.headers.get('x-csrf-token')).toBe('csrf')
+        expect(requests[0]?.headers.get('idempotency-key')).toBe('studio-upload-key')
+        expect(requests[0]?.headers.get('content-type')).toBe('multipart/form-data; boundary=test')
+        expect(new TextDecoder().decode(requests[0]?.body ?? new Uint8Array())).toBe(createBody)
 
         const retryResponse = await withEnv(bindings, () =>
             retryJob({
@@ -470,13 +485,18 @@ describe('SvelteKit character and image upload APIs', () => {
             url: 'https://example.test/api/image-uploads/job-1/retry',
             init: {method: 'POST'},
         })
+        expect(requests[1]?.headers.get('cookie')).toBe(`myoc_session=${sessionToken}`)
+        expect(requests[1]?.headers.get('x-csrf-token')).toBe('csrf')
+        expect(requests[1]?.headers.get('idempotency-key')).toBe('retry-key')
         expect(requests[1]?.init.body).toBeUndefined()
         expect(requests[1]?.init.duplex).toBeUndefined()
+        expect(requests[1]?.body).toBeNull()
 
+        const completeBody = JSON.stringify({mediaId: 'media-1', sfwUpload: {uploadId: 'upload-1', imageKey: 'key-1'}})
         const completeResponse = await withEnv(bindings, () =>
             completeChunkedMedia({
                 ...eventFor('/api/characters/char-one/media/chunked/complete', sessionToken, {
-                    body: JSON.stringify({mediaId: 'media-1', sfwUpload: {uploadId: 'upload-1', imageKey: 'key-1'}}),
+                    body: completeBody,
                     headers: {'content-type': 'application/json', 'idempotency-key': 'complete-key', 'x-csrf-token': 'csrf'},
                     method: 'POST',
                 }),
@@ -486,8 +506,13 @@ describe('SvelteKit character and image upload APIs', () => {
         expect(asResponse(completeResponse).status).toBe(202)
         expect(requests[2]).toMatchObject({
             url: 'https://example.test/api/characters/char-one/media/chunked/complete',
-            init: {method: 'POST', duplex: 'half', body: expect.anything()},
+            init: {method: 'POST', duplex: 'half'},
         })
+        expect(requests[2]?.headers.get('cookie')).toBe(`myoc_session=${sessionToken}`)
+        expect(requests[2]?.headers.get('x-csrf-token')).toBe('csrf')
+        expect(requests[2]?.headers.get('idempotency-key')).toBe('complete-key')
+        expect(requests[2]?.headers.get('content-type')).toBe('application/json')
+        expect(new TextDecoder().decode(requests[2]?.body ?? new Uint8Array())).toBe(completeBody)
     })
 
     it('handles queue-owning upload routes locally when no backend binding is present', async () => {
