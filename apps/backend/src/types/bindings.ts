@@ -7,7 +7,6 @@ export type Bindings = Omit<
     | 'DB_BACKUP_BUCKET'
     | 'IMAGE_PROCESSING_DLQ'
     | 'IMAGE_PROCESSING_QUEUE'
-    | 'IMAGE_UPLOAD_QUEUE'
     | 'IMAGE_PROCESSING_DLQ_NAME'
 > & {
     CLOUDFLARE_ACCOUNT_ID: string
@@ -16,7 +15,6 @@ export type Bindings = Omit<
     DB_BACKUP_BUCKET?: R2Bucket
     IMAGE_PROCESSING_DLQ: Queue<ImageProcessingFailureMessage>
     IMAGE_PROCESSING_QUEUE: Queue<ImageProcessingMessage>
-    IMAGE_UPLOAD_QUEUE: Queue<ImageProcessingMessage>
     IMAGE_PROCESSING_DLQ_NAME: string
     IMAGE_UPLOAD_ASYNC_ENABLED?: string
     RECENT_FEED_CURSOR_SECRET?: string

@@ -18,7 +18,6 @@ export type ServerBindings = {
     PREVIEW_PROCESSOR_TOKEN?: string
     IMAGE_UPLOAD_ASYNC_ENABLED?: string
     IMAGE_PROCESSING_QUEUE?: Queue
-    IMAGE_UPLOAD_QUEUE?: Queue
     IMAGE_PROCESSING_DLQ?: Queue
     IMAGE_PROCESSING_DLQ_NAME?: string
     IMAGE_UPLOAD_NETWORK_RATE_LIMITER?: RateLimitBinding

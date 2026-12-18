@@ -11,7 +11,7 @@ import {consumeImageUploadProcessingMessage, reconcileImageUploads} from './lib/
 import {apiRoutes} from './routes/api'
 import {pageRoutes, renderNotFoundPage} from './routes/pages'
 import type {Bindings} from './types/bindings'
-import {ImageProcessingFailureMessageSchema, ImageProcessingMessageSchema} from './types/imageProcessing'
+import {ImageProcessingMessageSchema} from './types/imageProcessing'
 
 export {MyocDockerSharpContainer} from './containers/MyocDockerSharpContainer'
 export {RegenerateMediaPreviewsWorkflow} from './workflows/RegenerateMediaPreviewsWorkflow'
@@ -40,70 +40,7 @@ worker.queue = async (batch, env, _ctx) => {
         return
     }
 
-    if (batch.queue === env.IMAGE_UPLOAD_QUEUE_NAME) {
-        await consumeImageUploadQueue(batch, env)
-        return
-    }
-
     await consumeImageProcessingQueue(batch, env)
-}
-
-export async function consumeImageUploadQueue(batch: MessageBatch, env: Bindings, now = () => new Date()): Promise<void> {
-    await Promise.all(
-        batch.messages.map(async (message) => {
-            const failure = ImageProcessingFailureMessageSchema.safeParse(message.body)
-
-            if (failure.success && failure.data.kind === 'upload') {
-                // The web Worker reports upload failures through this isolated upload
-                // queue, then marks the task reported so a retry can proceed. Validate
-                // the durable failure log instead of the task's current run state so a
-                // retry cannot make the queued dead-letter copy stale.
-                const recorded = await env.DB.prepare(
-                    `SELECT 1
-                     FROM admin_error_logs
-                     WHERE source = 'image-processing'
-                       AND message_id = ?
-                       AND job_id = ?
-                       AND task_id = ?
-                       AND error_code = ?
-                     LIMIT 1`,
-                )
-                    .bind(failure.data.failureId, failure.data.jobId, failure.data.taskId, failure.data.errorCode)
-                    .first<number>()
-
-                if (recorded === null) {
-                    console.error(
-                        JSON.stringify({
-                            event: 'image_upload_failure_report_rejected',
-                            messageId: message.id,
-                            taskId: failure.data.taskId,
-                        }),
-                    )
-                    message.ack()
-                    return
-                }
-
-                await env.IMAGE_PROCESSING_DLQ.send(failure.data, {contentType: 'json'})
-                message.ack()
-                return
-            }
-
-            const parsed = ImageProcessingMessageSchema.safeParse(message.body)
-
-            if (!parsed.success || parsed.data.kind !== 'upload') {
-                console.error(
-                    JSON.stringify({
-                        event: 'image_upload_queue_invalid_message',
-                        messageId: message.id,
-                    }),
-                )
-                message.ack()
-                return
-            }
-
-            await consumeImageUploadProcessingMessage(message, parsed.data, env, now)
-        }),
-    )
 }
 
 export async function consumeImageProcessingQueue(batch: MessageBatch, env: Bindings, now = () => new Date()): Promise<void> {

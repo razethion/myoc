@@ -14,8 +14,10 @@ import {
     useTestDatabase,
 } from '../../../../backend/src/test/d1'
 import {POST as createCharacter} from '../api/characters/+server'
+import {POST as completeChunkedMedia} from '../api/characters/[id]/media/chunked/complete/+server'
 import {POST as createJob} from '../api/image-uploads/+server'
 import {DELETE as deleteJob, GET as getJob} from '../api/image-uploads/[jobId]/+server'
+import {POST as retryJob} from '../api/image-uploads/[jobId]/retry/+server'
 import {load as loadSettings} from '../edit/[characterId]/+page.server'
 import SettingsPage from '../edit/[characterId]/+page.svelte'
 import {load as loadHeightChart} from '../edit/[characterId]/height-chart/+page.server'
@@ -423,6 +425,101 @@ describe('SvelteKit character and image upload APIs', () => {
         )
         expect(asResponse(canceled).status).toBe(200)
         await expect(asResponse(canceled).json()).resolves.toMatchObject({job: {state: 'canceled'}})
+    })
+
+    it('forwards queue-owning upload routes to the backend service binding', async () => {
+        const requests: Array<{url: string; init: RequestInit & {duplex?: 'half'}}> = []
+        const backend = {
+            fetch: vi.fn(async (url: RequestInfo | URL, init?: RequestInit & {duplex?: 'half'}) => {
+                requests.push({url: String(url), init: init ?? {}})
+                return new Response(JSON.stringify({ok: true}), {status: 202, headers: {'content-type': 'application/json'}})
+            }),
+        }
+        const bindings = studioEnv({HONO: backend})
+        const form = new FormData()
+        form.set('kind', 'character-profile')
+        form.set('targetId', 'char-one')
+        form.set('source', createPngFile(512, 512, 'image/png', 'profile.png'))
+
+        const createResponse = await withEnv(bindings, () =>
+            createJob(
+                eventFor('/api/image-uploads', sessionToken, {
+                    body: form,
+                    headers: {'idempotency-key': 'studio-upload-key', 'x-csrf-token': 'csrf'},
+                    method: 'POST',
+                }) as never,
+            ),
+        )
+        expect(asResponse(createResponse).status).toBe(202)
+        expect(requests[0]).toMatchObject({
+            url: 'https://example.test/api/image-uploads',
+            init: {method: 'POST', duplex: 'half', body: expect.anything()},
+        })
+
+        const retryResponse = await withEnv(bindings, () =>
+            retryJob({
+                ...eventFor('/api/image-uploads/job-1/retry', sessionToken, {
+                    headers: {'idempotency-key': 'retry-key', 'x-csrf-token': 'csrf'},
+                    method: 'POST',
+                }),
+                params: {jobId: 'job-1'},
+            } as never),
+        )
+        expect(asResponse(retryResponse).status).toBe(202)
+        expect(requests[1]).toMatchObject({
+            url: 'https://example.test/api/image-uploads/job-1/retry',
+            init: {method: 'POST'},
+        })
+        expect(requests[1]?.init.body).toBeUndefined()
+        expect(requests[1]?.init.duplex).toBeUndefined()
+
+        const completeResponse = await withEnv(bindings, () =>
+            completeChunkedMedia({
+                ...eventFor('/api/characters/char-one/media/chunked/complete', sessionToken, {
+                    body: JSON.stringify({mediaId: 'media-1', sfwUpload: {uploadId: 'upload-1', imageKey: 'key-1'}}),
+                    headers: {'content-type': 'application/json', 'idempotency-key': 'complete-key', 'x-csrf-token': 'csrf'},
+                    method: 'POST',
+                }),
+                params: {id: 'char-one'},
+            } as never),
+        )
+        expect(asResponse(completeResponse).status).toBe(202)
+        expect(requests[2]).toMatchObject({
+            url: 'https://example.test/api/characters/char-one/media/chunked/complete',
+            init: {method: 'POST', duplex: 'half', body: expect.anything()},
+        })
+    })
+
+    it('handles queue-owning upload routes locally when no backend binding is present', async () => {
+        await seedAuthenticatedUser({id: 'studio-user', username: 'studio'}, sessionToken)
+        await seedCharacter({id: 'char-one', userId: 'studio-user', name: 'Vyn', profileImageKey: 'vyn-profile'})
+        const csrfToken = await createCsrfToken(sessionToken)
+        const bindings = studioEnv()
+
+        const retryResponse = await withEnv(bindings, () =>
+            retryJob({
+                ...eventFor('/api/image-uploads/missing/retry', sessionToken, {
+                    headers: {'idempotency-key': 'retry-key', 'x-csrf-token': csrfToken},
+                    method: 'POST',
+                }),
+                params: {jobId: 'missing'},
+            } as never),
+        )
+        expect(asResponse(retryResponse).status).toBe(404)
+        await expect(asResponse(retryResponse).json()).resolves.toEqual({error: 'Image upload not found'})
+
+        const completeResponse = await withEnv(bindings, () =>
+            completeChunkedMedia({
+                ...eventFor('/api/characters/char-one/media/chunked/complete', sessionToken, {
+                    body: JSON.stringify({mediaId: 'media-1'}),
+                    headers: {'content-type': 'application/json', 'x-csrf-token': csrfToken},
+                    method: 'POST',
+                }),
+                params: {id: 'char-one'},
+            } as never),
+        )
+        expect(asResponse(completeResponse).status).toBe(400)
+        await expect(asResponse(completeResponse).json()).resolves.toEqual({error: 'At least one image is required'})
     })
 
     it('saves a height chart and stores its preview key in the character row', async () => {
