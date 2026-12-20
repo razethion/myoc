@@ -50,6 +50,15 @@ type FolderSeed = {
     updatedAt?: string
 }
 
+type PlacementSeed = {
+    userId: string
+    folderId: string
+    characterId: string
+    sortOrder?: number
+    createdAt?: string
+    updatedAt?: string
+}
+
 type CharacterSeed = {
     id: string
     userId: string
@@ -338,6 +347,24 @@ export async function seedFolder(seed: FolderSeed, db: D1Database = testDb): Pro
             seed.parentFolderId ?? null,
             seed.sortOrder ?? 0,
             seed.folderImageKey ?? null,
+            seed.createdAt ?? DEFAULT_TIMESTAMP,
+            seed.updatedAt ?? DEFAULT_TIMESTAMP,
+        )
+        .run()
+}
+
+export async function seedPlacement(seed: PlacementSeed, db: D1Database = testDb): Promise<void> {
+    await db
+        .prepare(
+            `INSERT INTO character_folder_placements (
+                user_id, folder_id, character_id, sort_order, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+            seed.userId,
+            seed.folderId,
+            seed.characterId,
+            seed.sortOrder ?? 0,
             seed.createdAt ?? DEFAULT_TIMESTAMP,
             seed.updatedAt ?? DEFAULT_TIMESTAMP,
         )

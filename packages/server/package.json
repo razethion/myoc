@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./avatar": "./src/avatar.ts",
+    "./characterStudio": "./src/characterStudio.ts",
     "./media": "./src/media.ts",
     "./navbar": "./src/navbar.ts",
     "./releases": "./src/releases.ts",

@@ -109,6 +109,23 @@
           }
         }
       }
+    },
+    {
+      "includes": ["apps/web/src/lib/studio/characterStudio.mjs", "apps/web/src/lib/studio/uploadCenter.mjs"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": "off",
+            "useOptionalChain": "off"
+          },
+          "style": {
+            "useTemplate": "off"
+          },
+          "suspicious": {
+            "useIterableCallbackReturn": "off"
+          }
+        }
+      }
     }
   ]
 }

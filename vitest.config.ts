@@ -58,6 +58,7 @@ export default defineConfig({
             'apps/backend/src/**/*.test.ts',
             'apps/backend/src/**/*.test.tsx',
             'apps/web/src/**/*.test.ts',
+            'packages/server/src/**/*.test.ts',
         ],
         reporters: ['dot'],
         silent: 'passed-only',

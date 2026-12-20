@@ -4,15 +4,7 @@ import {
     getCachedHomePageStats,
     getHomePageHeightChartCharacters,
 } from '@myoc/server/homePage'
-import {
-    getProfileCharacters,
-    getProfileFolderPlacements,
-    getProfileFolders,
-    getProfileGalleryTabs,
-    getProfileMedia,
-    includeUnplacedMediaInGalleryTabs,
-    userProfileUrl,
-} from '@myoc/server/profilePages'
+import {getProfileGalleryTabs, getProfileMedia, includeUnplacedMediaInGalleryTabs, userProfileUrl} from '@myoc/server/profilePages'
 import {type Context, Hono} from 'hono'
 import type {Child} from 'hono/jsx'
 import {getImageApprovalData, getImageApprovalHistory, getImageApprovalPendingCount} from '../lib/admin/imageApprovals'
@@ -40,7 +32,6 @@ import {
     type CharacterHeightChartEditorData,
     CharacterHeightChartEditorPage,
 } from '../views/pages/CharacterHeightChartEditorPage'
-import {CharacterManagementPage} from '../views/pages/CharacterManagementPage'
 import {type CharacterSettingsCharacter, CharacterSettingsPage} from '../views/pages/CharacterSettingsPage'
 import {HomePage} from '../views/pages/HomePage'
 import {LeaderboardPage} from '../views/pages/LeaderboardPage'
@@ -436,32 +427,6 @@ async function prepareToyhouseImportConfirmation(c: PageRouteContext, currentUse
     const selection = parseToyhouseImportSelection(formData, reviewed)
     return await prepareToyhouseClientImportPlan(c.env.DB, currentUser.id, reviewed, selection)
 }
-
-pageRoutes.get('/characters', async (c) => {
-    const currentUser = await getCurrentUser(c)
-
-    if (!currentUser) {
-        return c.redirect('/login')
-    }
-
-    const [folders, characters, placements, uploadedImageCount] = await Promise.all([
-        getProfileFolders(c.env.DB, currentUser.id),
-        getProfileCharacters(c.env.DB, currentUser.id),
-        getProfileFolderPlacements(c.env.DB, currentUser.id),
-        getUploadedImageCount(c.env.DB, currentUser.id),
-    ])
-
-    return c.html(
-        <CharacterManagementPage
-            characters={characters}
-            currentUser={currentUser}
-            folders={folders}
-            mediaBaseUrl={c.env.MEDIA_PUBLIC_BASE_URL}
-            placements={placements}
-            uploadedImageCount={uploadedImageCount}
-        />,
-    )
-})
 
 pageRoutes.get('/admin', async (c) => {
     return renderAdminPage(c, 'image-approvals')
@@ -1806,22 +1771,6 @@ function hasExpectedImageSignature(bytes: Uint8Array, contentType: ToyhouseImage
 
 function startsWithBytes(bytes: Uint8Array, expected: number[]): boolean {
     return expected.every((value, index) => bytes[index] === value)
-}
-
-async function getUploadedImageCount(db: D1Database, userId: string): Promise<number> {
-    const row = await db
-        .prepare(
-            `SELECT COALESCE(SUM(
-                                 CASE WHEN sfw_image_key IS NOT NULL THEN 1 ELSE 0 END +
-                                 CASE WHEN nsfw_image_key IS NOT NULL THEN 1 ELSE 0 END
-                         ), 0) AS uploaded_image_count
-         FROM character_media
-         WHERE user_id = ?`,
-        )
-        .bind(userId)
-        .first<{uploaded_image_count: number | null}>()
-
-    return Number(row?.uploaded_image_count ?? 0)
 }
 
 async function getCharacterSettingsCharacter(

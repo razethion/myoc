@@ -56,7 +56,6 @@ type ProfilePageDbOptions = {
     userCount?: number
     characterCount?: number
     mediaCount?: number
-    uploadedImageCount?: number
     discoverCharacters?: unknown[]
     homeGalleryImages?: unknown[]
     homeHeightChartCharacters?: unknown[]
@@ -595,30 +594,6 @@ async function seedPageDatabase(options: ProfilePageDbOptions = {}): Promise<D1D
             countCharacterId = await seedTotalCharacters(1, countOwnerId)
         }
         await seedTotalMedia(options.mediaCount, countOwnerId, countCharacterId)
-    }
-
-    if (options.uploadedImageCount !== undefined && options.currentUser) {
-        const uploadCharacterId =
-            (await queryOne<{id: string}>('SELECT id FROM characters WHERE user_id = ? LIMIT 1', [currentUserId], db))?.id ??
-            (await seedCharacterRow({id: 'upload-character', name: 'Upload Character', user_id: currentUserId}, currentUserId))
-        let remaining = options.uploadedImageCount
-        let index = 0
-        while (remaining > 0) {
-            const hasNsfw = remaining > 1
-            await seedMediaRow(
-                {
-                    id: `upload-media-${index}`,
-                    user_id: currentUserId,
-                    character_id: uploadCharacterId,
-                    sfw_image_key: `upload-sfw-${index}`,
-                    nsfw_image_key: hasNsfw ? `upload-nsfw-${index}` : null,
-                },
-                currentUserId,
-                uploadCharacterId,
-            )
-            remaining -= hasNsfw ? 2 : 1
-            index += 1
-        }
     }
 
     return db
@@ -3436,101 +3411,6 @@ describe('GET /edit/:characterId', () => {
 
         expect(response.status).toBe(404)
         expect(html).toContain('404')
-    })
-})
-
-describe('GET /characters', () => {
-    it('renders a valid character name pattern for creating characters', async () => {
-        const response = await getAppPath(
-            '/characters',
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo'),
-                uploadedImageCount: 12,
-            }),
-            {
-                cookie: 'myoc_session=session-token',
-            },
-        )
-        const html = await response.text()
-
-        expect(response.status).toBe(200)
-        expect(html).toContain('Character Management | MyOC')
-        expect(html).toContain('data-upload-center')
-        expect(html).toContain('Images Uploaded')
-        expect(html).toContain('12 images')
-        expectPatternAllowsReportedCharacterNames(html, 'new-character-name')
-    })
-
-    it('renders sorted folders, folder images, and sorted characters', async () => {
-        const response = await getAppPath(
-            '/characters',
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo'),
-                uploadedImageCount: 1,
-                folders: [
-                    {
-                        id: 'folder-beta',
-                        name: 'Beta Folder',
-                        parent_folder_id: null,
-                        folder_image_key: null,
-                        sort_order: 0,
-                    },
-                    {
-                        id: 'folder-alpha',
-                        name: 'Alpha Folder',
-                        parent_folder_id: null,
-                        folder_image_key: 'folder-alpha-image',
-                        sort_order: 0,
-                    },
-                    {
-                        id: 'folder-child',
-                        name: 'Child Folder',
-                        parent_folder_id: 'folder-beta',
-                        folder_image_key: null,
-                        sort_order: 0,
-                    },
-                ],
-                characters: [
-                    {
-                        id: 'character-zed',
-                        name: 'Zed',
-                        profile_image_key: 'zed-profile',
-                        folder_id: null,
-                        sort_order: 0,
-                    },
-                    {
-                        id: 'character-alpha',
-                        name: 'Alpha',
-                        profile_image_key: 'alpha-profile',
-                        folder_id: 'folder-alpha',
-                        sort_order: 0,
-                    },
-                ],
-                placements: [
-                    {
-                        folder_id: 'folder-alpha',
-                        character_id: 'character-alpha',
-                        sort_order: 0,
-                    },
-                ],
-            }),
-            {
-                cookie: 'myoc_session=session-token',
-            },
-        )
-        const html = await response.text()
-
-        expect(response.status).toBe(200)
-        expect(html).toContain('1 image')
-        expect(html).toContain('Alpha Folder')
-        expect(html).toContain('Beta Folder')
-        expect(html).toContain('Alpha')
-        expect(html).toContain('Zed')
-        expect(html).toContain('Child Folder')
-        expect(html).not.toContain('No folders yet.')
-        expect(html).toContain('https://m.myoc.art/characters/current-user/folders/folder-alpha/image/folder-alpha-image.webp')
-        expect(html).toContain('https://m.myoc.art/characters/current-user/character-alpha/profile/alpha-profile.webp')
-        expect(html).toContain('"folderId":"folder-alpha","characterId":"character-alpha","sortOrder":0')
     })
 })
 
