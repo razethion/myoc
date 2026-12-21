@@ -1171,6 +1171,39 @@ describe('initHeightChartEditor', () => {
         expect(toastTexts(harness)).toEqual([])
     })
 
+    it('re-enables the save button when a replacement editor binds the reused controls', async () => {
+        const harness = start(emptyChart)
+        let settleSave: ((value: unknown) => void) | undefined
+        const pending = new Promise((resolve) => {
+            settleSave = resolve
+        })
+        onFetch(harness, 'PUT', '/api/characters/c1/height-chart', () => pending)
+
+        dispatch(harness, byId(harness, 'save-height-chart') as unknown as EventTarget, 'click')
+        await flush()
+        expect((byId(harness, 'save-height-chart') as unknown as HTMLButtonElement).disabled).toBe(true)
+
+        dispose?.()
+        dispose = null
+        dispose = initHeightChartEditor({
+            character: emptyChart,
+            csrfToken: 'csrf-1',
+            directUploadMaxBytes: 100,
+            maxImageFileBytes: 1_000_000,
+            uploadChunkSize: 8,
+        })
+
+        expect((byId(harness, 'save-height-chart') as unknown as HTMLButtonElement).disabled).toBe(false)
+
+        // The old save settles into the disposed controller; the new one can still save.
+        settleSave?.(jsonResponse({heightChart: null}))
+        await flush()
+
+        dispatch(harness, byId(harness, 'save-height-chart') as unknown as EventTarget, 'click')
+        await flush()
+        expect(toastTexts(harness)).toContain('Height data saved.')
+    })
+
     it('revokes the preview url when disposed with a pending image', () => {
         const harness = start(emptyChart)
         setImageFile(harness, imageFile())

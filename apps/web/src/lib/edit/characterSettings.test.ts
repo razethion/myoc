@@ -1897,6 +1897,79 @@ describe('character settings save', () => {
         expect(toastTexts(harness)).toContain('Nope')
         expect(byId(harness, 'save-character-settings').hasAttribute('disabled')).toBe(false)
     })
+
+    async function startPendingProfileUpload(harness: Harness) {
+        setFiles(fieldById(harness, 'character-profile-photo'), [imageFile()])
+        dispatch(harness, fieldById(harness, 'character-profile-photo'), 'change')
+        await flush()
+        harness.window.myocUploadCenter = {track: (_result: unknown, _options: TrackOptions) => {}}
+        let settleUpload: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'POST',
+            '/api/image-uploads',
+            () =>
+                new Promise((resolve) => {
+                    settleUpload = resolve
+                }),
+        )
+        dispatch(harness, byId(harness, 'character-settings-form'), 'submit')
+        await flush()
+        return (response: unknown) => settleUpload?.(response)
+    }
+
+    it('binds the save payload before the profile upload finishes', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+
+        // Client-side navigation can replace the fields while the upload is pending.
+        fieldById(harness, 'character-name').value = 'Other'
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        expect(lastBody(harness, 'PATCH', '/api/characters/c1')).toEqual({name: 'Raz', description: ''})
+    })
+
+    it('aborts the details and gallery saves when disposed during the profile upload', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+
+        dispose?.()
+        dispose = null
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        expect(callsFor(harness, 'PATCH', '/api/characters/c1')).toHaveLength(0)
+        expect(callsFor(harness, 'PUT', '/api/characters/c1/gallery')).toHaveLength(0)
+    })
+
+    it('aborts the gallery save when disposed during the details save', async () => {
+        const harness = placedHarness([mediaItem('m1')])
+        let settlePatch: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'PATCH',
+            '/api/characters/c1',
+            () =>
+                new Promise((resolve) => {
+                    settlePatch = resolve
+                }),
+        )
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+
+        dispatch(harness, byId(harness, 'character-settings-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        settlePatch?.(jsonResponse({character: {name: 'Razin', description: ''}}))
+        await flush()
+
+        expect(callsFor(harness, 'PUT', '/api/characters/c1/gallery')).toHaveLength(0)
+        expect(toastTexts(harness)).not.toContain('Character settings saved.')
+    })
 })
 
 describe('character deletion', () => {

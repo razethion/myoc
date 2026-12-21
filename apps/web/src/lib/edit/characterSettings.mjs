@@ -284,6 +284,8 @@ export function initCharacterSettings(initialData) {
         return layout
     }
 
+    let disposed = false
+
     /**
      * @param {string} message
      * @param {boolean} isSuccess
@@ -2004,6 +2006,10 @@ export function initCharacterSettings(initialData) {
         }
         try {
             setLoading(saveCharacterSettingsButton, true, 'Saving...')
+            // Bind the payload to this editor's fields before any await: after
+            // client-side navigation the document ids can belong to another character.
+            const name = /** @type {HTMLInputElement} */ (document.getElementById('character-name')).value
+            const description = /** @type {HTMLTextAreaElement} */ (document.getElementById('character-description')).value
             if (characterProfileImageInput.files?.[0]) {
                 const croppedProfileImage = await createCroppedCharacterProfileFile()
                 const profileImageFormData = new FormData()
@@ -2031,13 +2037,13 @@ export function initCharacterSettings(initialData) {
                 characterProfileImageInput.value = ''
                 resetCharacterProfileCropper()
             }
-            const name = /** @type {HTMLInputElement} */ (document.getElementById('character-name')).value
-            const description = /** @type {HTMLTextAreaElement} */ (document.getElementById('character-description')).value
+            if (disposed) return
             const updatedCharacter = await apiFetch('/api/characters/' + encodeURIComponent(character.id), {
                 method: 'PATCH',
                 headers: {'content-type': 'application/json'},
                 body: JSON.stringify({name, description}),
             })
+            if (disposed) return
             character.name = updatedCharacter.character.name
             character.description = updatedCharacter.character.description
             characterTitle.textContent = character.name
@@ -2128,6 +2134,7 @@ export function initCharacterSettings(initialData) {
     renderGallery()
     updateDeleteButtonState()
     return () => {
+        disposed = true
         cleanupGalleryDrag()
         window.removeEventListener('pointermove', handleGalleryPointerMove)
         window.removeEventListener('pointerup', handleGalleryPointerEnd)

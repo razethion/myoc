@@ -955,6 +955,9 @@ export function initHeightChartEditor(data) {
     }
 
     renderAll()
+    // A previous controller can be disposed mid-save, and its guarded finally
+    // leaves reused controls disabled. A fresh editor starts enabled.
+    setLoading(false)
 
     return function dispose() {
         disposed = true
