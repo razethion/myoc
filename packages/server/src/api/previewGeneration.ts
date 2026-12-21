@@ -102,7 +102,7 @@ export async function generateNsfwBlurImage(
 
     return await withPreviewContainerRetry(env, String(preview.width), options, async (container) => {
         const response = await container.fetch('https://container/images/blur', {
-            body: preview.bytes,
+            body: new Uint8Array(preview.bytes),
             headers: {
                 authorization: `Bearer ${env.PREVIEW_PROCESSOR_TOKEN}`,
                 'content-type': GALLERY_PREVIEW_CONTENT_TYPE,
@@ -152,7 +152,7 @@ export async function generateSquareImageWithContainer(
 
     return await withPreviewContainerRetry(env, routingKey, options, async (container) => {
         const response = await container.fetch('https://container/images/square', {
-            body: source,
+            body: new Uint8Array(source),
             headers: {
                 authorization: `Bearer ${env.PREVIEW_PROCESSOR_TOKEN}`,
                 'content-type': options.sourceContentType ?? 'image/png',
@@ -188,7 +188,7 @@ export async function repairAvifColorWithContainer(
 
     return await withPreviewContainerRetry(env, routingKey, options, async (container) => {
         const response = await container.fetch('https://container/images/repair-color', {
-            body: source,
+            body: new Uint8Array(source),
             headers: {
                 authorization: `Bearer ${env.PREVIEW_PROCESSOR_TOKEN}`,
                 'content-type': SQUARE_IMAGE_CONTENT_TYPE,

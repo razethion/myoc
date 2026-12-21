@@ -146,7 +146,7 @@ async function getCsrfToken<E extends Bindings>(c: Context<{Bindings: E}>): Prom
     }
 }
 
-async function readMultipartCsrfToken(request: Request): Promise<string | null> {
+async function readMultipartCsrfToken(request: Pick<Request, 'headers' | 'body'>): Promise<string | null> {
     try {
         const form = await readFormDataUpTo(request, CSRF_MULTIPART_MAX_BYTES)
         const formToken = form?.get('csrfToken')

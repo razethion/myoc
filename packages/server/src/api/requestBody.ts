@@ -6,7 +6,11 @@ export type JsonBodyReadResult<T> = RequestBodyReadResult<T>
 
 export const STANDARD_JSON_REQUEST_MAX_BYTES = 1024 * 1024
 
-async function parseRequestBodyUpTo<T>(request: Request, maxBytes: number, parse: RequestBodyParser<T>): Promise<RequestBodyReadResult<T>> {
+async function parseRequestBodyUpTo<T>(
+    request: Pick<Request, 'headers' | 'body'>,
+    maxBytes: number,
+    parse: RequestBodyParser<T>,
+): Promise<RequestBodyReadResult<T>> {
     const contentLength = request.headers.get('content-length')
     const contentType = request.headers.get('content-type')
     const headers = contentType ? {'content-type': contentType} : undefined
@@ -53,12 +57,12 @@ async function parseRequestBodyUpTo<T>(request: Request, maxBytes: number, parse
     }
 }
 
-export async function readFormDataUpTo(request: Request, maxBytes: number): Promise<FormData | null> {
+export async function readFormDataUpTo(request: Pick<Request, 'headers' | 'body'>, maxBytes: number): Promise<FormData | null> {
     const result = await parseRequestBodyUpTo(request, maxBytes, async (limitedResponse) => await limitedResponse.formData())
 
     return result.tooLarge ? null : result.value
 }
 
-export async function readJsonUpTo<T>(request: Request, maxBytes: number): Promise<JsonBodyReadResult<T>> {
+export async function readJsonUpTo<T>(request: Pick<Request, 'headers' | 'body'>, maxBytes: number): Promise<JsonBodyReadResult<T>> {
     return await parseRequestBodyUpTo(request, maxBytes, async (limitedResponse) => await limitedResponse.json<T>())
 }
