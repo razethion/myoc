@@ -1,0 +1,246 @@
+/* Styles for the height chart editor. Kept global because the editor controller
+   injects these elements at runtime, outside Svelte's scoped-style matching. */
+.height-chart-shell {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 380px);
+    gap: 1rem;
+    align-items: start;
+}
+.height-chart-plot {
+    background:
+        linear-gradient(90deg, rgb(255 255 255 / 0.06) 1px, transparent 1px),
+        linear-gradient(180deg, rgb(255 255 255 / 0.05) 1px, transparent 1px), #000;
+    background-size: 64px 64px;
+    height: clamp(440px, 68vh, 760px);
+    overflow: hidden;
+    position: relative;
+}
+.height-chart-grid-line {
+    background: rgb(255 255 255 / 0.72);
+    height: 1px;
+    left: 0;
+    position: absolute;
+    right: 0;
+    transform: translateY(50%);
+}
+.height-chart-grid-line span {
+    background: rgb(0 0 0 / 0.86);
+    color: white;
+    display: inline-flex;
+    font-size: 0.75rem;
+    font-weight: 800;
+    line-height: 1;
+    padding: 0.15rem 0.45rem;
+    transform: translateY(-50%);
+}
+.height-chart-character {
+    bottom: 0;
+    left: 50%;
+    position: absolute;
+    top: 0;
+    transform: translateX(-50%);
+}
+.height-chart-character img {
+    max-width: none;
+    object-fit: contain;
+    pointer-events: none;
+    position: absolute;
+    user-select: none;
+}
+.height-chart-virtual-foot {
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.08), transparent);
+    border-left: 1px dashed rgb(255 255 255 / 0.32);
+    border-right: 1px dashed rgb(255 255 255 / 0.32);
+    bottom: 0;
+    left: 50%;
+    opacity: 0.72;
+    pointer-events: none;
+    position: absolute;
+    transform: translateX(-50%);
+    width: min(2.4rem, 44%);
+}
+.height-chart-empty {
+    align-items: center;
+    color: rgb(255 255 255 / 0.58);
+    display: flex;
+    font-size: 1.25rem;
+    font-weight: 800;
+    height: 100%;
+    justify-content: center;
+    text-transform: uppercase;
+}
+.height-chart-calibration-frame {
+    background:
+        linear-gradient(45deg, rgb(255 255 255 / 0.055) 25%, transparent 25%),
+        linear-gradient(-45deg, rgb(255 255 255 / 0.055) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, rgb(255 255 255 / 0.055) 75%),
+        linear-gradient(-45deg, transparent 75%, rgb(255 255 255 / 0.055) 75%), #050505;
+    background-position:
+        0 0,
+        0 10px,
+        10px -10px,
+        -10px 0;
+    background-size: 20px 20px;
+    border: 1px solid rgb(255 255 255 / 0.18);
+    height: clamp(16rem, 46vw, 22rem);
+    overflow: hidden;
+    position: relative;
+}
+.height-chart-calibration-stage {
+    height: 100%;
+    position: relative;
+    width: 100%;
+}
+.height-chart-calibration-image {
+    display: block;
+    height: var(--cal-image-height);
+    left: 50%;
+    max-width: 100%;
+    object-fit: contain;
+    pointer-events: none;
+    position: absolute;
+    top: 0;
+    transform: translateX(-50%);
+    user-select: none;
+    width: auto;
+}
+.height-chart-calibration-frame.is-cropped .height-chart-calibration-image {
+    left: 38%;
+    max-width: 58%;
+}
+.height-chart-body-guide {
+    aspect-ratio: 325 / 720;
+    height: var(--cal-guide-height);
+    left: 75%;
+    opacity: 0;
+    pointer-events: none;
+    position: absolute;
+    top: var(--cal-top-pos);
+    transform: translateX(-50%);
+    width: auto;
+    z-index: 0;
+}
+.height-chart-calibration-frame.is-cropped .height-chart-body-guide {
+    opacity: 1;
+}
+.height-chart-body-guide img {
+    display: block;
+    filter: invert(1);
+    height: 100%;
+    max-width: none;
+    opacity: 0.34;
+    width: auto;
+}
+.height-chart-calibration-extension {
+    background: linear-gradient(180deg, rgb(255 77 77 / 0.08), transparent);
+    border-left: 1px dashed rgb(255 77 77 / 0.36);
+    border-right: 1px dashed rgb(255 77 77 / 0.36);
+    bottom: 0;
+    left: 38%;
+    opacity: 0;
+    pointer-events: none;
+    position: absolute;
+    top: var(--cal-image-height);
+    transform: translateX(-50%);
+    width: min(4rem, 26%);
+}
+.height-chart-calibration-frame.is-cropped .height-chart-calibration-extension {
+    opacity: 1;
+}
+.height-chart-cal-line {
+    border-top: 2px solid var(--color-primary);
+    color: var(--color-primary);
+    cursor: ns-resize;
+    height: 0;
+    left: 0;
+    position: absolute;
+    right: 0;
+    touch-action: none;
+    z-index: 2;
+}
+.height-chart-cal-line[data-marker='bottom'] {
+    border-color: #ff4d4d;
+    color: #ff4d4d;
+}
+.height-chart-cal-line::before {
+    background: currentColor;
+    border: 2px solid #000;
+    border-radius: 999px;
+    box-shadow: 0 0 0 2px rgb(255 255 255 / 0.8);
+    content: '';
+    height: 1.1rem;
+    left: 50%;
+    position: absolute;
+    top: -0.55rem;
+    transform: translateX(-50%);
+    width: 1.1rem;
+}
+.height-chart-cal-line b {
+    background: rgb(0 0 0 / 0.001);
+    cursor: ns-resize;
+    display: block;
+    height: 3.25rem;
+    left: 0;
+    position: absolute;
+    right: 0;
+    top: -1.625rem;
+}
+.height-chart-cal-line span {
+    background: rgb(0 0 0 / 0.82);
+    color: white;
+    font-size: 0.72rem;
+    font-weight: 900;
+    left: 0.5rem;
+    padding: 0.12rem 0.35rem;
+    position: absolute;
+    text-transform: uppercase;
+    top: -1.55rem;
+}
+.height-chart-name-tag-line {
+    border-left: 2px solid var(--color-secondary);
+    color: var(--color-secondary);
+    cursor: ew-resize;
+    position: absolute;
+    touch-action: none;
+    width: 0;
+    z-index: 3;
+}
+.height-chart-name-tag-line::before {
+    background: currentColor;
+    border: 2px solid #000;
+    border-radius: 999px;
+    box-shadow: 0 0 0 2px rgb(255 255 255 / 0.8);
+    content: '';
+    height: 1.1rem;
+    left: -0.55rem;
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 1.1rem;
+}
+.height-chart-name-tag-line b {
+    background: rgb(0 0 0 / 0.001);
+    bottom: 0;
+    cursor: ew-resize;
+    display: block;
+    left: -1.625rem;
+    position: absolute;
+    top: 0;
+    width: 3.25rem;
+}
+.height-chart-name-tag-line span {
+    background: rgb(0 0 0 / 0.82);
+    color: white;
+    font-size: 0.72rem;
+    font-weight: 900;
+    left: 0.35rem;
+    padding: 0.12rem 0.35rem;
+    position: absolute;
+    text-transform: uppercase;
+    top: 0.5rem;
+}
+@media (max-width: 900px) {
+    .height-chart-shell {
+        grid-template-columns: 1fr;
+    }
+}

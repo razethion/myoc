@@ -31,6 +31,7 @@
     "./api/thumbnailSources": "./src/api/thumbnailSources.ts",
     "./api/webp": "./src/api/webp.ts",
     "./characterStudio": "./src/characterStudio.ts",
+    "./characterEditors": "./src/characterEditors.ts",
     "./media": "./src/media.ts",
     "./navbar": "./src/navbar.ts",
     "./releases": "./src/releases.ts",
