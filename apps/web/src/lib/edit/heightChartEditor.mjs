@@ -763,6 +763,10 @@ export function initHeightChartEditor(data) {
             }
         }
 
+        // A replacement editor for the same character may have saved while this
+        // upload was in flight; a late PUT here would overwrite the newer chart.
+        if (disposed) throw new Error('Height chart save was superseded.')
+
         const response = await fetch('/api/characters/' + encodeURIComponent(character.id) + '/height-chart', {
             method: 'PUT',
             headers: {

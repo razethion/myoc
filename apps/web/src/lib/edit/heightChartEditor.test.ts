@@ -1243,6 +1243,47 @@ describe('initHeightChartEditor', () => {
         expect((byId(harness, 'save-height-chart') as unknown as HTMLElement).textContent).toBe('Save Height Data')
     })
 
+    it('sends no height-chart save when disposed during the chunked upload', async () => {
+        const harness = start(emptyChart, {directUploadMaxBytes: 10})
+        setImageFile(harness, imageFile('big.png', new Uint8Array(20).fill(7)))
+        resolveImages(harness)
+        await flush()
+
+        onFetch(harness, 'POST', '/api/characters/c1/height-chart/chunked/init', () =>
+            jsonResponse({upload: {chunkSize: 8, contentType: 'image/png', imageKey: 'ik', uploadId: 'up-1'}}),
+        )
+        let settlePart: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'PUT',
+            '/api/characters/c1/height-chart/chunked/ik/up-1/',
+            () =>
+                new Promise((resolve) => {
+                    settlePart = resolve
+                }),
+        )
+
+        dispatch(harness, byId(harness, 'save-height-chart') as unknown as EventTarget, 'click')
+        await flush()
+
+        dispose?.()
+        dispose = null
+
+        // Let the remaining parts settle so the upload finishes after disposal.
+        for (let part = 1; part <= 3; part += 1) {
+            const settle = settlePart
+            settlePart = undefined
+            settle?.(jsonResponse({etag: 'etag', partNumber: part}))
+            await flush()
+        }
+
+        const savePuts = harness.fetchMock.mock.calls.filter(
+            (entry) => (entry[1] as {method?: string})?.method === 'PUT' && String(entry[0]) === '/api/characters/c1/height-chart',
+        )
+        expect(savePuts).toHaveLength(0)
+        expect(toastTexts(harness)).not.toContain('Height data saved.')
+    })
+
     it('revokes the preview url when disposed with a pending image', () => {
         const harness = start(emptyChart)
         setImageFile(harness, imageFile())
