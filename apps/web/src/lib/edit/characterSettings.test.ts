@@ -970,6 +970,23 @@ describe('gallery drag and drop', () => {
         dispatch(harness, harness.window, 'pointerup', {pointerId, clientX: x, clientY: y})
     }
 
+    it('clears the drag ghost and body state when disposed mid-drag', () => {
+        const harness = start({
+            media: [mediaItem('m1')],
+            galleryTabs: [tab('t1', 'A', [{mediaIds: []}])],
+        })
+        beginDrag(harness, required(poolItems(harness)[0], 'element'))
+        harness.pointTarget = required(dropzones(harness)[0], 'element')
+        dragTo(harness, 120, 320)
+        expect(harness.document.querySelector('.gallery-drag-ghost')).not.toBeNull()
+
+        dispose?.()
+        dispose = null
+
+        expect(harness.document.querySelector('.gallery-drag-ghost')).toBeNull()
+        expect((harness.document.body as HTMLElement).className).not.toContain('gallery-is-dragging')
+    })
+
     it('drags a pool image into the active row', () => {
         const harness = start({
             media: [mediaItem('m1')],

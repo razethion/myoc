@@ -1301,3 +1301,155 @@ describe('initCharacterStudio', () => {
         expect(byId(harness, 'folder-count').textContent).toBe('0 folders')
     })
 })
+
+describe('drag saves after disposal', () => {
+    function deferred(method: string, url: string, harness: Harness): (response: unknown) => void {
+        let settle: ((response: unknown) => void) | undefined
+        onFetch(
+            harness,
+            method,
+            url,
+            () =>
+                new Promise((resolve) => {
+                    settle = resolve
+                }),
+        )
+        return (response: unknown) => settle?.(response)
+    }
+
+    it('ignores a folder nesting save that completes after disposal', async () => {
+        const harness = start()
+        const gammaHandle = required(folderArticle(harness, 'f3').querySelector('[data-drag-handle]'), 'gamma handle')
+        dispatch(harness, gammaHandle, 'pointerdown', {pointerType: 'touch', button: 0, pointerId: 4, clientX: 100, clientY: 400})
+        dispatch(harness, harness.window, 'pointermove', {pointerType: 'touch', pointerId: 4, clientX: 100, clientY: 440})
+        const alphaRow = required(folderArticle(harness, 'f1').querySelector('[data-folder-drop-target]'), 'alpha row') as HTMLElement
+        giveRect(alphaRow, {top: 400, height: 40})
+        harness.document.elementFromPoint = vi.fn(() => alphaRow)
+        dispatch(harness, harness.window, 'pointermove', {pointerType: 'touch', pointerId: 4, clientX: 100, clientY: 420})
+        const settle = deferred('POST', '/api/characters/folders/tree', harness)
+        dispatch(harness, harness.window, 'pointerup', {pointerId: 4, clientX: 100, clientY: 420})
+        await flush()
+        const before = toastTexts(harness)
+
+        dispose?.()
+        dispose = null
+        settle(jsonResponse({ok: true}))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual(before)
+    })
+
+    it('ignores a folder nesting failure after disposal', async () => {
+        const harness = start()
+        const gammaHandle = required(folderArticle(harness, 'f3').querySelector('[data-drag-handle]'), 'gamma handle')
+        dispatch(harness, gammaHandle, 'pointerdown', {pointerType: 'touch', button: 0, pointerId: 4, clientX: 100, clientY: 400})
+        dispatch(harness, harness.window, 'pointermove', {pointerType: 'touch', pointerId: 4, clientX: 100, clientY: 440})
+        const alphaRow = required(folderArticle(harness, 'f1').querySelector('[data-folder-drop-target]'), 'alpha row') as HTMLElement
+        giveRect(alphaRow, {top: 400, height: 40})
+        harness.document.elementFromPoint = vi.fn(() => alphaRow)
+        dispatch(harness, harness.window, 'pointermove', {pointerType: 'touch', pointerId: 4, clientX: 100, clientY: 420})
+        const settle = deferred('POST', '/api/characters/folders/tree', harness)
+        dispatch(harness, harness.window, 'pointerup', {pointerId: 4, clientX: 100, clientY: 420})
+        await flush()
+        const before = toastTexts(harness)
+
+        dispose?.()
+        dispose = null
+        settle(jsonResponse({error: 'Tree down.'}, {ok: false, status: 500}))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual(before)
+    })
+
+    it('ignores a profile order save that completes after disposal', async () => {
+        const harness = start()
+        harness.window.innerHeight = 800
+        const handle = required(profileCard(harness, 'c1').querySelector('[data-drag-handle]'), 'c1 handle')
+        dispatch(harness, handle, 'pointerdown', {pointerType: 'touch', button: 0, pointerId: 7, clientX: 100, clientY: 100})
+        dispatch(harness, harness.window, 'pointermove', {pointerType: 'touch', pointerId: 7, clientX: 120, clientY: 130})
+        harness.document.elementFromPoint = vi.fn(() => byId(harness, 'profile-character-list'))
+        const settle = deferred('POST', '/api/characters/order', harness)
+        dispatch(harness, harness.window, 'pointerup', {pointerId: 7, clientX: 120, clientY: 130})
+        await flush()
+        const before = toastTexts(harness)
+
+        dispose?.()
+        dispose = null
+        settle(jsonResponse({ok: true}))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual(before)
+    })
+
+    it('ignores a profile order failure after disposal', async () => {
+        const harness = start()
+        harness.window.innerHeight = 800
+        const handle = required(profileCard(harness, 'c1').querySelector('[data-drag-handle]'), 'c1 handle')
+        dispatch(harness, handle, 'pointerdown', {pointerType: 'touch', button: 0, pointerId: 7, clientX: 100, clientY: 100})
+        dispatch(harness, harness.window, 'pointermove', {pointerType: 'touch', pointerId: 7, clientX: 120, clientY: 130})
+        harness.document.elementFromPoint = vi.fn(() => byId(harness, 'profile-character-list'))
+        const settle = deferred('POST', '/api/characters/order', harness)
+        dispatch(harness, harness.window, 'pointerup', {pointerId: 7, clientX: 120, clientY: 130})
+        await flush()
+        const before = toastTexts(harness)
+
+        dispose?.()
+        dispose = null
+        settle(jsonResponse({error: 'Order down.'}, {ok: false, status: 500}))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual(before)
+    })
+
+    function startPlacementReorder() {
+        const harness = start()
+        // One deferred handler answers both the add write and the reorder write.
+        const settle = deferred('PUT', '/api/characters/folders/f1/placements', harness)
+        dispatch(harness, required(profileCard(harness, 'c1').querySelector('[data-drag-handle]'), 'c1 handle'), 'dragstart', {
+            dataTransfer: {effectAllowed: ''},
+        })
+        dispatch(harness, query(harness, '[data-placement-dropzone]'), 'drop', {clientY: 0})
+        settle(jsonResponse({ok: true}))
+        return {harness, settle}
+    }
+
+    it('ignores a placement reorder save that completes after disposal', async () => {
+        const {harness, settle} = startPlacementReorder()
+        await flush()
+
+        const placement = query(harness, '[data-placement-character-id="c1"]')
+        dispatch(harness, required(placement.querySelector('[data-drag-handle]'), 'placement handle'), 'dragstart', {
+            dataTransfer: {effectAllowed: ''},
+        })
+        dispatch(harness, query(harness, '[data-placement-dropzone]'), 'drop', {clientY: 0})
+        await flush()
+        const before = toastTexts(harness)
+
+        dispose?.()
+        dispose = null
+        settle(jsonResponse({ok: true}))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual(before)
+    })
+
+    it('ignores a placement reorder failure after disposal', async () => {
+        const {harness, settle} = startPlacementReorder()
+        await flush()
+
+        const placement = query(harness, '[data-placement-character-id="c1"]')
+        dispatch(harness, required(placement.querySelector('[data-drag-handle]'), 'placement handle'), 'dragstart', {
+            dataTransfer: {effectAllowed: ''},
+        })
+        dispatch(harness, query(harness, '[data-placement-dropzone]'), 'drop', {clientY: 0})
+        await flush()
+        const before = toastTexts(harness)
+
+        dispose?.()
+        dispose = null
+        settle(jsonResponse({error: 'Placement down.'}, {ok: false, status: 500}))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual(before)
+    })
+})

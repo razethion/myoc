@@ -1007,10 +1007,12 @@ export function initCharacterStudio(initialData) {
             moveFolder(draggedFolderId, parentFolderId, beforeFolderId)
             selectedFolderId = draggedFolderId
             await persistFolderTree()
+            if (disposed) return true
             clearDragState()
             renderAll()
             showToast(placement.type === 'nest' ? 'Folder nested.' : 'Folder order saved.')
         } catch (error) {
+            if (disposed) return true
             folders = previousFolders
             clearDragState()
             renderAll()
@@ -1036,10 +1038,12 @@ export function initCharacterStudio(initialData) {
             try {
                 moveCharacterInProfile(draggedCharacterId, placement.insertIndex)
                 await persistCharacterOrder()
+                if (disposed) return true
                 clearDragState()
                 renderAll()
                 showToast('Profile order saved.')
             } catch (error) {
+                if (disposed) return true
                 characters = previousCharacters
                 clearDragState()
                 renderAll()
@@ -1054,11 +1058,13 @@ export function initCharacterStudio(initialData) {
             try {
                 upsertFolderPlacement(folderId, draggedCharacterId, placement.insertIndex)
                 await persistFolderPlacements(folderId)
+                if (disposed) return true
                 selectedFolderId = folderId
                 clearDragState()
                 renderAll()
                 showToast(draggedSource === 'profile' ? 'Character added to folder.' : 'Folder order saved.')
             } catch (error) {
+                if (disposed) return true
                 placements = previousPlacements
                 clearDragState()
                 renderAll()

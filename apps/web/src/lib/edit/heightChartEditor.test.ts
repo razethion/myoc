@@ -1103,13 +1103,83 @@ describe('initHeightChartEditor', () => {
 
     it('removes its listeners when disposed', () => {
         const harness = start(emptyChart)
-        dispose?.()
-        dispose = null
-
         const meters = fieldById(harness, 'height-meters')
         meters.value = '3'
         dispatch(harness, meters as unknown as EventTarget, 'input')
+        const feet = fieldById(harness, 'height-feet')
+        const inches = fieldById(harness, 'height-inches')
+        expect(feet.value).not.toBe('')
+        const feetBefore = feet.value
+        const inchesBefore = inches.value
 
-        expect(meters.value).toBe('3')
+        dispose?.()
+        dispose = null
+
+        meters.value = '2'
+        dispatch(harness, meters as unknown as EventTarget, 'input')
+
+        expect(feet.value).toBe(feetBefore)
+        expect(inches.value).toBe(inchesBefore)
+    })
+
+    it('ignores a save that completes after disposal', async () => {
+        const harness = start(emptyChart)
+        let resolveSave: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'PUT',
+            '/api/characters/c1/height-chart',
+            () =>
+                new Promise((resolve) => {
+                    resolveSave = resolve
+                }),
+        )
+
+        dispatch(harness, byId(harness, 'save-height-chart') as unknown as EventTarget, 'click')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        resolveSave?.(jsonResponse({heightChart: null}))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual([])
+        expect((byId(harness, 'save-height-chart') as unknown as HTMLButtonElement).disabled).toBe(true)
+    })
+
+    it('ignores a save failure after disposal', async () => {
+        const harness = start(emptyChart)
+        let rejectSave: ((reason: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'PUT',
+            '/api/characters/c1/height-chart',
+            () =>
+                new Promise((_resolve, reject) => {
+                    rejectSave = reject
+                }),
+        )
+
+        dispatch(harness, byId(harness, 'save-height-chart') as unknown as EventTarget, 'click')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        rejectSave?.(new Error('navigation'))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual([])
+    })
+
+    it('revokes the preview url when disposed with a pending image', () => {
+        const harness = start(emptyChart)
+        setImageFile(harness, imageFile())
+        const revoke = URL.revokeObjectURL as unknown as {mock: {calls: unknown[][]}}
+        const before = revoke.mock.calls.length
+
+        dispose?.()
+        dispose = null
+
+        expect(revoke.mock.calls.slice(before)).toEqual([['blob:preview']])
     })
 })

@@ -2128,6 +2128,7 @@ export function initCharacterSettings(initialData) {
     renderGallery()
     updateDeleteButtonState()
     return () => {
+        cleanupGalleryDrag()
         window.removeEventListener('pointermove', handleGalleryPointerMove)
         window.removeEventListener('pointerup', handleGalleryPointerEnd)
         window.removeEventListener('pointercancel', handleGalleryPointerEnd)

@@ -19,6 +19,9 @@ $effect(() => {
         return
     }
 
+    // Read the data synchronously so Svelte tracks the character and re-runs
+    // this effect when navigation swaps it while the page component is reused.
+    const settingsData = $state.snapshot(data)
     let disposed = false
     let disposeSettings: (() => void) | undefined
 
@@ -33,7 +36,7 @@ $effect(() => {
             return
         }
 
-        disposeSettings = initCharacterSettings($state.snapshot(data))
+        disposeSettings = initCharacterSettings(settingsData)
     }
 
     void initializeSettings()
@@ -51,6 +54,7 @@ $effect(() => {
 
 <UploadCenter />
 
+{#key data.character.id}
 <main class="container mx-auto max-w-7xl px-3 py-6 sm:px-4">
     <div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div class="flex min-w-0 items-center gap-3">
@@ -615,3 +619,4 @@ $effect(() => {
 
     <div aria-live="polite" class="toast toast-top toast-end pointer-events-none z-9999" data-character-settings-toast-region></div>
 </main>
+{/key}

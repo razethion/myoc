@@ -101,6 +101,7 @@ export function initHeightChartEditor(data) {
 
     /** @type {Array<[EventTarget, string, EventListener, AddEventListenerOptions | undefined]>} */
     const listeners = []
+    let disposed = false
     /**
      * @param {EventTarget} target
      * @param {string} type
@@ -910,6 +911,7 @@ export function initHeightChartEditor(data) {
         try {
             setLoading(true)
             const result = await apiSave()
+            if (disposed) return
             if (state.pendingFile !== savedPendingFile || state.objectUrl !== savedObjectUrl) {
                 if (state.image === null && state.pendingFile === null) {
                     showToast('Height data saved. Your image removal is not saved yet. Save again to apply it.', true)
@@ -937,9 +939,10 @@ export function initHeightChartEditor(data) {
             )
             renderAll()
         } catch (error) {
+            if (disposed) return
             showToast(errorMessage(error, 'Could not save height data.'), false)
         } finally {
-            setLoading(false)
+            if (!disposed) setLoading(false)
         }
     })
 
@@ -954,9 +957,14 @@ export function initHeightChartEditor(data) {
     renderAll()
 
     return function dispose() {
+        disposed = true
         for (const [target, type, handler, options] of listeners) {
             target.removeEventListener(type, handler, options)
         }
         listeners.length = 0
+        if (state.objectUrl) {
+            URL.revokeObjectURL(state.objectUrl)
+            state.objectUrl = ''
+        }
     }
 }
