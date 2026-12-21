@@ -13,7 +13,6 @@ export {
     getSessionCookieName,
     hasRecentAuthentication,
     isAdminUser,
-    isValidCsrfToken,
     isValidCsrfTokenValue,
     revokeOtherSessionsStatement,
     SESSION_STILL_ACTIVE,
