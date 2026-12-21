@@ -1,6 +1,7 @@
 import {GALLERY_CHUNK_SIZE, GALLERY_IMAGE_MAX_BYTES} from './api/gallery'
 import {HEIGHT_CHART_MAX_MULTIPART_REQUEST_BYTES, type HeightChartJson, parseHeightChartJson} from './heightChart'
-import {characterHeightChartImageUrl} from './media'
+import {characterHeightChartImageUrl, characterMediaImageUrl, characterMediaPreviewImageUrl, isAnimatedImageContentType} from './media'
+import {getProfileGalleryTabs, getProfileMedia, includeUnplacedMediaInGalleryTabs, type ProfileMedia} from './profilePages'
 
 // Files at or above this size upload through the chunked endpoints. The margin keeps
 // multipart framing and the JSON field under the route's request-body cap.
@@ -70,6 +71,83 @@ export async function getCharacterSettingsCharacter(
         name: character.name,
         profileImageKey: character.profile_image_key,
         description: character.description ?? '',
+    }
+}
+
+export type CharacterSettingsMediaWithUrls = ProfileMedia & {
+    sfwImageUrl: string | null
+    sfwPreviewImageUrl: string | null
+    nsfwImageUrl: string | null
+    nsfwPreviewImageUrl: string | null
+}
+
+export type CharacterSettingsPageData = {
+    character: CharacterSettingsCharacter
+    media: CharacterSettingsMediaWithUrls[]
+    galleryTabs: ReturnType<typeof includeUnplacedMediaInGalleryTabs>
+}
+
+export function withCharacterSettingsMediaUrls(
+    mediaBaseUrl: string,
+    character: CharacterSettingsCharacter,
+    media: ProfileMedia[],
+): CharacterSettingsMediaWithUrls[] {
+    return media.map((item) => ({
+        ...item,
+        sfwImageUrl: item.sfwImageKey
+            ? characterMediaImageUrl(mediaBaseUrl, character.userId, character.id, item.id, item.sfwImageKey, 'sfw', item.sfwContentType)
+            : null,
+        sfwPreviewImageUrl:
+            item.sfwPreviewImageKey && (!isAnimatedImageContentType(item.sfwContentType) || item.sfwPreviewAnimated)
+                ? characterMediaPreviewImageUrl(
+                      mediaBaseUrl,
+                      character.userId,
+                      character.id,
+                      item.id,
+                      item.sfwPreviewImageKey,
+                      'sfw',
+                      item.sfwPreviewContentType,
+                  )
+                : null,
+        nsfwImageUrl: item.nsfwImageKey
+            ? characterMediaImageUrl(mediaBaseUrl, character.userId, character.id, item.id, item.nsfwImageKey, 'nsfw', item.nsfwContentType)
+            : null,
+        nsfwPreviewImageUrl:
+            item.nsfwPreviewImageKey && (!isAnimatedImageContentType(item.nsfwContentType) || item.nsfwPreviewAnimated)
+                ? characterMediaPreviewImageUrl(
+                      mediaBaseUrl,
+                      character.userId,
+                      character.id,
+                      item.id,
+                      item.nsfwPreviewImageKey,
+                      'nsfw',
+                      item.nsfwPreviewContentType,
+                  )
+                : null,
+    }))
+}
+
+export async function getCharacterSettingsPageData(
+    db: D1Database,
+    userId: string,
+    characterId: string,
+    mediaBaseUrl: string,
+): Promise<CharacterSettingsPageData | null> {
+    const character = await getCharacterSettingsCharacter(db, userId, characterId)
+
+    if (!character) {
+        return null
+    }
+
+    const [media, galleryTabs] = await Promise.all([
+        getProfileMedia(db, userId, characterId),
+        getProfileGalleryTabs(db, userId, characterId),
+    ])
+
+    return {
+        character,
+        media: withCharacterSettingsMediaUrls(mediaBaseUrl, character, media),
+        galleryTabs: includeUnplacedMediaInGalleryTabs(media, galleryTabs),
     }
 }
 

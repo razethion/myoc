@@ -143,6 +143,23 @@
           }
         }
       }
+    },
+    {
+      "includes": ["apps/web/src/lib/edit/characterSettings.mjs"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": "off",
+            "useOptionalChain": "off"
+          },
+          "style": {
+            "useTemplate": "off"
+          },
+          "suspicious": {
+            "useIterableCallbackReturn": "off"
+          }
+        }
+      }
     }
   ]
 }
