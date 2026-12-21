@@ -1223,6 +1223,7 @@ export function initCharacterSettings(initialData) {
      */
     function addUploadedMedia(media, progress) {
         mediaLibrary.set(media.id, media)
+        if (disposed) return
         const layout = getActiveLayout()
         let targetRow = /** @type {GalleryRow} */ (layout.rows[layout.rows.length - 1])
         if (targetRow.mediaIds.length >= maxGalleryImagesPerRow) {
@@ -1772,12 +1773,14 @@ export function initCharacterSettings(initialData) {
                 sfwArtist: uploadImageSfwArtistInput.value,
                 nsfwArtist: uploadImageNsfwArtistInput.value,
             })
+            if (disposed) return
             uploadImageModal.close()
             showAlert('Image uploaded. Save changes to persist gallery placement.', true)
         } catch (error) {
+            if (disposed) return
             showAlert(/** @type {Error} */ (error).message, false)
         } finally {
-            setLoading(submitButton, false, 'Uploading...')
+            if (!disposed) setLoading(submitButton, false, 'Uploading...')
         }
     })
 
@@ -1827,6 +1830,7 @@ export function initCharacterSettings(initialData) {
             setLoading(submitButton, true, 'Uploading...')
             openBulkUploadProgress(bulkUploadFiles)
             for (let index = 0; index < bulkUploadFiles.length; index += 1) {
+                if (disposed) return
                 activeIndex = index
                 const artistInput = /** @type {HTMLInputElement | null} */ (
                     bulkUploadList.querySelector('[data-bulk-artist-input="' + index + '"]')
@@ -1850,6 +1854,7 @@ export function initCharacterSettings(initialData) {
                         nsfwArtist: isNsfw ? (artistInput ? artistInput.value : '') : '',
                     },
                     (state) => {
+                        if (disposed) return
                         const imageProgress = Math.max(0, Math.min(100, state.percent))
                         const totalProgress = ((index + imageProgress / 100) / bulkUploadFiles.length) * 100
                         setBulkUploadProgress(
@@ -1862,10 +1867,12 @@ export function initCharacterSettings(initialData) {
                     },
                 )
             }
+            if (disposed) return
             setBulkUploadProgress('Uploaded ' + bulkUploadFiles.length + ' images', 100, 'Bulk upload complete', false, true)
             bulkUploadModal.close()
             showAlert('Bulk upload complete. Save changes to persist gallery placement.', true)
         } catch (error) {
+            if (disposed) return
             const uploadFailureMessage = /** @type {Error} */ (error).message
             if (activeIndex >= 0) {
                 const activeFile = /** @type {File} */ (bulkUploadFiles[activeIndex])
@@ -1879,7 +1886,7 @@ export function initCharacterSettings(initialData) {
             }
             showAlert(uploadFailureMessage, false)
         } finally {
-            setLoading(submitButton, false, 'Uploading...')
+            if (!disposed) setLoading(submitButton, false, 'Uploading...')
         }
     })
 
@@ -1952,13 +1959,15 @@ export function initCharacterSettings(initialData) {
                     body: JSON.stringify(completeBody),
                 },
             )
+            if (disposed) return
             mediaLibrary.set(result.media.id, result.media)
             editImageArtistModal.close()
             renderGallery()
         } catch (error) {
+            if (disposed) return
             showAlert(/** @type {Error} */ (error).message, false)
         } finally {
-            setLoading(submitButton, false, 'Saving...')
+            if (!disposed) setLoading(submitButton, false, 'Saving...')
         }
     })
 

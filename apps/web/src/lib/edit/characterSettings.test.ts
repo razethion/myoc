@@ -1486,6 +1486,56 @@ describe('single gallery upload', () => {
         expect(toastTexts(harness).at(-1)).toBe('Processor offline')
     })
 
+    it('shows nothing when a gallery job completes after disposal', async () => {
+        const harness = start()
+        harness.window.myocUploadCenter = {
+            track: (_result: unknown, options: TrackOptions) => {
+                harness.trackOptions = options
+            },
+        }
+        onFetch(harness, 'POST', '/api/characters/c1/media/chunked/init', () =>
+            jsonResponse({mediaId: 'm9', uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}}}),
+        )
+        onFetch(harness, 'POST', '/api/characters/c1/media/chunked/complete', () => jsonResponse({job: {id: 'job-1'}}))
+
+        setFiles(fieldById(harness, 'gallery-image-sfw-file'), [imageFile()])
+        dispatch(harness, byId(harness, 'upload-image-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        required(harness.trackOptions, 'track options').onReady({media: mediaItem('m9')})
+        await flush()
+
+        expect(mediaInRow(harness, 0)).toEqual([])
+        expect(toastTexts(harness)).not.toContain('Image uploaded. Save changes to persist gallery placement.')
+        expect(submitButton(byId(harness, 'upload-image-form')).className).toContain('loading')
+    })
+
+    it('reports nothing when a gallery job fails after disposal', async () => {
+        const harness = start()
+        harness.window.myocUploadCenter = {
+            track: (_result: unknown, options: TrackOptions) => {
+                harness.trackOptions = options
+            },
+        }
+        onFetch(harness, 'POST', '/api/characters/c1/media/chunked/init', () =>
+            jsonResponse({mediaId: 'm9', uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}}}),
+        )
+        onFetch(harness, 'POST', '/api/characters/c1/media/chunked/complete', () => jsonResponse({job: {id: 'job-1'}}))
+
+        setFiles(fieldById(harness, 'gallery-image-sfw-file'), [imageFile()])
+        dispatch(harness, byId(harness, 'upload-image-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        required(harness.trackOptions, 'track options').onFailed(new Error('Processor offline'))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual([])
+    })
+
     it('rejects job results without media', async () => {
         const harness = start()
         harness.window.myocUploadCenter = {
@@ -1606,6 +1656,94 @@ describe('bulk gallery upload', () => {
         dispatch(harness, byId(harness, 'bulk-upload-form'), 'submit')
         await flush()
         expect(dialogState(harness, 'bulk-upload-progress-modal').open).toBe(true)
+    })
+
+    it('stops bulk progress and completion writes when disposed mid-upload', async () => {
+        const harness = start()
+        routeChunkedUpload(harness, 'bulk1', {chunkSize: 1024})
+        let heldChunk: FakeXhrInstance | undefined
+        harness.queueXhr((xhr) => {
+            heldChunk = xhr
+        })
+
+        setFiles(filesField(harness), [imageFile('big.png', new Uint8Array(1200))])
+        dispatch(harness, filesField(harness), 'change')
+        dispatch(harness, byId(harness, 'bulk-upload-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        required(heldChunk, 'held chunk').onload?.()
+        await settle(harness)
+
+        expect(byId(harness, 'bulk-upload-progress-summary').textContent).toBe('Starting image 1 of 1')
+        expect(toastTexts(harness)).not.toContain('Bulk upload complete. Save changes to persist gallery placement.')
+        expect(submitButton(byId(harness, 'bulk-upload-form')).className).toContain('loading')
+    })
+
+    it('skips the remaining files when disposed during a bulk upload', async () => {
+        const harness = start()
+        let inits = 0
+        onFetch(harness, 'POST', '/api/characters/c1/media/chunked/init', () => {
+            inits += 1
+            return jsonResponse({
+                mediaId: `bulk${inits}`,
+                uploads: {sfw: {uploadId: `up-${inits}`, imageKey: `key-${inits}`, chunkSize: 1024}},
+            })
+        })
+        let settleComplete: ((value: unknown) => void) | undefined
+        onFetch(harness, 'POST', '/api/characters/c1/media/chunked/complete', () =>
+            inits === 1
+                ? new Promise((resolve) => {
+                      settleComplete = resolve
+                  })
+                : jsonResponse({media: mediaItem(`bulk${inits}`)}),
+        )
+
+        setFiles(filesField(harness), [imageFile('a.png'), imageFile('b.png')])
+        dispatch(harness, filesField(harness), 'change')
+        dispatch(harness, byId(harness, 'bulk-upload-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        settleComplete?.(jsonResponse({media: mediaItem('bulk1')}))
+        await settle(harness)
+
+        expect(inits).toBe(1)
+        expect(toastTexts(harness)).toEqual([])
+        expect(submitButton(byId(harness, 'bulk-upload-form')).className).toContain('loading')
+    })
+
+    it('reports nothing when a bulk upload fails after disposal', async () => {
+        const harness = start()
+        onFetch(harness, 'POST', '/api/characters/c1/media/chunked/init', () =>
+            jsonResponse({mediaId: 'bulk1', uploads: {sfw: {uploadId: 'up-1', imageKey: 'key-1', chunkSize: 1024}}}),
+        )
+        let settleComplete: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'POST',
+            '/api/characters/c1/media/chunked/complete',
+            () =>
+                new Promise((resolve) => {
+                    settleComplete = resolve
+                }),
+        )
+
+        setFiles(filesField(harness), [imageFile()])
+        dispatch(harness, filesField(harness), 'change')
+        dispatch(harness, byId(harness, 'bulk-upload-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        settleComplete?.(jsonResponse({error: 'Nope'}, {ok: false, status: 400}))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual([])
+        // The guarded catch never reaches the stopped-at-image state.
+        expect(byId(harness, 'bulk-upload-progress-summary').textContent).toBe('Finalizing image 1 of 1')
     })
 
     it('uses the message alone when the failing file has no name', async () => {
@@ -1749,6 +1887,60 @@ describe('edit media dialog', () => {
 
         expect(toastTexts(harness)).toContain('Finalizing replacement upload failed: Media is busy')
         expect(dialogState(harness, 'edit-image-artist-modal').open).toBe(true)
+    })
+
+    it('keeps a disposed replacement save from rewriting the reused gallery', async () => {
+        const harness = placedHarness([mediaItem('m1')])
+        let settleComplete: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'POST',
+            '/api/characters/c1/media/m1/chunked/complete',
+            () =>
+                new Promise((resolve) => {
+                    settleComplete = resolve
+                }),
+        )
+
+        openEditModal(harness)
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // Revalidation with no media rebinds the same gallery controls.
+        dispose = initCharacterSettings(baseOptions())
+
+        settleComplete?.(jsonResponse({media: mediaItem('m1', {sfwArtist: 'Replaced'})}))
+        await flush()
+
+        expect(poolItems(harness)).toHaveLength(0)
+        expect(toastTexts(harness)).toEqual([])
+    })
+
+    it('reports nothing when a replacement save fails after disposal', async () => {
+        const harness = placedHarness([mediaItem('m1')])
+        let failComplete: ((reason: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'POST',
+            '/api/characters/c1/media/m1/chunked/complete',
+            () =>
+                new Promise((_resolve, reject) => {
+                    failComplete = reject
+                }),
+        )
+
+        openEditModal(harness)
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        failComplete?.(new Error('Media is busy'))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual([])
     })
 })
 
@@ -1954,16 +2146,30 @@ describe('character settings save', () => {
         const harness = start()
         const settleUpload = await startPendingProfileUpload(harness)
 
+        // linkedom keeps a synthetic .files array when the value is cleared, so
+        // spy on the value setter: the disposed continuation must not reset it.
+        const profileInput = fieldById(harness, 'character-profile-photo')
+        const valueWrites: string[] = []
+        let profileValue = profileInput.value
+        Object.defineProperty(profileInput, 'value', {
+            configurable: true,
+            get: () => profileValue,
+            set: (next: string) => {
+                valueWrites.push(next)
+                profileValue = next
+            },
+        })
+
         dispose?.()
         dispose = null
         // A replacement selection on the reused input must survive the old upload.
-        setFiles(fieldById(harness, 'character-profile-photo'), [imageFile('new.png')])
+        setFiles(profileInput, [imageFile('new.png')])
         settleUpload(jsonResponse({jobId: 'j1'}))
         await flush()
 
         expect(callsFor(harness, 'PATCH', '/api/characters/c1')).toHaveLength(0)
         expect(callsFor(harness, 'PUT', '/api/characters/c1/gallery')).toHaveLength(0)
-        expect(fieldById(harness, 'character-profile-photo').files).toHaveLength(1)
+        expect(valueWrites).toEqual([])
 
         const options = required(harness.trackOptions, 'track options')
         options.onReady({url: 'https://cdn.test/p.png', key: 'profile-k'})

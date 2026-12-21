@@ -1272,6 +1272,7 @@ describe('initHeightChartEditor', () => {
         // Let the remaining parts settle so the upload finishes after disposal.
         for (let part = 1; part <= 3; part += 1) {
             const settle = settlePart
+            expect(settle, `chunk part ${part} was never issued`).toBeDefined()
             settlePart = undefined
             settle?.(jsonResponse({etag: 'etag', partNumber: part}))
             await flush()
@@ -1281,6 +1282,8 @@ describe('initHeightChartEditor', () => {
             (entry) => (entry[1] as {method?: string})?.method === 'PUT' && String(entry[0]) === '/api/characters/c1/height-chart',
         )
         expect(savePuts).toHaveLength(0)
+        // The staged parts are released instead of waiting on bucket lifecycle cleanup.
+        expect(callsFor(harness, 'DELETE', '/chunked/')).toHaveLength(1)
         expect(toastTexts(harness)).not.toContain('Height data saved.')
     })
 

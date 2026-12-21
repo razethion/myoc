@@ -664,6 +664,22 @@ export function initHeightChartEditor(data) {
     }
 
     /**
+     * @param {{imageKey: string, uploadId: string, contentType: string}} upload
+     */
+    function stagedUploadUrl(upload) {
+        return (
+            '/api/characters/' +
+            encodeURIComponent(character.id) +
+            '/height-chart/chunked/' +
+            encodeURIComponent(upload.imageKey) +
+            '/' +
+            encodeURIComponent(upload.uploadId) +
+            '?contentType=' +
+            encodeURIComponent(upload.contentType)
+        )
+    }
+
+    /**
      * @param {File} file
      */
     async function uploadStagedHeightChartImage(file) {
@@ -713,21 +729,12 @@ export function initHeightChartEditor(data) {
             }
         } catch (error) {
             try {
-                await fetch(
-                    basePath +
-                        '/' +
-                        encodeURIComponent(upload.imageKey) +
-                        '/' +
-                        encodeURIComponent(upload.uploadId) +
-                        '?contentType=' +
-                        encodeURIComponent(upload.contentType),
-                    {
-                        method: 'DELETE',
-                        headers: {
-                            'x-csrf-token': csrfToken,
-                        },
+                await fetch(stagedUploadUrl(upload), {
+                    method: 'DELETE',
+                    headers: {
+                        'x-csrf-token': csrfToken,
                     },
-                )
+                })
             } catch {}
             throw error
         }
@@ -757,15 +764,26 @@ export function initHeightChartEditor(data) {
         form.set('heightChartJson', JSON.stringify(payload))
         if (state.pendingFile) {
             if (state.pendingFile.size > DIRECT_UPLOAD_FILE_MAX_BYTES) {
-                form.set('heightChartImageUpload', JSON.stringify(await uploadStagedHeightChartImage(state.pendingFile)))
+                const staged = await uploadStagedHeightChartImage(state.pendingFile)
+                // A replacement editor for the same character may have saved while
+                // this upload was in flight. Drop the stale write and release the
+                // staged parts so they do not wait on bucket lifecycle cleanup.
+                if (disposed) {
+                    try {
+                        await fetch(stagedUploadUrl(staged), {
+                            method: 'DELETE',
+                            headers: {
+                                'x-csrf-token': csrfToken,
+                            },
+                        })
+                    } catch {}
+                    throw new Error('Height chart save was superseded.')
+                }
+                form.set('heightChartImageUpload', JSON.stringify(staged))
             } else {
                 form.set('heightChartImage', state.pendingFile)
             }
         }
-
-        // A replacement editor for the same character may have saved while this
-        // upload was in flight; a late PUT here would overwrite the newer chart.
-        if (disposed) throw new Error('Height chart save was superseded.')
 
         const response = await fetch('/api/characters/' + encodeURIComponent(character.id) + '/height-chart', {
             method: 'PUT',
