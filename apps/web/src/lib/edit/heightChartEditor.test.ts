@@ -1204,6 +1204,45 @@ describe('initHeightChartEditor', () => {
         expect(toastTexts(harness)).toContain('Height data saved.')
     })
 
+    it('keeps a disposed upload from writing progress into the reused save button', async () => {
+        const harness = start(emptyChart, {directUploadMaxBytes: 10})
+        setImageFile(harness, imageFile('big.png', new Uint8Array(20).fill(7)))
+        resolveImages(harness)
+        await flush()
+
+        onFetch(harness, 'POST', '/api/characters/c1/height-chart/chunked/init', () =>
+            jsonResponse({upload: {chunkSize: 8, contentType: 'image/png', imageKey: 'ik', uploadId: 'up-1'}}),
+        )
+        let settlePart: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'PUT',
+            '/api/characters/c1/height-chart/chunked/ik/up-1/',
+            () =>
+                new Promise((resolve) => {
+                    settlePart = resolve
+                }),
+        )
+
+        dispatch(harness, byId(harness, 'save-height-chart') as unknown as EventTarget, 'click')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        dispose = initHeightChartEditor({
+            character: emptyChart,
+            csrfToken: 'csrf-1',
+            directUploadMaxBytes: 10,
+            maxImageFileBytes: 1_000_000,
+            uploadChunkSize: 8,
+        })
+
+        settlePart?.(jsonResponse({etag: 'etag', partNumber: 1}))
+        await flush()
+
+        expect((byId(harness, 'save-height-chart') as unknown as HTMLElement).textContent).toBe('Save Height Data')
+    })
+
     it('revokes the preview url when disposed with a pending image', () => {
         const harness = start(emptyChart)
         setImageFile(harness, imageFile())

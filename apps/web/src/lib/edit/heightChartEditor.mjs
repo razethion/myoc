@@ -342,6 +342,7 @@ export function initHeightChartEditor(data) {
      * @param {number} percent
      */
     function setLoadingProgress(percent) {
+        if (disposed) return
         const button = /** @type {HTMLButtonElement} */ (els.saveButton)
         button.textContent = 'Uploading ' + percent + '%'
     }

@@ -286,6 +286,20 @@ export function initCharacterSettings(initialData) {
 
     let disposed = false
 
+    /** @type {Array<[EventTarget, string, EventListener, AddEventListenerOptions | undefined]>} */
+    const ownedListeners = []
+
+    /**
+     * @param {EventTarget} target
+     * @param {string} type
+     * @param {EventListener} handler
+     * @param {AddEventListenerOptions} [options]
+     */
+    function bind(target, type, handler, options) {
+        target.addEventListener(type, handler, options)
+        ownedListeners.push([target, type, handler, options])
+    }
+
     /**
      * @param {string} message
      * @param {boolean} isSuccess
@@ -1366,7 +1380,7 @@ export function initCharacterSettings(initialData) {
         })
     }
 
-    galleryRows.addEventListener('click', (event) => {
+    bind(galleryRows, 'click', (event) => {
         const mediaItem = closestElement(event.target, '[data-media-id]')
         const rowShell = closestElement(event.target, '[data-gallery-row]')
         const removeImageButton = closestElement(event.target, '[data-remove-row-image]')
@@ -1396,7 +1410,7 @@ export function initCharacterSettings(initialData) {
         }
     })
 
-    galleryRows.addEventListener('change', (event) => {
+    bind(galleryRows, 'change', (event) => {
         const forceFullWidthInput = closestElement(event.target, '[data-toggle-force-full-width]')
         if (!forceFullWidthInput) return
         const rowShell = /** @type {HTMLElement | null} */ (forceFullWidthInput.closest('[data-gallery-row]'))
@@ -1410,7 +1424,7 @@ export function initCharacterSettings(initialData) {
         renderGallery()
     })
 
-    mediaPool.addEventListener('click', (event) => {
+    bind(mediaPool, 'click', (event) => {
         const removeButton = closestElement(event.target, '[data-remove-image]')
         const editButton = closestElement(event.target, '[data-edit-image-artist]')
         const mediaItem = closestElement(event.target, '[data-media-id]')
@@ -1645,15 +1659,15 @@ export function initCharacterSettings(initialData) {
         if (closestElement(event.target, '[data-gallery-draggable]')) event.preventDefault()
     }
 
-    galleryRows.addEventListener('dragstart', preventNativeGalleryDrag)
-    mediaPool.addEventListener('dragstart', preventNativeGalleryDrag)
-    galleryRows.addEventListener('pointerdown', beginGalleryDragCandidate)
-    mediaPool.addEventListener('pointerdown', beginGalleryDragCandidate)
-    window.addEventListener('pointermove', handleGalleryPointerMove, {passive: false})
-    window.addEventListener('pointerup', handleGalleryPointerEnd)
-    window.addEventListener('pointercancel', handleGalleryPointerEnd)
+    bind(galleryRows, 'dragstart', /** @type {EventListener} */ (preventNativeGalleryDrag))
+    bind(mediaPool, 'dragstart', /** @type {EventListener} */ (preventNativeGalleryDrag))
+    bind(galleryRows, 'pointerdown', /** @type {EventListener} */ (beginGalleryDragCandidate))
+    bind(mediaPool, 'pointerdown', /** @type {EventListener} */ (beginGalleryDragCandidate))
+    bind(window, 'pointermove', /** @type {EventListener} */ (handleGalleryPointerMove), {passive: false})
+    bind(window, 'pointerup', /** @type {EventListener} */ (handleGalleryPointerEnd))
+    bind(window, 'pointercancel', /** @type {EventListener} */ (handleGalleryPointerEnd))
 
-    galleryTagTabs.addEventListener('click', (event) => {
+    bind(galleryTagTabs, 'click', (event) => {
         const addTab = closestElement(event.target, '[data-add-gallery-tag]')
         const tab = closestElement(event.target, '[data-tag-id]')
         if (addTab) {
@@ -1667,28 +1681,28 @@ export function initCharacterSettings(initialData) {
         }
     })
 
-    moveActiveTabLeftButton.addEventListener('click', () => {
+    bind(moveActiveTabLeftButton, 'click', () => {
         if (moveGalleryTag(activeTagId, -1)) renderGallery()
     })
 
-    moveActiveTabRightButton.addEventListener('click', () => {
+    bind(moveActiveTabRightButton, 'click', () => {
         if (moveGalleryTag(activeTagId, 1)) renderGallery()
     })
 
-    renameActiveGalleryTabButton.addEventListener('click', () => {
+    bind(renameActiveGalleryTabButton, 'click', () => {
         pendingRenameTagId = activeTagId
         renameGalleryTagNameInput.value = getActiveLayout().name
         renameGalleryTagModal.showModal()
         renameGalleryTagNameInput.focus()
     })
 
-    deleteActiveGalleryTabButton.addEventListener('click', () => {
+    bind(deleteActiveGalleryTabButton, 'click', () => {
         if (tagLayouts.size <= 1) return
         pendingDeleteTagId = activeTagId
         deleteGalleryTagModal.showModal()
     })
 
-    galleryTagForm.addEventListener('submit', (event) => {
+    bind(galleryTagForm, 'submit', (event) => {
         event.preventDefault()
         const name = normalizeTagName(galleryTagNameInput.value)
         if (!name) return
@@ -1699,7 +1713,7 @@ export function initCharacterSettings(initialData) {
         renderGallery()
     })
 
-    renameGalleryTagForm.addEventListener('submit', (event) => {
+    bind(renameGalleryTagForm, 'submit', (event) => {
         event.preventDefault()
         const layout = tagLayouts.get(pendingRenameTagId)
         const name = normalizeTagName(renameGalleryTagNameInput.value)
@@ -1708,7 +1722,7 @@ export function initCharacterSettings(initialData) {
         renderGallery()
     })
 
-    deleteGalleryTagModal.addEventListener('click', (event) => {
+    bind(deleteGalleryTagModal, 'click', (event) => {
         if (matchesSelector(event.target, '[data-cancel-delete-gallery-tag]')) {
             deleteGalleryTagModal.close()
             return
@@ -1721,7 +1735,7 @@ export function initCharacterSettings(initialData) {
         }
     })
 
-    deleteMediaModal.addEventListener('click', async (event) => {
+    bind(deleteMediaModal, 'click', async (event) => {
         if (matchesSelector(event.target, '[data-cancel-delete-media]')) {
             deleteMediaModal.close()
             return
@@ -1742,16 +1756,12 @@ export function initCharacterSettings(initialData) {
         }
     })
 
-    uploadMediaButton.addEventListener('click', () => uploadImageModal.showModal())
-    bulkUploadButton.addEventListener('click', () => bulkUploadModal.showModal())
-    uploadImageSfwFileInput.addEventListener('change', () =>
-        renderFilePreview(uploadImageSfwFileInput, uploadSfwPreview, 'No SFW image selected'),
-    )
-    uploadImageNsfwFileInput.addEventListener('change', () =>
-        renderFilePreview(uploadImageNsfwFileInput, uploadNsfwPreview, 'No NSFW image selected'),
-    )
+    bind(uploadMediaButton, 'click', () => uploadImageModal.showModal())
+    bind(bulkUploadButton, 'click', () => bulkUploadModal.showModal())
+    bind(uploadImageSfwFileInput, 'change', () => renderFilePreview(uploadImageSfwFileInput, uploadSfwPreview, 'No SFW image selected'))
+    bind(uploadImageNsfwFileInput, 'change', () => renderFilePreview(uploadImageNsfwFileInput, uploadNsfwPreview, 'No NSFW image selected'))
 
-    uploadImageForm.addEventListener('submit', async (event) => {
+    bind(uploadImageForm, 'submit', async (event) => {
         event.preventDefault()
         const submitButton = /** @type {HTMLButtonElement} */ (uploadImageForm.querySelector('button[type="submit"]'))
         try {
@@ -1771,7 +1781,7 @@ export function initCharacterSettings(initialData) {
         }
     })
 
-    bulkUploadFileInput.addEventListener('change', () => {
+    bind(bulkUploadFileInput, 'change', () => {
         bulkUploadFiles = Array.from(bulkUploadFileInput.files || []).filter((file) => file.type.startsWith('image/'))
         bulkUploadList.replaceChildren()
         bulkUploadFiles.forEach((file, index) => {
@@ -1808,7 +1818,7 @@ export function initCharacterSettings(initialData) {
         })
     })
 
-    bulkUploadForm.addEventListener('submit', async (event) => {
+    bind(bulkUploadForm, 'submit', async (event) => {
         event.preventDefault()
         const submitButton = /** @type {HTMLButtonElement} */ (bulkUploadForm.querySelector('button[type="submit"]'))
         let activeIndex = -1
@@ -1873,18 +1883,14 @@ export function initCharacterSettings(initialData) {
         }
     })
 
-    editImageSfwFileInput.addEventListener('change', () =>
-        renderFilePreview(editImageSfwFileInput, editSfwPreview, 'No SFW image uploaded'),
-    )
-    editImageNsfwFileInput.addEventListener('change', () =>
-        renderFilePreview(editImageNsfwFileInput, editNsfwPreview, 'No NSFW image uploaded'),
-    )
+    bind(editImageSfwFileInput, 'change', () => renderFilePreview(editImageSfwFileInput, editSfwPreview, 'No SFW image uploaded'))
+    bind(editImageNsfwFileInput, 'change', () => renderFilePreview(editImageNsfwFileInput, editNsfwPreview, 'No NSFW image uploaded'))
 
-    bulkUploadProgressCloseButton.addEventListener('click', () => {
+    bind(bulkUploadProgressCloseButton, 'click', () => {
         bulkUploadProgressModal.close()
     })
 
-    editImageArtistForm.addEventListener('submit', async (event) => {
+    bind(editImageArtistForm, 'submit', async (event) => {
         event.preventDefault()
         const submitButton = /** @type {HTMLButtonElement} */ (editImageArtistForm.querySelector('button[type="submit"]'))
         try {
@@ -1956,7 +1962,7 @@ export function initCharacterSettings(initialData) {
         }
     })
 
-    editImageArtistModal.addEventListener('click', (event) => {
+    bind(editImageArtistModal, 'click', (event) => {
         const media = mediaLibrary.get(editTargetMediaId)
         if (!media) return
         if (matchesSelector(event.target, '[data-remove-edit-sfw]')) {
@@ -1970,7 +1976,7 @@ export function initCharacterSettings(initialData) {
     })
 
     document.querySelectorAll('dialog').forEach((dialog) => {
-        dialog.addEventListener('click', (event) => {
+        bind(dialog, 'click', (event) => {
             if (
                 matchesSelector(
                     event.target,
@@ -1982,20 +1988,21 @@ export function initCharacterSettings(initialData) {
         })
     })
 
-    characterProfileImageInput.addEventListener('change', async () => {
+    bind(characterProfileImageInput, 'change', async () => {
         resetCharacterProfileCropper()
         const file = characterProfileImageInput.files && characterProfileImageInput.files?.[0]
         if (!file) return
         try {
             await loadCharacterProfileForCropping(file)
         } catch (error) {
+            if (disposed) return
             resetCharacterProfileCropper()
             showAlert(/** @type {Error} */ (error).message, false)
             characterProfileImageInput.value = ''
         }
     })
 
-    characterSettingsForm.addEventListener('submit', async (event) => {
+    bind(characterSettingsForm, 'submit', async (event) => {
         event.preventDefault()
         clearAlert()
         const validationErrors = getGalleryValidationErrors()
@@ -2025,19 +2032,21 @@ export function initCharacterSettings(initialData) {
                     label: character.name + ' profile image',
                     csrfToken,
                     onReady(result) {
+                        if (disposed) return
                         if (!result.url) return
                         character.profileImageKey = result.key
                         characterProfileImagePreview.src = result.url + '?v=' + Date.now()
                         showAlert('Profile image updated.', true)
                     },
                     onFailed(error) {
+                        if (disposed) return
                         showAlert(error.message || 'Profile image could not be processed.', false)
                     },
                 })
+                if (disposed) return
                 characterProfileImageInput.value = ''
                 resetCharacterProfileCropper()
             }
-            if (disposed) return
             const updatedCharacter = await apiFetch('/api/characters/' + encodeURIComponent(character.id), {
                 method: 'PATCH',
                 headers: {'content-type': 'application/json'},
@@ -2063,8 +2072,10 @@ export function initCharacterSettings(initialData) {
                     })),
                 }),
             })
+            if (disposed) return
             showAlert('Character settings saved.', true)
         } catch (error) {
+            if (disposed) return
             showAlert(/** @type {Error} */ (error).message, false)
         } finally {
             if (!disposed) setLoading(saveCharacterSettingsButton, false, 'Saving...')
@@ -2079,10 +2090,10 @@ export function initCharacterSettings(initialData) {
         )
     }
 
-    deleteCharacterButton.addEventListener('click', () => deleteCharacterModal.showModal())
-    deleteCharacterForm.addEventListener('input', updateDeleteButtonState)
-    deleteCharacterForm.addEventListener('change', updateDeleteButtonState)
-    deleteCharacterForm.addEventListener('submit', async (event) => {
+    bind(deleteCharacterButton, 'click', () => deleteCharacterModal.showModal())
+    bind(deleteCharacterForm, 'input', updateDeleteButtonState)
+    bind(deleteCharacterForm, 'change', updateDeleteButtonState)
+    bind(deleteCharacterForm, 'submit', async (event) => {
         event.preventDefault()
         try {
             setLoading(confirmDeleteCharacterButton, true, 'Deleting...')
@@ -2101,29 +2112,29 @@ export function initCharacterSettings(initialData) {
         }
     })
 
-    uploadImageModal.addEventListener('close', () => {
+    bind(uploadImageModal, 'close', () => {
         uploadImageForm.reset()
         renderImagePreview(uploadSfwPreview, '', 'No SFW image selected')
         renderImagePreview(uploadNsfwPreview, '', 'No NSFW image selected')
     })
-    bulkUploadModal.addEventListener('close', () => {
+    bind(bulkUploadModal, 'close', () => {
         bulkUploadForm.reset()
         bulkUploadList.replaceChildren()
         bulkUploadFiles = []
     })
-    editImageArtistModal.addEventListener('close', () => {
+    bind(editImageArtistModal, 'close', () => {
         editImageArtistForm.reset()
         editTargetMediaId = ''
         editRemoveSfw = false
         editRemoveNsfw = false
     })
-    galleryTagModal.addEventListener('close', () => galleryTagForm.reset())
-    renameGalleryTagModal.addEventListener('close', () => {
+    bind(galleryTagModal, 'close', () => galleryTagForm.reset())
+    bind(renameGalleryTagModal, 'close', () => {
         pendingRenameTagId = ''
         renameGalleryTagForm.reset()
     })
-    deleteMediaModal.addEventListener('close', () => (pendingDeleteMediaId = null))
-    deleteGalleryTagModal.addEventListener('close', () => (pendingDeleteTagId = null))
+    bind(deleteMediaModal, 'close', () => (pendingDeleteMediaId = null))
+    bind(deleteGalleryTagModal, 'close', () => (pendingDeleteTagId = null))
 
     if (tagLayouts.size === 0) {
         const defaultTabId = createId()
@@ -2141,10 +2152,11 @@ export function initCharacterSettings(initialData) {
     updateDeleteButtonState()
     return () => {
         disposed = true
+        for (const [target, type, handler, options] of ownedListeners) {
+            target.removeEventListener(type, handler, options)
+        }
+        ownedListeners.length = 0
         cleanupGalleryDrag()
-        window.removeEventListener('pointermove', handleGalleryPointerMove)
-        window.removeEventListener('pointerup', handleGalleryPointerEnd)
-        window.removeEventListener('pointercancel', handleGalleryPointerEnd)
         resetCharacterProfileCropper()
     }
 }

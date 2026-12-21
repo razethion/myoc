@@ -1829,6 +1829,20 @@ describe('profile image cropper', () => {
         expect(harness.cropperInstances).toHaveLength(0)
     })
 
+    it('stays silent when the profile load fails after disposal', async () => {
+        const harness = start()
+        vi.stubGlobal('Cropper', {})
+        setFiles(fieldById(harness, 'character-profile-photo'), [imageFile()])
+        dispatch(harness, fieldById(harness, 'character-profile-photo'), 'change')
+
+        dispose?.()
+        dispose = null
+        await flush()
+
+        // Without the guard the catch shows 'Profile image editor could not load...'.
+        expect(toastTexts(harness)).toEqual([])
+    })
+
     it('reports a missing cropper library and refuses to save without a crop', async () => {
         const harness = start()
         vi.stubGlobal('Cropper', {})
@@ -1902,7 +1916,11 @@ describe('character settings save', () => {
         setFiles(fieldById(harness, 'character-profile-photo'), [imageFile()])
         dispatch(harness, fieldById(harness, 'character-profile-photo'), 'change')
         await flush()
-        harness.window.myocUploadCenter = {track: (_result: unknown, _options: TrackOptions) => {}}
+        harness.window.myocUploadCenter = {
+            track: (_result: unknown, options: TrackOptions) => {
+                harness.trackOptions = options
+            },
+        }
         let settleUpload: ((value: unknown) => void) | undefined
         onFetch(
             harness,
@@ -1938,11 +1956,95 @@ describe('character settings save', () => {
 
         dispose?.()
         dispose = null
+        // A replacement selection on the reused input must survive the old upload.
+        setFiles(fieldById(harness, 'character-profile-photo'), [imageFile('new.png')])
         settleUpload(jsonResponse({jobId: 'j1'}))
         await flush()
 
         expect(callsFor(harness, 'PATCH', '/api/characters/c1')).toHaveLength(0)
         expect(callsFor(harness, 'PUT', '/api/characters/c1/gallery')).toHaveLength(0)
+        expect(fieldById(harness, 'character-profile-photo').files).toHaveLength(1)
+
+        const options = required(harness.trackOptions, 'track options')
+        options.onReady({url: 'https://cdn.test/p.png', key: 'profile-k'})
+        options.onFailed(new Error('Processor offline'))
+        expect(toastTexts(harness)).toEqual([])
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toBe('/profile.webp')
+    })
+
+    it('reports nothing when the details save fails after disposal', async () => {
+        const harness = placedHarness([mediaItem('m1')])
+        let failPatch: ((reason: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'PATCH',
+            '/api/characters/c1',
+            () =>
+                new Promise((_resolve, reject) => {
+                    failPatch = reject
+                }),
+        )
+
+        dispatch(harness, byId(harness, 'character-settings-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        failPatch?.(new Error('navigation'))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual([])
+    })
+
+    it('aborts the success notice when disposed during the gallery save', async () => {
+        const harness = placedHarness([mediaItem('m1')])
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Razin', description: ''}}))
+        let settleGallery: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'PUT',
+            '/api/characters/c1/gallery',
+            () =>
+                new Promise((resolve) => {
+                    settleGallery = resolve
+                }),
+        )
+
+        dispatch(harness, byId(harness, 'character-settings-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        settleGallery?.(jsonResponse({}))
+        await flush()
+
+        expect(toastTexts(harness)).not.toContain('Character settings saved.')
+    })
+
+    it('rebinds the settings form exactly once after revalidation', async () => {
+        const harness = start()
+        setFiles(fieldById(harness, 'character-profile-photo'), [imageFile()])
+        dispatch(harness, fieldById(harness, 'character-profile-photo'), 'change')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        dispose = initCharacterSettings(baseOptions())
+
+        setFiles(fieldById(harness, 'character-profile-photo'), [imageFile('second.png')])
+        dispatch(harness, fieldById(harness, 'character-profile-photo'), 'change')
+        await flush()
+
+        harness.window.myocUploadCenter = {track: (_result: unknown, _options: TrackOptions) => {}}
+        onFetch(harness, 'POST', '/api/image-uploads', () => jsonResponse({jobId: 'j1'}))
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+
+        dispatch(harness, byId(harness, 'character-settings-form'), 'submit')
+        await flush()
+
+        expect(callsFor(harness, 'POST', '/api/image-uploads')).toHaveLength(1)
+        expect(toastTexts(harness)).not.toContain('Choose a profile image first.')
     })
 
     it('aborts the gallery save when disposed during the details save', async () => {
