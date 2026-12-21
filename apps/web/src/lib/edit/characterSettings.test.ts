@@ -897,6 +897,68 @@ describe('media pool interactions', () => {
         expect(dialogState(harness, 'delete-media-modal').open).toBe(false)
     })
 
+    it('keeps a disposed media delete from rewriting the reused gallery', async () => {
+        const harness = start({
+            media: [mediaItem('m1')],
+            galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])],
+        })
+        let settleDelete: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'DELETE',
+            '/api/characters/c1/media/m1',
+            () =>
+                new Promise((resolve) => {
+                    settleDelete = resolve
+                }),
+        )
+
+        dispatch(harness, required(poolItems(harness)[0]?.querySelector('[data-remove-image]'), 'remove image'), 'click')
+        dispatch(harness, query(harness, '[data-confirm-delete-media]'), 'click')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // The replacement places different media; the stale delete must not re-render
+        // the old controller's layout over it.
+        dispose = initCharacterSettings(baseOptions({media: [mediaItem('mx')], galleryTabs: [tab('t1', 'A', [{mediaIds: ['mx']}])]}))
+
+        settleDelete?.(jsonResponse({}, {status: 204}))
+        await settle(harness)
+
+        expect(mediaInRow(harness, 0)).toEqual(['mx'])
+        expect(toastTexts(harness)).toEqual([])
+        expect(dialogState(harness, 'delete-media-modal').open).toBe(false)
+    })
+
+    it('reports nothing when a media delete fails after disposal', async () => {
+        const harness = start({
+            media: [mediaItem('m1')],
+            galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])],
+        })
+        let failDelete: ((reason: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'DELETE',
+            '/api/characters/c1/media/m1',
+            () =>
+                new Promise((_resolve, reject) => {
+                    failDelete = reject
+                }),
+        )
+
+        dispatch(harness, required(poolItems(harness)[0]?.querySelector('[data-remove-image]'), 'remove image'), 'click')
+        dispatch(harness, query(harness, '[data-confirm-delete-media]'), 'click')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        failDelete?.(new Error('Media is referenced'))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual([])
+    })
+
     it('shows an alert when media deletion fails', async () => {
         const harness = start({media: [mediaItem('m1')], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])]})
         onFetch(harness, 'DELETE', '/api/characters/c1/media/m1', jsonResponse({error: 'Media is in use'}, {ok: false, status: 409}))
@@ -1510,6 +1572,11 @@ describe('single gallery upload', () => {
         expect(mediaInRow(harness, 0)).toEqual([])
         expect(toastTexts(harness)).not.toContain('Image uploaded. Save changes to persist gallery placement.')
         expect(submitButton(byId(harness, 'upload-image-form')).className).toContain('loading')
+
+        // A replacement mount must not inherit the loading button.
+        dispose = initCharacterSettings(baseOptions())
+        expect(submitButton(byId(harness, 'upload-image-form')).hasAttribute('disabled')).toBe(false)
+        expect(submitButton(byId(harness, 'upload-image-form')).classList.contains('loading')).toBe(false)
     })
 
     it('reports nothing when a gallery job fails after disposal', async () => {
@@ -1715,6 +1782,43 @@ describe('bulk gallery upload', () => {
         expect(submitButton(byId(harness, 'bulk-upload-form')).className).toContain('loading')
     })
 
+    it('re-enables reused upload controls when a replacement editor mounts', async () => {
+        const harness = start()
+        routeChunkedUpload(harness, 'bulk1', {chunkSize: 1024})
+        let heldChunk: FakeXhrInstance | undefined
+        harness.queueXhr((xhr) => {
+            heldChunk = xhr
+        })
+
+        dispatch(harness, byId(harness, 'upload-media-button'), 'click')
+        dispatch(harness, required(query(harness, '[data-add-gallery-tag]'), 'add tag'), 'click')
+        setFiles(filesField(harness), [imageFile('big.png', new Uint8Array(1200))])
+        dispatch(harness, filesField(harness), 'change')
+        dispatch(harness, byId(harness, 'bulk-upload-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        dispose = initCharacterSettings(baseOptions())
+
+        expect(submitButton(byId(harness, 'bulk-upload-form')).hasAttribute('disabled')).toBe(false)
+        expect(submitButton(byId(harness, 'bulk-upload-form')).classList.contains('loading')).toBe(false)
+        expect(dialogState(harness, 'bulk-upload-progress-modal').open).toBe(false)
+        expect(dialogState(harness, 'upload-image-modal').open).toBe(false)
+        expect(dialogState(harness, 'gallery-tag-modal').open).toBe(false)
+
+        required(heldChunk, 'held chunk').onload?.()
+        await settle(harness)
+
+        // The replacement can start its own upload session.
+        setFiles(filesField(harness), [imageFile('again.png')])
+        dispatch(harness, filesField(harness), 'change')
+        dispatch(harness, byId(harness, 'bulk-upload-form'), 'submit')
+        await settle(harness)
+
+        expect(callsFor(harness, 'POST', '/api/characters/c1/media/chunked/init')).toHaveLength(2)
+    })
+
     it('reports nothing when a bulk upload fails after disposal', async () => {
         const harness = start()
         onFetch(harness, 'POST', '/api/characters/c1/media/chunked/init', () =>
@@ -1910,6 +2014,8 @@ describe('edit media dialog', () => {
         dispose = null
         // Revalidation with no media rebinds the same gallery controls.
         dispose = initCharacterSettings(baseOptions())
+        expect(submitButton(byId(harness, 'edit-image-artist-form')).hasAttribute('disabled')).toBe(false)
+        expect(dialogState(harness, 'edit-image-artist-modal').open).toBe(false)
 
         settleComplete?.(jsonResponse({media: mediaItem('m1', {sfwArtist: 'Replaced'})}))
         await flush()
@@ -2390,6 +2496,64 @@ describe('character deletion', () => {
         expect(toastTexts(harness)).toContain('Cannot delete')
         expect(byId(harness, 'confirm-delete-character').hasAttribute('disabled')).toBe(false)
         expect(harness.window.location.assign).not.toHaveBeenCalled()
+    })
+
+    it('does not navigate or report when a character delete settles after disposal', async () => {
+        const harness = start()
+        let settleDelete: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'DELETE',
+            '/api/characters/c1',
+            () =>
+                new Promise((resolve) => {
+                    settleDelete = resolve
+                }),
+        )
+
+        armDeletion(harness, 'raz')
+        dispatch(harness, byId(harness, 'delete-character-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        settleDelete?.(jsonResponse({deleted: true}))
+        await flush()
+
+        expect(harness.window.location.assign).not.toHaveBeenCalled()
+        expect(toastTexts(harness)).toEqual([])
+
+        // A replacement mount clears the loading state and the open confirm dialog
+        // the stale delete left behind.
+        dispose = initCharacterSettings(baseOptions())
+        expect(byId(harness, 'confirm-delete-character').hasAttribute('disabled')).toBe(false)
+        expect(byId(harness, 'confirm-delete-character').classList.contains('loading')).toBe(false)
+        expect(dialogState(harness, 'delete-character-modal').open).toBe(false)
+    })
+
+    it('reports nothing when a character delete fails after disposal', async () => {
+        const harness = start()
+        let failDelete: ((reason: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'DELETE',
+            '/api/characters/c1',
+            () =>
+                new Promise((_resolve, reject) => {
+                    failDelete = reject
+                }),
+        )
+
+        armDeletion(harness, 'raz')
+        dispatch(harness, byId(harness, 'delete-character-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        failDelete?.(new Error('Network down'))
+        await flush()
+
+        expect(toastTexts(harness)).toEqual([])
     })
 })
 

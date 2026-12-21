@@ -1747,11 +1747,13 @@ export function initCharacterSettings(initialData) {
                     '/api/characters/' + encodeURIComponent(character.id) + '/media/' + encodeURIComponent(pendingDeleteMediaId),
                     {method: 'DELETE'},
                 )
+                if (disposed) return
                 mediaLibrary.delete(pendingDeleteMediaId)
                 removeMediaFromLayouts(pendingDeleteMediaId)
                 deleteMediaModal.close()
                 renderGallery()
             } catch (error) {
+                if (disposed) return
                 showAlert(/** @type {Error} */ (error).message, false)
             }
         }
@@ -2114,8 +2116,10 @@ export function initCharacterSettings(initialData) {
                     permanent: deleteConfirmPermanentInput.checked && deleteConfirmFinalInput.checked,
                 }),
             })
+            if (disposed) return
             window.location.assign('/characters')
         } catch (error) {
+            if (disposed) return
             showAlert(/** @type {Error} */ (error).message, false)
             setLoading(confirmDeleteCharacterButton, false, 'Deleting...')
         }
@@ -2156,6 +2160,34 @@ export function initCharacterSettings(initialData) {
     // loading state before renderGallery() applies this mount's validation.
     if (saveCharacterSettingsButton.classList.contains('loading')) {
         setLoading(saveCharacterSettingsButton, false, 'Saving...')
+    }
+    for (const reused of [
+        {form: uploadImageForm, label: 'Uploading...'},
+        {form: bulkUploadForm, label: 'Uploading...'},
+        {form: editImageArtistForm, label: 'Saving...'},
+    ]) {
+        const button = /** @type {HTMLButtonElement | null} */ (reused.form.querySelector('button[type="submit"]'))
+        if (button && button.classList.contains('loading')) {
+            setLoading(button, false, reused.label)
+        }
+    }
+    if (confirmDeleteCharacterButton.classList.contains('loading')) {
+        setLoading(confirmDeleteCharacterButton, false, 'Deleting...')
+    }
+    for (const dialog of [
+        uploadImageModal,
+        bulkUploadModal,
+        editImageArtistModal,
+        deleteMediaModal,
+        deleteCharacterModal,
+        galleryTagModal,
+        renameGalleryTagModal,
+        deleteGalleryTagModal,
+        bulkUploadProgressModal,
+    ]) {
+        if (dialog.open) {
+            dialog.close()
+        }
     }
     renderGallery()
     updateDeleteButtonState()

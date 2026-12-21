@@ -1283,7 +1283,12 @@ describe('initHeightChartEditor', () => {
         )
         expect(savePuts).toHaveLength(0)
         // The staged parts are released instead of waiting on bucket lifecycle cleanup.
-        expect(callsFor(harness, 'DELETE', '/chunked/')).toHaveLength(1)
+        const aborts = harness.fetchMock.mock.calls.filter(
+            (entry) =>
+                (entry[1] as {method?: string})?.method === 'DELETE' &&
+                String(entry[0]) === '/api/characters/c1/height-chart/chunked/ik/up-1?contentType=image%2Fpng',
+        )
+        expect(aborts).toHaveLength(1)
         expect(toastTexts(harness)).not.toContain('Height data saved.')
     })
 
