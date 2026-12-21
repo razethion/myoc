@@ -1,11 +1,18 @@
+import type {Bindings as ApiBindings} from '@myoc/server/api/apiBindings'
+import {csrfProtection} from '@myoc/server/api/csrf'
+import {imageUploadBatchRoutes, imageUploadRoutes} from '@myoc/server/api/imageUploads'
+import {Hono} from 'hono'
 import {describe, expect, it, vi} from 'vitest'
 import {createCsrfToken} from '../../lib/auth/session'
 import {countRows, queryOne, seedAuthenticatedUser, seedFolder, useTestDatabase} from '../../test/d1'
 import {createPngFile} from '../../test/imageFixtures'
 import {createMockR2Bucket} from '../../test/mockR2'
 import {createAllowingImageUploadRateLimits, createMockRateLimit} from '../../test/mockRateLimit'
-import type {Bindings} from '../../types/bindings'
-import {apiRoutes} from '../api'
+
+const testApi = new Hono<{Bindings: ApiBindings}>()
+testApi.use('*', csrfProtection)
+testApi.route('/image-uploads', imageUploadRoutes)
+testApi.route('/image-upload-batches', imageUploadBatchRoutes)
 
 const db = useTestDatabase()
 const sessionToken = 'image-upload-session'
@@ -14,7 +21,7 @@ function createQueue(): Queue {
     return {send: vi.fn(async () => undefined)} as unknown as Queue
 }
 
-function createEnv(overrides: Partial<Bindings> = {}): Bindings {
+function createEnv(overrides: Partial<ApiBindings> = {}): ApiBindings {
     return {
         DB: db,
         IMAGE_PROCESSING_QUEUE: createQueue(),
@@ -22,13 +29,13 @@ function createEnv(overrides: Partial<Bindings> = {}): Bindings {
         MEDIA_PUBLIC_BASE_URL: 'https://m.myoc.art',
         ...createAllowingImageUploadRateLimits(),
         ...overrides,
-    } as unknown as Bindings
+    } as unknown as ApiBindings
 }
 
-async function postUpload(env: Bindings, options: {form?: FormData; idempotencyKey?: string; authenticated?: boolean} = {}) {
+async function postUpload(env: ApiBindings, options: {form?: FormData; idempotencyKey?: string; authenticated?: boolean} = {}) {
     const form = options.form ?? validForm()
     const authenticated = options.authenticated ?? true
-    return apiRoutes.request(
+    return testApi.request(
         'https://example.com/image-uploads',
         {
             method: 'POST',
@@ -73,7 +80,7 @@ describe('image upload API', () => {
         ['DELETE', '/image-uploads/missing'],
         ['GET', '/image-upload-batches/missing'],
     ])('requires authentication for %s %s', async (method, path) => {
-        const response = await apiRoutes.request(`https://example.com${path}`, {method}, createEnv())
+        const response = await testApi.request(`https://example.com${path}`, {method}, createEnv())
         expect(response.status).toBe(401)
     })
 
@@ -86,7 +93,7 @@ describe('image upload API', () => {
         expect(created.job.state).toBe('waiting')
         const routePath = created.statusUrl.replace(/^\/api/, '')
 
-        const statusResponse = await apiRoutes.request(
+        const statusResponse = await testApi.request(
             `https://example.com${routePath}`,
             {
                 headers: {cookie: `myoc_session=${sessionToken}`},
@@ -98,7 +105,7 @@ describe('image upload API', () => {
         expect(etag).toMatch(/^W\/"\w+"$/)
         if (!etag) throw new Error('Expected an ETag')
 
-        const cachedResponse = await apiRoutes.request(
+        const cachedResponse = await testApi.request(
             `https://example.com${routePath}`,
             {
                 headers: {cookie: `myoc_session=${sessionToken}`, 'if-none-match': etag},
@@ -107,7 +114,7 @@ describe('image upload API', () => {
         )
         expect(cachedResponse.status).toBe(304)
 
-        const batchResponse = await apiRoutes.request(
+        const batchResponse = await testApi.request(
             'https://example.com/image-upload-batches/batch-1',
             {
                 headers: {cookie: `myoc_session=${sessionToken}`},
@@ -117,7 +124,7 @@ describe('image upload API', () => {
         expect(batchResponse.status).toBe(200)
         expect((await batchResponse.json()) as {jobs: unknown[]}).toHaveProperty('jobs.length', 1)
 
-        const canceledResponse = await apiRoutes.request(
+        const canceledResponse = await testApi.request(
             `https://example.com${routePath}`,
             {
                 method: 'DELETE',
@@ -198,7 +205,7 @@ describe('image upload API', () => {
         const env = createEnv()
         const created = (await (await postUpload(env)).json()) as {job: {id: string}}
 
-        const status = await apiRoutes.request(
+        const status = await testApi.request(
             `https://example.com/image-uploads/${created.job.id}`,
             {
                 headers: {cookie: 'myoc_session=other-session'},
@@ -206,7 +213,7 @@ describe('image upload API', () => {
             env,
         )
         expect(status.status).toBe(404)
-        const batch = await apiRoutes.request(
+        const batch = await testApi.request(
             'https://example.com/image-upload-batches/batch-1',
             {
                 headers: {cookie: 'myoc_session=other-session'},
@@ -231,16 +238,16 @@ describe('image upload API', () => {
             cookie: `myoc_session=${otherSession}`,
             'x-csrf-token': await createCsrfToken(otherSession),
         }
-        const retry = await apiRoutes.request(
+        const retry = await testApi.request(
             `https://example.com/image-uploads/${created.job.id}/retry`,
             {method: 'POST', headers: {...headers, 'idempotency-key': 'other-user-retry'}},
             env,
         )
-        const cancel = await apiRoutes.request(`https://example.com/image-uploads/${created.job.id}`, {method: 'DELETE', headers}, env)
+        const cancel = await testApi.request(`https://example.com/image-uploads/${created.job.id}`, {method: 'DELETE', headers}, env)
 
         expect(retry.status).toBe(404)
         expect(cancel.status).toBe(404)
-        const ownerStatus = await apiRoutes.request(
+        const ownerStatus = await testApi.request(
             `https://example.com/image-uploads/${created.job.id}`,
             {
                 headers: {cookie: `myoc_session=${sessionToken}`},
@@ -266,7 +273,7 @@ describe('image upload API', () => {
             .bind(created.job.id)
             .run()
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/image-uploads/${created.job.id}/retry`,
             {
                 method: 'POST',
@@ -290,7 +297,7 @@ describe('image upload API', () => {
     it('returns clear status and retry errors', async () => {
         await seedAuthenticatedUser({id: 'user-1'}, sessionToken)
         const env = createEnv()
-        const missing = await apiRoutes.request(
+        const missing = await testApi.request(
             `https://example.com/image-uploads/${crypto.randomUUID()}`,
             {
                 headers: {cookie: `myoc_session=${sessionToken}`},
@@ -299,7 +306,7 @@ describe('image upload API', () => {
         )
         expect(missing.status).toBe(404)
 
-        const retry = await apiRoutes.request(
+        const retry = await testApi.request(
             `https://example.com/image-uploads/${crypto.randomUUID()}/retry`,
             {
                 method: 'POST',
@@ -313,7 +320,7 @@ describe('image upload API', () => {
         )
         expect(retry.status).toBe(404)
 
-        const invalidRetry = await apiRoutes.request(
+        const invalidRetry = await testApi.request(
             `https://example.com/image-uploads/${crypto.randomUUID()}/retry`,
             {
                 method: 'POST',
@@ -328,7 +335,7 @@ describe('image upload API', () => {
         expect(invalidRetry.status).toBe(400)
 
         const created = (await (await postUpload(env, {idempotencyKey: 'active-retry-job'})).json()) as {job: {id: string}}
-        const conflict = await apiRoutes.request(
+        const conflict = await testApi.request(
             `https://example.com/image-uploads/${created.job.id}/retry`,
             {
                 method: 'POST',
@@ -344,7 +351,7 @@ describe('image upload API', () => {
 
         await db.prepare(`UPDATE image_upload_jobs SET state = 'failed' WHERE id = ?`).bind(created.job.id).run()
         await db.prepare(`DELETE FROM image_processing_tasks WHERE job_id = ?`).bind(created.job.id).run()
-        const systemFailure = await apiRoutes.request(
+        const systemFailure = await testApi.request(
             `https://example.com/image-uploads/${created.job.id}/retry`,
             {
                 method: 'POST',
@@ -363,26 +370,16 @@ describe('image upload API', () => {
             'x-csrf-token': await createCsrfToken(sessionToken),
         }
         expect(
-            (
-                await apiRoutes.request(
-                    `https://example.com/image-uploads/${created.job.id}`,
-                    {method: 'DELETE', headers: cancelHeaders},
-                    env,
-                )
-            ).status,
+            (await testApi.request(`https://example.com/image-uploads/${created.job.id}`, {method: 'DELETE', headers: cancelHeaders}, env))
+                .status,
+        ).toBe(200)
+        expect(
+            (await testApi.request(`https://example.com/image-uploads/${created.job.id}`, {method: 'DELETE', headers: cancelHeaders}, env))
+                .status,
         ).toBe(200)
         expect(
             (
-                await apiRoutes.request(
-                    `https://example.com/image-uploads/${created.job.id}`,
-                    {method: 'DELETE', headers: cancelHeaders},
-                    env,
-                )
-            ).status,
-        ).toBe(200)
-        expect(
-            (
-                await apiRoutes.request(
+                await testApi.request(
                     `https://example.com/image-uploads/${crypto.randomUUID()}`,
                     {method: 'DELETE', headers: cancelHeaders},
                     env,
@@ -418,7 +415,7 @@ describe('image upload API', () => {
             MEDIA_BUCKET: createMockR2Bucket(),
             MEDIA_PUBLIC_BASE_URL: 'https://m.myoc.art',
             IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER: createMockRateLimit(),
-        } as unknown as Bindings
+        } as unknown as ApiBindings
 
         expect((await postUpload(env)).status).toBe(429)
         expect(await countRows('image_upload_jobs')).toBe(0)
@@ -452,7 +449,7 @@ describe('image upload API', () => {
             .run()
         await seedUploadJobs('user-1', 25, 'queued')
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/image-uploads/${created.job.id}/retry`,
             {
                 method: 'POST',
@@ -476,7 +473,7 @@ describe('image upload API', () => {
         await db.prepare(`UPDATE image_upload_jobs SET state = 'failed' WHERE id = ?`).bind(created.job.id).run()
         const denied = createEnv({IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER: createMockRateLimit(false)})
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/image-uploads/${created.job.id}/retry`,
             {
                 method: 'POST',

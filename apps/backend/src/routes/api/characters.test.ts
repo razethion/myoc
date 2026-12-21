@@ -1,4 +1,8 @@
 import {env} from 'cloudflare:workers'
+import type {Bindings as ApiBindings} from '@myoc/server/api/apiBindings'
+import {characterRoutes} from '@myoc/server/api/characters'
+import {csrfProtection} from '@myoc/server/api/csrf'
+import {Hono} from 'hono'
 import {describe, expect, it, vi} from 'vitest'
 import {createCsrfToken} from '../../lib/auth/session'
 import {GALLERY_CHUNK_SIZE, GALLERY_IMAGE_MAX_BYTES} from '../../lib/gallery'
@@ -34,7 +38,6 @@ import {
 } from '../../test/imageFixtures'
 import {createMockR2Bucket} from '../../test/mockR2'
 import {createRequestHeaders, type TestRequestOptions} from '../../test/request'
-import {apiRoutes} from '../api'
 
 const mediaPublicBaseUrl = 'https://m.myoc.art'
 const heightChartMaxMultipartRequestBytes = 25 * 1024 * 1024
@@ -286,6 +289,10 @@ function requestEnv(db: D1Database, mediaBucket?: R2Bucket, previewContainer?: D
     }
 }
 
+const testApi = new Hono<{Bindings: ApiBindings}>()
+testApi.use('*', csrfProtection)
+testApi.route('/characters', characterRoutes)
+
 const testExecutionContext = {waitUntil: () => {}} as unknown as ExecutionContext
 
 function createMockPreviewContainer(responses: Response | Array<Response | Error>) {
@@ -444,7 +451,7 @@ async function createStagedToyhouseSfwUpload(contentType: 'image/png' | 'image/g
 }
 
 async function postCharacter(body: unknown, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         'https://example.com/characters',
         {
             method: 'POST',
@@ -457,7 +464,7 @@ async function postCharacter(body: unknown, db: D1Database, options: CharacterRe
 }
 
 async function postFolder(body: unknown, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         'https://example.com/characters/folders',
         {
             method: 'POST',
@@ -470,7 +477,7 @@ async function postFolder(body: unknown, db: D1Database, options: CharacterReque
 }
 
 async function postFolderImage(folderId: string, body: BodyInit, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/folders/${folderId}/image`,
         {
             method: 'POST',
@@ -483,7 +490,7 @@ async function postFolderImage(folderId: string, body: BodyInit, db: D1Database,
 }
 
 async function deleteFolderImage(folderId: string, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/folders/${folderId}/image`,
         {
             method: 'DELETE',
@@ -495,7 +502,7 @@ async function deleteFolderImage(folderId: string, db: D1Database, options: Char
 }
 
 async function postFolderTree(body: unknown, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         'https://example.com/characters/folders/tree',
         {
             method: 'POST',
@@ -508,7 +515,7 @@ async function postFolderTree(body: unknown, db: D1Database, options: CharacterR
 }
 
 async function postCharacterOrder(body: unknown, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         'https://example.com/characters/order',
         {
             method: 'POST',
@@ -526,7 +533,7 @@ async function putFolderPlacements(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/folders/${folderId}/placements`,
         {
             method: 'PUT',
@@ -544,7 +551,7 @@ async function initChunkedMedia(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/chunked/init`,
         {
             method: 'POST',
@@ -568,7 +575,7 @@ async function putChunkedMediaPart(
     options: CharacterRequestOptions = {},
     contentType = 'image/png',
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/chunked/${mediaId}/${rating}/${encodeURIComponent(uploadId)}/${partNumber}?imageKey=${encodeURIComponent(imageKey)}&contentType=${encodeURIComponent(contentType)}`,
         {
             method: 'PUT',
@@ -590,7 +597,7 @@ async function deleteChunkedMediaUpload(
     options: CharacterRequestOptions = {},
     contentType = 'image/png',
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/chunked/${mediaId}/${rating}/${encodeURIComponent(uploadId)}?imageKey=${encodeURIComponent(imageKey)}&contentType=${encodeURIComponent(contentType)}`,
         {
             method: 'DELETE',
@@ -609,7 +616,7 @@ async function completeChunkedMedia(
 ): Promise<Response> {
     const previewContainer = previewContainerForRequest(body, options.previewContainer)
 
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/chunked/complete`,
         {
             method: 'POST',
@@ -666,7 +673,7 @@ async function initExistingChunkedMedia(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/${mediaId}/chunked/init`,
         {
             method: 'POST',
@@ -685,7 +692,7 @@ async function completeExistingChunkedMedia(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/${mediaId}/chunked/complete`,
         {
             method: 'POST',
@@ -698,7 +705,7 @@ async function completeExistingChunkedMedia(
 }
 
 async function deleteCharacterMedia(characterId: string, mediaId: string, db: D1Database, options: CharacterRequestOptions = {}) {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/${mediaId}`,
         {
             method: 'DELETE',
@@ -715,7 +722,7 @@ async function completeToyhouseImportItem(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/toyhouse-import-items/${itemId}/complete`,
         {
             method: 'POST',
@@ -733,7 +740,7 @@ async function failToyhouseImportItem(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/toyhouse-import-items/${itemId}/fail`,
         {
             method: 'POST',
@@ -751,7 +758,7 @@ async function postProfileImage(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/profile-image`,
         {
             method: 'POST',
@@ -769,7 +776,7 @@ async function putHeightChart(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/height-chart`,
         {
             method: 'PUT',
@@ -787,7 +794,7 @@ async function postHeightChartUploadInit(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/height-chart/chunked/init`,
         {
             method: 'POST',
@@ -818,7 +825,7 @@ async function putHeightChartUploadPart(
                 ? body.byteLength
                 : null
 
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/height-chart/chunked/${imageKey}/${uploadId}/${partNumber}?contentType=${encodeURIComponent(contentType)}`,
         {
             method: 'PUT',
@@ -842,7 +849,7 @@ async function deleteHeightChartUpload(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/height-chart/chunked/${imageKey}/${uploadId}?contentType=${encodeURIComponent(contentType)}`,
         {
             method: 'DELETE',
@@ -854,7 +861,7 @@ async function deleteHeightChartUpload(
 }
 
 async function patchFolder(folderId: string, body: unknown, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/folders/${folderId}`,
         {
             method: 'PATCH',
@@ -872,7 +879,7 @@ async function patchCharacter(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}`,
         {
             method: 'PATCH',
@@ -885,7 +892,7 @@ async function patchCharacter(
 }
 
 async function putGallery(characterId: string, body: unknown, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/gallery`,
         {
             method: 'PUT',
@@ -903,7 +910,7 @@ async function deleteCharacter(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}`,
         {
             method: 'DELETE',
@@ -916,7 +923,7 @@ async function deleteCharacter(
 }
 
 async function deleteFolder(folderId: string, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/folders/${folderId}`,
         {
             method: 'DELETE',
@@ -4013,7 +4020,7 @@ describe('POST /characters/:id/height-chart/chunked', () => {
         await seedCurrentUser(sessionToken)
         await seedCharacterRecord(character)
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/characters/${character.id}/height-chart/chunked/init`,
             {
                 method: 'POST',
@@ -4939,14 +4946,14 @@ describe('character media uploads', () => {
             IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
         }
         const headers = {cookie: `myoc_session=${sessionToken}`, 'x-csrf-token': csrfToken}
-        const initResponse = await apiRoutes.request(
+        const initResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/init`,
             {method: 'POST', body: JSON.stringify({ratings: ['sfw']}), headers: {...headers, 'content-type': 'application/json'}},
             routeEnv,
             testExecutionContext,
         )
         const init = (await initResponse.json()) as ChunkedSfwInitBody
-        const partResponse = await apiRoutes.request(
+        const partResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/${init.mediaId}/sfw/${encodeURIComponent(init.uploads.sfw.uploadId)}/1?imageKey=${init.uploads.sfw.imageKey}&contentType=image%2Fpng`,
             {method: 'PUT', body: createPngFile(800, 600), headers},
             routeEnv,
@@ -4958,7 +4965,7 @@ describe('character media uploads', () => {
             sfwUpload: {...init.uploads.sfw, parts: [part]},
         }
 
-        const missingKeyResponse = await apiRoutes.request(
+        const missingKeyResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/complete`,
             {method: 'POST', body: JSON.stringify(completeBody), headers: {...headers, 'content-type': 'application/json'}},
             routeEnv,
@@ -4966,7 +4973,7 @@ describe('character media uploads', () => {
         )
         expect(missingKeyResponse.status).toBe(400)
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/complete`,
             {
                 method: 'POST',
@@ -5035,14 +5042,14 @@ describe('character media uploads', () => {
             IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
         }
         const headers = {cookie: `myoc_session=${sessionToken}`, 'x-csrf-token': csrfToken}
-        const initResponse = await apiRoutes.request(
+        const initResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/init`,
             {method: 'POST', body: JSON.stringify({ratings: ['sfw']}), headers: {...headers, 'content-type': 'application/json'}},
             routeEnv,
             testExecutionContext,
         )
         const init = (await initResponse.json()) as ChunkedSfwInitBody
-        const partResponse = await apiRoutes.request(
+        const partResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/${init.mediaId}/sfw/${encodeURIComponent(init.uploads.sfw.uploadId)}/1?imageKey=${init.uploads.sfw.imageKey}&contentType=image%2Fpng`,
             {method: 'PUT', body: createPngFile(800, 600), headers},
             routeEnv,
@@ -5050,7 +5057,7 @@ describe('character media uploads', () => {
         )
         const part = (await partResponse.json()) as R2UploadedPart
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/complete`,
             {
                 method: 'POST',
@@ -5073,7 +5080,7 @@ describe('character media uploads', () => {
         await seedCurrentUser(sessionToken)
         await seedCharacterRecord(character)
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/media-id/sfw/upload-id?imageKey=image-key&contentType=image%2Fpng`,
             {
                 method: 'DELETE',
@@ -5102,7 +5109,7 @@ describe('character media uploads', () => {
         await seedCharacterRecord(character)
         const csrfToken = await createCsrfToken(sessionToken)
         const mediaBucket = createMockR2Bucket()
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/complete`,
             {
                 method: 'POST',
@@ -5371,7 +5378,7 @@ describe('character media uploads', () => {
         await seedCurrentUser(sessionToken)
         await seedCharacterRecord(character)
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/media-id/sfw/upload-id/1?imageKey=image-key&contentType=image%2Fpng`,
             {
                 method: 'PUT',
@@ -8934,7 +8941,7 @@ describe('DELETE /characters/:id', () => {
         const sessionToken = 'session-token'
         await seedCurrentUser(sessionToken)
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             'https://example.com/characters/character-id',
             {
                 method: 'DELETE',
@@ -8958,7 +8965,7 @@ describe('DELETE /characters/:id', () => {
         const body = new FormData()
         body.set('confirmName', 'Wrong name')
         body.set('permanent', 'true')
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             'https://example.com/characters/character-id',
             {
                 method: 'DELETE',
@@ -8980,7 +8987,7 @@ describe('DELETE /characters/:id', () => {
         const sessionToken = 'session-token'
         await seedCurrentUser(sessionToken)
         const body = new URLSearchParams({confirmName: 'Vyn', padding: 'x'.repeat(STANDARD_JSON_REQUEST_MAX_BYTES), permanent: 'true'})
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             'https://example.com/characters/character-id',
             {
                 method: 'DELETE',
@@ -9250,7 +9257,7 @@ describe('remaining character route edge coverage', () => {
         ]
 
         for (const [path, init] of requests) {
-            const response = await apiRoutes.request(`https://example.com${path}`, init, requestEnv(db), testExecutionContext)
+            const response = await testApi.request(`https://example.com${path}`, init, requestEnv(db), testExecutionContext)
             expect(response.status, path).toBe(401)
             expect(await response.json(), path).toEqual({error: 'Authentication required'})
         }
@@ -9291,7 +9298,7 @@ describe('remaining character route edge coverage', () => {
         expect(deleteUploadInvalidRating.status).toBe(400)
         expect(await deleteUploadInvalidRating.json()).toEqual({error: 'Media rating must be sfw or nsfw'})
 
-        const failImportBadJson = await apiRoutes.request(
+        const failImportBadJson = await testApi.request(
             'https://example.com/characters/toyhouse-import-items/item-id/fail',
             {
                 method: 'POST',
@@ -9307,7 +9314,7 @@ describe('remaining character route edge coverage', () => {
         expect(failImportInvalidId.status).toBe(400)
         expect(await failImportInvalidId.json()).toEqual({error: 'Import item id is invalid'})
 
-        const completeImportInvalidBody = await apiRoutes.request(
+        const completeImportInvalidBody = await testApi.request(
             'https://example.com/characters/toyhouse-import-items/item-id/complete',
             {
                 method: 'POST',
@@ -9438,7 +9445,7 @@ describe('remaining character route edge coverage', () => {
         await seedCharacterRecord(character)
         await seedMediaRecord(media)
 
-        const invalidCreateBodyResponse = await apiRoutes.request(
+        const invalidCreateBodyResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/complete`,
             {
                 method: 'POST',
@@ -9472,7 +9479,7 @@ describe('remaining character route edge coverage', () => {
         expect(existingInitResponse.status).toBe(400)
         expect(await existingInitResponse.json()).toEqual({error: 'Invalid JSON body'})
 
-        const existingCompleteResponse = await apiRoutes.request(
+        const existingCompleteResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/${media.id}/chunked/complete`,
             {
                 method: 'POST',
@@ -9492,7 +9499,7 @@ describe('remaining character route edge coverage', () => {
         const character = createCharacterRecord()
         await seedCurrentUser(sessionToken)
 
-        const invalidJsonResponse = await apiRoutes.request(
+        const invalidJsonResponse = await testApi.request(
             `https://example.com/characters/${character.id}/gallery`,
             {
                 method: 'PUT',

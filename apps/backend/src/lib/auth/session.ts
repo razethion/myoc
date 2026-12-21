@@ -1,8 +1,9 @@
-import {type CurrentUser, getSessionCookieName, readSession, sessionCookieOptions} from '@myoc/server/session'
+import {getSessionCookieName, sessionCookieOptions} from '@myoc/server/session'
 import type {Context} from 'hono'
-import {getCookie, setCookie} from 'hono/cookie'
+import {setCookie} from 'hono/cookie'
 import type {Bindings} from '../../types/bindings'
 
+export {getCurrentUser} from '@myoc/server/api/apiSession'
 export {
     type CurrentUser,
     canModerateImages,
@@ -20,26 +21,6 @@ export {
     toSqlTimestamp,
     type UserRecord,
 } from '@myoc/server/session'
-
-const currentUserByRequest = new WeakMap<object, Promise<CurrentUser | null>>()
-
-export async function getCurrentUser(c: Context<{Bindings: Bindings}>): Promise<CurrentUser | null> {
-    const cached = currentUserByRequest.get(c)
-
-    if (cached) {
-        return await cached
-    }
-
-    const pending = readSession(c.env.DB, getCookie(c, getSessionCookieName()), (token) => setSessionCookie(c, token))
-    currentUserByRequest.set(c, pending)
-
-    try {
-        return await pending
-    } catch (error) {
-        currentUserByRequest.delete(c)
-        throw error
-    }
-}
 
 export function setSessionCookie(c: Context<{Bindings: Bindings}>, sessionToken: string): void {
     setCookie(c, getSessionCookieName(), sessionToken, sessionCookieOptions(new URL(c.req.url).protocol === 'https:'))

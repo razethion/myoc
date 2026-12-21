@@ -1,10 +1,8 @@
 import type {Context} from 'hono'
 import {Hono} from 'hono'
 import {z} from 'zod'
-import {getCurrentUser} from '../../lib/auth/session'
-import {jsonResponse} from '../../lib/http/jsonResponse'
-import {readFormDataUpTo} from '../../lib/http/requestBody'
-import {ErrorResponseSchema, responseSchema} from '../../lib/http/responseSchemas'
+import type {Bindings} from './apiBindings'
+import {getCurrentUser} from './apiSession'
 import {
     cancelImageUploadJob,
     createSquareImageUploadJob,
@@ -15,9 +13,11 @@ import {
     ImageUploadQuotaError,
     ImageUploadValidationError,
     retryImageUploadJob,
-} from '../../lib/media/imageUploadJobs'
-import {enforceImageUploadRateLimits, IMAGE_UPLOAD_RETRY_AFTER_SECONDS} from '../../lib/media/imageUploadRateLimit'
-import type {Bindings} from '../../types/bindings'
+} from './imageUploadJobs'
+import {enforceImageUploadRateLimits, IMAGE_UPLOAD_RETRY_AFTER_SECONDS} from './imageUploadRateLimit'
+import {jsonResponse} from './jsonResponse'
+import {readFormDataUpTo} from './requestBody'
+import {ErrorResponseSchema, responseSchema} from './responseSchemas'
 
 const IMAGE_UPLOAD_FORM_MAX_BYTES = 3 * 1024 * 1024 + 64 * 1024
 const IDEMPOTENCY_KEY_MAX_LENGTH = 200

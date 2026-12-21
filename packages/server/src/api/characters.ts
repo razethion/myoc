@@ -1,55 +1,8 @@
-import type {Context} from 'hono'
-import {Hono} from 'hono'
-import {z} from 'zod'
-import {createImageReviewQueueStatement} from '../../lib/admin/imageApprovals'
-import {type CurrentUser, getCurrentUser, toSqlTimestamp} from '../../lib/auth/session'
-import {
-    GALLERY_CHUNK_SIZE,
-    GALLERY_IMAGE_MAX_BYTES,
-    GALLERY_MAX_IMAGES_PER_ROW,
-    GALLERY_MAX_MEDIA_PER_CHARACTER,
-    shouldForceGalleryRowFullWidth,
-} from '../../lib/gallery'
-import {jsonResponse} from '../../lib/http/jsonResponse'
-import {readFormDataUpTo, readJsonUpTo, STANDARD_JSON_REQUEST_MAX_BYTES} from '../../lib/http/requestBody'
-import {
-    CharacterFolderSchema,
-    CharacterHeightChartSchema,
-    ChunkedUploadSchema,
-    ErrorResponseSchema,
-    GalleryLayoutResponseSchema,
-    OkResponseSchema,
-    PublicCharacterSchema,
-    PublicMediaSchema,
-    R2UploadedPartSchema,
-    responseSchema,
-} from '../../lib/http/responseSchemas'
-import {REVOCABLE_MEDIA_CACHE_CONTROL} from '../../lib/media/cacheControl'
 import {
     HEIGHT_CHART_MAX_MULTIPART_REQUEST_BYTES,
     type HeightChartJson,
     parseHeightChartJson as parseCharacterHeightChartJson,
-} from '../../lib/media/heightChart'
-import {type GalleryImageMetadata, readGalleryImageMetadata} from '../../lib/media/imageMetadata'
-import {type CompletedGalleryJobSource, createGalleryImageUploadJob, ImageUploadQuotaError} from '../../lib/media/imageUploadJobs'
-import {tagPngWithSrgbFixedLength} from '../../lib/media/pngColorSpace'
-import {
-    GALLERY_NSFW_BLUR_CONTENT_TYPE,
-    type GeneratedGalleryPreview,
-    generateHeightChartImageWithContainer,
-    generateMediaPreviewWithContainer,
-    generateNsfwBlurImage,
-    mediaPreviewContainerIndex,
-    PreviewValidationError,
-} from '../../lib/media/previewGeneration'
-import {
-    isProfileImageDataUrlTooLarge,
-    normalizeProfileImagePayload,
-    PROFILE_IMAGE_MAX_JSON_REQUEST_BYTES,
-    PROFILE_IMAGE_MAX_MULTIPART_REQUEST_BYTES,
-} from '../../lib/media/profileImage'
-import {deleteR2Objects} from '../../lib/media/r2Delete'
-import {retainThumbnailOriginal, thumbnailOriginalObjectKey} from '../../lib/media/thumbnailSources'
+} from '@myoc/server/heightChart'
 import {
     characterFolderImageObjectKey,
     characterFolderImageUrl,
@@ -64,8 +17,56 @@ import {
     characterProfileImageObjectKey,
     characterProfileImageUrl,
     isAnimatedImageContentType,
-} from '../../lib/media/url'
-import type {Bindings} from '../../types/bindings'
+} from '@myoc/server/media'
+import type {Context} from 'hono'
+import {Hono} from 'hono'
+import {z} from 'zod'
+import {type CurrentUser, toSqlTimestamp} from '../session'
+import type {Bindings} from './apiBindings'
+import {getCurrentUser} from './apiSession'
+import {REVOCABLE_MEDIA_CACHE_CONTROL} from './cacheControl'
+import {
+    GALLERY_CHUNK_SIZE,
+    GALLERY_IMAGE_MAX_BYTES,
+    GALLERY_MAX_IMAGES_PER_ROW,
+    GALLERY_MAX_MEDIA_PER_CHARACTER,
+    shouldForceGalleryRowFullWidth,
+} from './gallery'
+import {createImageReviewQueueStatement} from './imageApprovals'
+import {type GalleryImageMetadata, readGalleryImageMetadata} from './imageMetadata'
+import {type CompletedGalleryJobSource, createGalleryImageUploadJob, ImageUploadQuotaError} from './imageUploadJobs'
+import {jsonResponse} from './jsonResponse'
+import {tagPngWithSrgbFixedLength} from './pngColorSpace'
+import {
+    GALLERY_NSFW_BLUR_CONTENT_TYPE,
+    type GeneratedGalleryPreview,
+    generateHeightChartImageWithContainer,
+    generateMediaPreviewWithContainer,
+    generateNsfwBlurImage,
+    mediaPreviewContainerIndex,
+    PreviewValidationError,
+} from './previewGeneration'
+import {
+    isProfileImageDataUrlTooLarge,
+    normalizeProfileImagePayload,
+    PROFILE_IMAGE_MAX_JSON_REQUEST_BYTES,
+    PROFILE_IMAGE_MAX_MULTIPART_REQUEST_BYTES,
+} from './profileImage'
+import {deleteR2Objects} from './r2Delete'
+import {readFormDataUpTo, readJsonUpTo, STANDARD_JSON_REQUEST_MAX_BYTES} from './requestBody'
+import {
+    CharacterFolderSchema,
+    CharacterHeightChartSchema,
+    ChunkedUploadSchema,
+    ErrorResponseSchema,
+    GalleryLayoutResponseSchema,
+    OkResponseSchema,
+    PublicCharacterSchema,
+    PublicMediaSchema,
+    R2UploadedPartSchema,
+    responseSchema,
+} from './responseSchemas'
+import {retainThumbnailOriginal, thumbnailOriginalObjectKey} from './thumbnailSources'
 
 type CharacterRouteContext = Context<{Bindings: Bindings}>
 
