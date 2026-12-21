@@ -1,6 +1,7 @@
 /// <reference types="@cloudflare/vitest-plugin/types" />
 
 import {env, withEnv} from 'cloudflare:workers'
+import {NON_HTML_CONTENT_SECURITY_POLICY} from '@myoc/server/securityHeaders'
 import {expect, it} from 'vitest'
 import {handleApiRequest} from './mountedApi'
 
@@ -18,6 +19,7 @@ it('rejects unauthenticated character API requests served by the SvelteKit Worke
         )
 
         expect(response.status).toBe(401)
+        expect(response.headers.get('content-security-policy')).toBe(NON_HTML_CONTENT_SECURITY_POLICY)
         expect(await response.json()).toEqual({error: 'Authentication required'})
     })
 })
