@@ -1970,6 +1970,66 @@ describe('character settings save', () => {
         expect(callsFor(harness, 'PUT', '/api/characters/c1/gallery')).toHaveLength(0)
         expect(toastTexts(harness)).not.toContain('Character settings saved.')
     })
+
+    it('re-enables the save button when a replacement editor binds the reused controls', async () => {
+        const harness = placedHarness([mediaItem('m1')])
+        let settlePatch: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'PATCH',
+            '/api/characters/c1',
+            () =>
+                new Promise((resolve) => {
+                    settlePatch = resolve
+                }),
+        )
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+
+        dispatch(harness, byId(harness, 'character-settings-form'), 'submit')
+        await flush()
+        expect(byId(harness, 'save-character-settings').hasAttribute('disabled')).toBe(true)
+
+        dispose?.()
+        dispose = null
+        dispose = initCharacterSettings(baseOptions())
+
+        expect(byId(harness, 'save-character-settings').hasAttribute('disabled')).toBe(false)
+
+        // The old save settles into the disposed controller and stays silent.
+        settlePatch?.(jsonResponse({character: {name: 'Razin', description: ''}}))
+        await flush()
+
+        expect(toastTexts(harness)).not.toContain('Character settings saved.')
+        expect(byId(harness, 'save-character-settings').hasAttribute('disabled')).toBe(false)
+    })
+
+    it('keeps the save button disabled when a replacement mount has validation errors', async () => {
+        const harness = placedHarness([mediaItem('m1')])
+        let settlePatch: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'PATCH',
+            '/api/characters/c1',
+            () =>
+                new Promise((resolve) => {
+                    settlePatch = resolve
+                }),
+        )
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+
+        dispatch(harness, byId(harness, 'character-settings-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // Reuse the same controls with unplaced media: validation keeps the button disabled.
+        dispose = initCharacterSettings(baseOptions({media: [mediaItem('m1')], galleryTabs: [tab('t1', 'A', [{mediaIds: []}])]}))
+
+        expect(byId(harness, 'save-character-settings').hasAttribute('disabled')).toBe(true)
+        expect(byId(harness, 'save-character-settings').classList.contains('loading')).toBe(false)
+        settlePatch?.(jsonResponse({character: {name: 'Razin', description: ''}}))
+        await flush()
+    })
 })
 
 describe('character deletion', () => {

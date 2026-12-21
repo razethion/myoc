@@ -2067,7 +2067,7 @@ export function initCharacterSettings(initialData) {
         } catch (error) {
             showAlert(/** @type {Error} */ (error).message, false)
         } finally {
-            setLoading(saveCharacterSettingsButton, false, 'Saving...')
+            if (!disposed) setLoading(saveCharacterSettingsButton, false, 'Saving...')
         }
     })
 
@@ -2131,6 +2131,12 @@ export function initCharacterSettings(initialData) {
         activeTagId = defaultTabId
     }
 
+    // A replacement controller that binds reused controls (same-character
+    // revalidation) must not inherit a save-left-loading button. Clear the
+    // loading state before renderGallery() applies this mount's validation.
+    if (saveCharacterSettingsButton.classList.contains('loading')) {
+        setLoading(saveCharacterSettingsButton, false, 'Saving...')
+    }
     renderGallery()
     updateDeleteButtonState()
     return () => {
