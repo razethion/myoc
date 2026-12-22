@@ -2161,7 +2161,7 @@ describe('edit media dialog', () => {
         expect(toastTexts(harness)).toContain('Finalizing replacement upload failed: Media is busy')
     })
 
-    it('keeps a disposed replacement save from rewriting the reused gallery', async () => {
+    it('hands a replacement committed between disposal and remount to the successor', async () => {
         const harness = placedHarness([mediaItem('m1')])
         let settleComplete: ((value: unknown) => void) | undefined
         onFetch(
@@ -2188,7 +2188,10 @@ describe('edit media dialog', () => {
         settleComplete?.(jsonResponse({media: mediaItem('m1', {sfwArtist: 'Replaced'})}))
         await flush()
 
-        expect(poolItems(harness)).toHaveLength(0)
+        // The committed record is adopted through the bridge (this pass listed no
+        // media, so it lands unplaced); the dead controller touched nothing else.
+        expect(poolItems(harness)).toHaveLength(1)
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Replaced')
         expect(toastTexts(harness)).toEqual([])
     })
 

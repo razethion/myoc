@@ -1300,9 +1300,20 @@ export function initCharacterSettings(initialData) {
             }
             return true
         })
+        let updatedExisting = false
         for (const media of mine) {
-            if (!mediaLibrary.has(media.id) && !bridge.deleted.has(media.id)) addUploadedMedia(media)
+            if (bridge.deleted.has(media.id)) continue
+            if (mediaLibrary.has(media.id)) {
+                // A replacement committed while the previous controller owned the
+                // page: adopt the committed record so the next edit of this item
+                // sends the current media revision instead of a stale one.
+                mediaLibrary.set(media.id, media)
+                updatedExisting = true
+                continue
+            }
+            addUploadedMedia(media)
         }
+        if (updatedExisting) renderGallery()
     }
 
     /**
@@ -2092,7 +2103,15 @@ export function initCharacterSettings(initialData) {
                 }
                 throw error
             }
-            if (disposed) return
+            if (disposed) {
+                // The replacement was committed; hand the new record to the
+                // controller that owns the page next. Dropping it would leave a
+                // stale media revision there and a false conflict on its next edit.
+                const bridge = lateMediaBridge()
+                bridge.queue.push({characterId: character.id, media: result.media})
+                if (bridge.flush) bridge.flush()
+                return
+            }
             mediaLibrary.set(result.media.id, result.media)
             editImageArtistModal.close()
             renderGallery()
