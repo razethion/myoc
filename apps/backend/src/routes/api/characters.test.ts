@@ -7844,6 +7844,180 @@ describe('character media uploads', () => {
         })
     })
 
+    it('rejects a replacement whose media changed between the completion check and its commit', async () => {
+        const sessionToken = 'session-token'
+        const mediaBucket = createMockR2Bucket()
+        const character = createCharacterRecord()
+        const media = createMediaRecord({character_id: character.id})
+        await seedCurrentUser(sessionToken)
+        await seedCharacterRecord(character)
+        await seedMediaRecord(media)
+        const csrfToken = await createCsrfToken(sessionToken)
+
+        const initResponse = await initExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                uploads: [{rating: 'sfw', contentType: 'image/png'}],
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        const initBody = (await initResponse.json()) as ChunkedSfwInitBody
+        const pngFile = createPngFile(640, 480)
+        const partResponse = await putChunkedMediaPart(
+            character.id,
+            media.id,
+            'sfw',
+            initBody.uploads.sfw.uploadId,
+            1,
+            initBody.uploads.sfw.imageKey,
+            pngFile,
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        const uploadedPart = (await partResponse.json()) as R2UploadedPart
+
+        // A concurrent completion commits newer variant keys after this session's
+        // initial check; the conditional commit must turn this one into a no-op.
+        const putMock = (mediaBucket as unknown as {put: ReturnType<typeof vi.fn>}).put
+        const originalPut = putMock.getMockImplementation() as (...args: unknown[]) => Promise<unknown>
+        let intervened = false
+        putMock.mockImplementation(async (...args: unknown[]) => {
+            if (!intervened) {
+                intervened = true
+                await db.batch([db.prepare('UPDATE character_media SET sfw_image_key = ? WHERE id = ?').bind('intervening-key', media.id)])
+            }
+            return originalPut(...args)
+        })
+
+        const response = await completeExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                sfwArtist: 'Too Late Artist',
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key]),
+                sfwUpload: {
+                    uploadId: initBody.uploads.sfw.uploadId,
+                    imageKey: initBody.uploads.sfw.imageKey,
+                    contentType: 'image/png',
+                    parts: [uploadedPart],
+                },
+                sfwPreview: createPreviewPayload(640, 480),
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        expect(intervened).toBe(true)
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({
+            error: 'The image changed while you were uploading. Reload and try again.',
+        })
+        expect(
+            await queryOne<{sfw_image_key: string; sfw_artist: string}>(
+                'SELECT sfw_image_key, sfw_artist FROM character_media WHERE id = ?',
+                [media.id],
+                db,
+            ),
+        ).toEqual({sfw_image_key: 'intervening-key', sfw_artist: media.sfw_artist})
+        // The staged objects are released, and the keys the winner now owns are not deleted.
+        expect(mediaBucket.delete).toHaveBeenCalled()
+        expect(mediaBucket.delete).not.toHaveBeenCalledWith('characters/current-user/character-id/media/media-id/sfw/sfw-image-key.png')
+        expect(mediaBucket.delete).not.toHaveBeenCalledWith(
+            'characters/current-user/character-id/media/media-id/sfw/preview/sfw-preview-key.webp',
+        )
+    })
+
+    it('reports a storage failure while replacing media and keeps the stored record', async () => {
+        const sessionToken = 'session-token'
+        const mediaBucket = createMockR2Bucket()
+        const character = createCharacterRecord()
+        const media = createMediaRecord({character_id: character.id})
+        await seedCurrentUser(sessionToken)
+        await seedCharacterRecord(character)
+        await seedMediaRecord(media)
+        const csrfToken = await createCsrfToken(sessionToken)
+
+        const initResponse = await initExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                uploads: [{rating: 'sfw', contentType: 'image/png'}],
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        const initBody = (await initResponse.json()) as ChunkedSfwInitBody
+        const pngFile = createPngFile(640, 480)
+        const partResponse = await putChunkedMediaPart(
+            character.id,
+            media.id,
+            'sfw',
+            initBody.uploads.sfw.uploadId,
+            1,
+            initBody.uploads.sfw.imageKey,
+            pngFile,
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        const uploadedPart = (await partResponse.json()) as R2UploadedPart
+
+        ;(mediaBucket as unknown as {put: ReturnType<typeof vi.fn>}).put = vi.fn(async () => {
+            throw new Error('Object storage unavailable')
+        })
+
+        const response = await completeExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                sfwArtist: 'New SFW Artist',
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key]),
+                sfwUpload: {
+                    uploadId: initBody.uploads.sfw.uploadId,
+                    imageKey: initBody.uploads.sfw.imageKey,
+                    contentType: 'image/png',
+                    parts: [uploadedPart],
+                },
+                sfwPreview: createPreviewPayload(640, 480),
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+
+        expect(response.status).toBe(500)
+        expect(((await response.json()) as {error: string}).error).toMatch(
+            /^Media upload could not be completed\. Try again, or contact support with reference /,
+        )
+        expect(await queryOne<{sfw_image_key: string}>('SELECT sfw_image_key FROM character_media WHERE id = ?', [media.id], db)).toEqual({
+            sfw_image_key: media.sfw_image_key,
+        })
+    })
+
     it('updates an artist without reopening an approved image review', async () => {
         const sessionToken = 'session-token'
         const character = createCharacterRecord()

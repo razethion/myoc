@@ -222,6 +222,7 @@ class ChunkedUploadInitError extends Error {
 
 class GalleryUploadValidationError extends Error {}
 class GalleryMediaCapacityError extends Error {}
+class StaleMediaCompletionError extends Error {}
 
 type JsonProfileImage = {
     data: string
@@ -2033,10 +2034,13 @@ characterRoutes.post('/:id/media/:mediaId/chunked/complete', async (c) => {
         await updateCharacterMediaRecord(c.env.DB, nextMedia, {
             sfwWasModified,
             nsfwWasModified,
+            // Commit only while the variant keys are still the ones this session
+            // was checked against; a concurrent winner makes this update a no-op.
+            expectedKeys: mediaCompletionExpectedKeys(complete.body.expectedMediaRevision, media),
         })
     } catch (error) {
         await deleteR2Objects(c.env.MEDIA_BUCKET, uploadedKeys)
-        return mediaCompletionErrorResponse(c, error, referenceId)
+        return mediaCompletionError(c, error, referenceId)
     }
 
     await deleteR2Objects(c.env.MEDIA_BUCKET, deletedKeys)
@@ -2375,8 +2379,10 @@ async function updateCharacterMediaRecord(
     options: {
         sfwWasModified: boolean
         nsfwWasModified: boolean
+        expectedKeys?: [string | null, string | null]
     },
 ): Promise<void> {
+    const conditionalKeys = options.expectedKeys
     const updateStatement = db
         .prepare(
             `UPDATE character_media
@@ -2416,7 +2422,7 @@ async function updateCharacterMediaRecord(
              updated_at            = ?
          WHERE id = ?
            AND character_id = ?
-           AND user_id = ?`,
+           AND user_id = ?${conditionalKeys ? '\n           AND sfw_image_key IS ?\n           AND nsfw_image_key IS ?' : ''}`,
         )
         .bind(
             media.sfw_image_key,
@@ -2456,6 +2462,7 @@ async function updateCharacterMediaRecord(
             media.id,
             media.character_id,
             media.user_id,
+            ...(conditionalKeys ?? []),
         )
     const statements = [updateStatement]
 
@@ -2463,7 +2470,13 @@ async function updateCharacterMediaRecord(
         statements.push(createImageReviewQueueStatement(db, media.id, media.updated_at))
     }
 
-    await db.batch(statements)
+    const results = await db.batch(statements)
+    if (conditionalKeys && (results as [D1Result, ...D1Result[]])[0].meta.changes === 0) {
+        // A concurrent completion committed newer variant keys after this
+        // session's check; this update matched nothing and must not delete
+        // the keys its successor already owns.
+        throw new StaleMediaCompletionError()
+    }
 }
 
 function toPublicFolder(baseUrl: string, folder: CharacterFolderRecord) {
@@ -2641,6 +2654,27 @@ function parseChunkedUploadPair(
     return {sfwUpload, nsfwUpload}
 }
 
+const STALE_MEDIA_COMPLETION_MESSAGE = 'The image changed while you were uploading. Reload and try again.'
+
+/**
+ * When the client bound its completion to a media revision, the commit must
+ * re-check the variant keys the session was validated against; a concurrent
+ * winner makes this session's update a no-op instead of a silent overwrite.
+ */
+function mediaCompletionExpectedKeys(
+    expectedMediaRevision: unknown,
+    media: CharacterMediaRecord,
+): [string | null, string | null] | undefined {
+    return typeof expectedMediaRevision === 'string' ? [media.sfw_image_key, media.nsfw_image_key] : undefined
+}
+
+function mediaCompletionError(c: CharacterRouteContext, error: unknown, referenceId: string): Response {
+    if (error instanceof StaleMediaCompletionError) {
+        return jsonResponse(c, ErrorResponseSchema, {error: STALE_MEDIA_COMPLETION_MESSAGE}, 409)
+    }
+    return mediaCompletionErrorResponse(c, error, referenceId)
+}
+
 function mediaCompletionRevision(media: CharacterMediaRecord): string {
     return JSON.stringify([media.sfw_image_key, media.nsfw_image_key])
 }
@@ -2659,7 +2693,7 @@ function staleChunkedMediaCompletion(
         return {error: 'expectedMediaRevision is invalid', status: 400}
     }
     if (expectedMediaRevision !== currentRevision) {
-        return {error: 'The image changed while you were uploading. Reload and try again.', status: 409}
+        return {error: STALE_MEDIA_COMPLETION_MESSAGE, status: 409}
     }
     return null
 }
