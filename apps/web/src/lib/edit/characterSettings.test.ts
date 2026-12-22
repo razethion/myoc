@@ -623,8 +623,9 @@ describe('rendering', () => {
 
         expect(mediaInRow(harness, 0)).toEqual([])
         expect(byId(harness, 'active-gallery-tag-title').textContent).toBe('Default')
-        // Single-image rows get the forced layout: the first by position, the last by its stored flag.
-        expect(dropzones(harness)[0]?.className).toContain('row-force-full-width')
+        // The ghost reference is dropped at mount, leaving the first row empty and not
+        // force-width; the last row keeps the forced layout from its stored flag.
+        expect(dropzones(harness)[0]?.className).not.toContain('row-force-full-width')
         expect(dropzones(harness)[1]?.className).toContain('row-force-full-width')
         // Switch to the tab without rows to see the auto-created empty row.
         dispatch(harness, required(tabButtons(harness)[1], 'element'), 'click')
@@ -3142,6 +3143,8 @@ describe('late gallery media', () => {
 
     it('adopts late media only once when the replacement already includes it', async () => {
         const harness = start()
+        // The page and its Upload Center stay mounted; only the editor revalidates.
+        harness.window.myocUploadCenter = {track: vi.fn()}
         routeChunkedUpload(harness)
         let heldChunk: FakeXhrInstance | undefined
         harness.queueXhr((xhr) => {
@@ -3157,10 +3160,32 @@ describe('late gallery media', () => {
         dispose = null
         required(heldChunk, 'held chunk').onload?.()
         await settle(harness)
+        expect(callsFor(harness, 'POST', '/media/chunked/complete')).toHaveLength(1)
 
         dispose = initCharacterSettings(baseOptions({media: [mediaItem('m9')], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m9']}])]}))
 
+        // The queued late result must not place the snapshot's media a second time.
         expect(mediaInRow(harness, 0)).toEqual(['m9'])
+    })
+
+    it('drops layout references the server pass has no media for', async () => {
+        const harness = start({
+            media: [mediaItem('m1')],
+            galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1', 'gone']}])],
+        })
+
+        expect(mediaInRow(harness, 0)).toEqual(['m1'])
+        expect(poolItems(harness)).toHaveLength(1)
+
+        // The gallery save the server receives references only known media.
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {description: '', name: 'Raz'}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        dispatch(harness, byId(harness, 'character-settings-form'), 'submit')
+        await settle(harness)
+
+        const body = JSON.stringify(lastBody(harness, 'PUT', '/api/characters/c1/gallery'))
+        expect(body).toContain('m1')
+        expect(body).not.toContain('gone')
     })
 
     it('does not re-add media deleted before the old upload result arrives', async () => {

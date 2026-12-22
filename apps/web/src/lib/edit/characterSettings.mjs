@@ -2328,6 +2328,19 @@ export function initCharacterSettings(initialData) {
     lateBridge.onDeleted = reconcileDeletedGalleryMedia
     reconcileDeletedGalleryMedia()
     flushLateGalleryMedia()
+    // Drop layout references whose media row is absent from this server pass:
+    // concurrent reads can list a placement for a row deleted in another tab,
+    // and saving such a layout is rejected until the page reloads.
+    const unknownLayoutMediaIds = new Set()
+    tagLayouts.forEach((layout) => {
+        ensureLayoutRows(layout)
+        layout.rows.forEach((row) => {
+            row.mediaIds.forEach((mediaId) => {
+                if (!mediaLibrary.has(mediaId)) unknownLayoutMediaIds.add(mediaId)
+            })
+        })
+    })
+    unknownLayoutMediaIds.forEach((mediaId) => removeMediaFromLayouts(mediaId))
     renderGallery()
     updateDeleteButtonState()
     return () => {
