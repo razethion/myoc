@@ -152,8 +152,9 @@ export async function getCharacterSettingsPageData(
     // Read the media rows and the gallery layout in one D1 batch. Separate
     // awaits let another tab's commit land between the reads, which listed a
     // placement without its media row (every gallery save was then rejected) or
-    // hid a media row behind a placement the page would drop. A batch is one
-    // request with one snapshot, so media and placements here always agree.
+    // hid a media row behind a placement the page would drop. D1 runs batch
+    // statements in order in one SQLite transaction, so all three reads share
+    // one snapshot and media and placements here always agree.
     const [mediaResult, tabResult, rowResult] = (await db.batch([
         profileMediaStatement(db, userId, characterId),
         ...profileGalleryTabsStatements(db, userId, characterId),
