@@ -3104,6 +3104,16 @@ describe('late gallery media', () => {
 
         expect(mediaInRow(harness, 0)).toEqual([])
         expect(poolItems(harness)).toHaveLength(0)
+
+        // The successor's gallery save still succeeds, and the layout the server
+        // receives references nothing — not the deleted record the late result carried.
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {description: '', name: 'Raz'}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        dispatch(harness, byId(harness, 'character-settings-form'), 'submit')
+        await settle(harness)
+
+        expect(toastTexts(harness)).toContain('Character settings saved.')
+        expect(JSON.stringify(lastBody(harness, 'PUT', '/api/characters/c1/gallery'))).not.toContain('m9')
     })
 })
 
