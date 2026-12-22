@@ -7778,6 +7778,55 @@ describe('character media uploads', () => {
         ).toEqual({sfw_image_key: media.sfw_image_key, nsfw_image_key: null})
     })
 
+    describe('GET /characters/:id/media/:mediaId/revision', () => {
+        it('returns the current media revision tuple to the owner', async () => {
+            const sessionToken = 'session-token'
+            const character = createCharacterRecord()
+            const media = createMediaRecord({character_id: character.id})
+            await seedCurrentUser(sessionToken)
+            await seedCharacterRecord(character)
+            await seedMediaRecord(media)
+
+            const response = await testApi.request(
+                `https://example.com/characters/${character.id}/media/${media.id}/revision`,
+                {headers: createRequestHeaders(undefined, {sessionToken}, false)},
+                requestEnv(db),
+                testExecutionContext,
+            )
+
+            expect(response.status).toBe(200)
+            expect(response.headers.get('cache-control')).toBe('private, no-store')
+            expect(await response.json()).toEqual({
+                revision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]),
+            })
+        })
+
+        it('requires a session and an owned media row', async () => {
+            const sessionToken = 'session-token'
+            const character = createCharacterRecord()
+            const media = createMediaRecord({character_id: character.id})
+            await seedCurrentUser(sessionToken)
+            await seedCharacterRecord(character)
+            await seedMediaRecord(media)
+
+            const anonymous = await testApi.request(
+                `https://example.com/characters/${character.id}/media/${media.id}/revision`,
+                {},
+                requestEnv(db),
+                testExecutionContext,
+            )
+            expect(anonymous.status).toBe(401)
+
+            const missing = await testApi.request(
+                `https://example.com/characters/${character.id}/media/missing-media/revision`,
+                {headers: createRequestHeaders(undefined, {sessionToken}, false)},
+                requestEnv(db),
+                testExecutionContext,
+            )
+            expect(missing.status).toBe(404)
+        })
+    })
+
     it('rejects a replacement completion initiated against a superseded media revision', async () => {
         const sessionToken = 'session-token'
         const csrfToken = await createCsrfToken(sessionToken)

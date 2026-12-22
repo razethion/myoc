@@ -2461,15 +2461,18 @@ describe('character settings save', () => {
             },
         }
         let settleUpload: ((value: unknown) => void) | undefined
-        onFetch(
-            harness,
-            'POST',
-            '/api/image-uploads',
-            () =>
-                new Promise((resolve) => {
-                    settleUpload = resolve
-                }),
-        )
+        const pending = () =>
+            new Promise((resolve) => {
+                settleUpload = resolve
+            })
+        // Routes match first-registered, so a second upload re-arms the route
+        // instead of registering one that no request would reach.
+        const route = harness.fetchMock.routes.find((entry) => entry.method === 'POST' && entry.url === '/api/image-uploads')
+        if (route) {
+            route.response = pending
+        } else {
+            onFetch(harness, 'POST', '/api/image-uploads', pending)
+        }
         dispatch(harness, byId(harness, 'character-settings-form'), 'submit')
         await flush()
         return (response: unknown) => settleUpload?.(response)
@@ -2554,11 +2557,34 @@ describe('character settings save', () => {
             'https://cdn.test/p2.png?v=',
         )
 
-        // A later ready callback with a live successor updates the preview at once.
-        options.onReady({url: 'https://cdn.test/p3.png', key: 'profile-3'})
+        // The successor's own portrait job updates the preview through the live path.
+        const settleSecond = await startPendingProfileUpload(harness)
+        settleSecond(jsonResponse({jobId: 'j2'}))
+        await flush()
+        required(harness.trackOptions, 'second track options').onReady({url: 'https://cdn.test/p3.png', key: 'profile-3'})
         expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
             'https://cdn.test/p3.png?v=',
         )
+    })
+
+    it('skips a late portrait whose ready notification was superseded by a newer commit', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // The successor's server pass loaded a portrait that committed after the
+        // pending job: its key is no longer the one that job replaced.
+        dispose = initCharacterSettings(
+            baseOptions({character: {id: 'c1', userId: 'u1', name: 'Raz', profileImageKey: 'profile-2', description: ''}}),
+        )
+        required(harness.trackOptions, 'track options').onReady({url: 'https://cdn.test/stale.png', key: 'profile-1'})
+
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toBe('/profile.webp')
     })
 
     it('reports nothing when the details save fails after disposal', async () => {
@@ -3163,7 +3189,124 @@ describe('late gallery media', () => {
         // recreated, and the tuple check matches — but this page already
         // committed a save that replaced the response's own revision, so the
         // delayed record is an ancestor of local state and must not be adopted.
+        onFetch(harness, 'GET', '/api/characters/c1/media/m1/revision', () =>
+            jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'Old'}))}),
+        )
         settleFirst?.(jsonResponse({media: mediaItem('m1', {sfwArtist: 'Replaced'})}))
+        await settle(harness)
+        // The server no longer holds the delayed record's revision: it is the
+        // ancestor the local history described, so the page keeps its own save.
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Old')
+    })
+
+    async function lateResponseAfterCreditsRoundTrip(): Promise<{harness: Harness; settleLate: (artist: string) => void}> {
+        const harness = placedHarness([mediaItem('m1', {sfwArtist: 'Old'})])
+        // The page and its Upload Center stay mounted; only the editor revalidates.
+        harness.window.myocUploadCenter = {track: vi.fn()}
+        let settleFirst: ((value: unknown) => void) | undefined
+        const completes = [
+            () =>
+                new Promise((resolve) => {
+                    settleFirst = resolve
+                }),
+            () => jsonResponse({media: mediaItem('m1', {sfwArtist: 'Old'})}),
+            () => jsonResponse({media: mediaItem('m1', {sfwArtist: 'Now'})}),
+        ]
+        onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/complete', () =>
+            required(completes.shift() ?? completes[2], 'completion response')(),
+        )
+
+        // The predecessor saves replacement credits for m1; the commit lands
+        // while the response is still pending.
+        openEditModal(harness)
+        fieldById(harness, 'edit-gallery-image-sfw-artist').value = 'Replaced'
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // The successor's server pass includes the pending save's commit.
+        dispose = initCharacterSettings(
+            baseOptions({media: [mediaItem('m1', {sfwArtist: 'Replaced'})], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])]}),
+        )
+        // The owner restores m1's original credits, recreating the revision
+        // tuple the pending response was based on.
+        openEditModal(harness)
+        fieldById(harness, 'edit-gallery-image-sfw-artist').value = 'Old'
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await settle(harness)
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Old')
+
+        return {harness, settleLate: (artist: string) => settleFirst?.(jsonResponse({media: mediaItem('m1', {sfwArtist: artist})}))}
+    }
+
+    it('adopts a late response the server confirms as the current revision', async () => {
+        const {harness, settleLate} = await lateResponseAfterCreditsRoundTrip()
+        // The delayed save was the newest commit after all: a later save made
+        // the same credits transition again, and the local history cannot tell
+        // the two commits apart. The server can.
+        onFetch(harness, 'GET', '/api/characters/c1/media/m1/revision', () =>
+            jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'Replaced'}))}),
+        )
+        settleLate('Replaced')
+        await settle(harness)
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Replaced')
+    })
+
+    it('keeps its own record when the revision re-check fails', async () => {
+        const {harness, settleLate} = await lateResponseAfterCreditsRoundTrip()
+        onFetch(harness, 'GET', '/api/characters/c1/media/m1/revision', () => jsonResponse({error: 'nope'}, {ok: false, status: 500}))
+        settleLate('Replaced')
+        await settle(harness)
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Old')
+    })
+
+    it('discards a revision re-check whose local record changed while it was in flight', async () => {
+        const {harness, settleLate} = await lateResponseAfterCreditsRoundTrip()
+        let resolveRecheck: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'GET',
+            '/api/characters/c1/media/m1/revision',
+            () =>
+                new Promise((resolve) => {
+                    resolveRecheck = resolve
+                }),
+        )
+        settleLate('Replaced')
+        await settle(harness)
+        // The owner saves again while the re-check is pending; the re-check's
+        // answer belongs to a record the page no longer holds.
+        openEditModal(harness)
+        fieldById(harness, 'edit-gallery-image-sfw-artist').value = 'Now'
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await settle(harness)
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Now')
+        resolveRecheck?.(jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'Replaced'}))}))
+        await settle(harness)
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Now')
+    })
+
+    it('discards a revision re-check that lands after the editor remounted', async () => {
+        const {harness, settleLate} = await lateResponseAfterCreditsRoundTrip()
+        let resolveRecheck: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'GET',
+            '/api/characters/c1/media/m1/revision',
+            () =>
+                new Promise((resolve) => {
+                    resolveRecheck = resolve
+                }),
+        )
+        settleLate('Replaced')
+        await settle(harness)
+        dispose?.()
+        dispose = null
+        dispose = initCharacterSettings(
+            baseOptions({media: [mediaItem('m1', {sfwArtist: 'Old'})], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])]}),
+        )
+        resolveRecheck?.(jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'Replaced'}))}))
         await settle(harness)
         expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Old')
     })

@@ -108,7 +108,7 @@ function mediaRevisionJson(media) {
  */
 
 /**
- * @typedef {{characterId: string, key: string, url: string}} LateProfileImageEntry
+ * @typedef {{characterId: string, key: string, url: string, basedOn: string | null}} LateProfileImageEntry
  */
 
 /**
@@ -1315,6 +1315,12 @@ export function initCharacterSettings(initialData) {
         // editor's preview must show the committed image, not the old one.
         bridge.profiles = bridge.profiles.filter((profile) => {
             if (profile.characterId !== character.id) return true
+            // A ready notification carries that job's completion-time portrait,
+            // not necessarily the character's current one: apply it only while
+            // this page still holds the exact portrait key that job replaced.
+            // A newer committed portrait (or this page's own newer save) has a
+            // different key, so the late notification is stale and stays skipped.
+            if (character.profileImageKey !== profile.basedOn) return true
             character.profileImageKey = profile.key
             characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
             return false
@@ -1348,19 +1354,56 @@ export function initCharacterSettings(initialData) {
                 // ancestor of the local save and adopting it would roll the
                 // page back. Skip it; the page already holds newer state.
                 const entryRevision = mediaRevisionJson(entry.media)
-                if (
-                    entry.basedOn !== null &&
-                    mediaRevisionJson(current) === entry.basedOn &&
-                    !bridge.superseded.some((s) => s.mediaId === entry.media.id && s.revision === entryRevision)
-                ) {
-                    mediaLibrary.set(entry.media.id, entry.media)
-                    updatedExisting = true
+                if (entry.basedOn === null || mediaRevisionJson(current) !== entry.basedOn) {
+                    continue
                 }
+                if (bridge.superseded.some((s) => s.mediaId === entry.media.id && s.revision === entryRevision)) {
+                    // The local history says a save here replaced this record's
+                    // revision — but a credits round-trip recreates tuples, so
+                    // the delayed commit might be a newer commit that recreates
+                    // an older transition rather than the ancestor it resembles.
+                    // The server's current revision is the only witness; ask it.
+                    reconcileSupersededMedia(entry, current)
+                    continue
+                }
+                mediaLibrary.set(entry.media.id, entry.media)
+                updatedExisting = true
                 continue
             }
             addUploadedMedia(entry.media)
         }
         if (updatedExisting) renderGallery()
+    }
+
+    /**
+     * Reconcile a late replacement result that the local superseded history
+     * blocks: adopt it only when the server still holds exactly the revision
+     * that result produced, which proves it is the newest commit. Any other
+     * server state — or any local movement while the check was in flight —
+     * leaves the page's record alone, and the next revision-bound edit fails
+     * closed against the server.
+     *
+     * @param {LateGalleryMediaEntry} entry
+     * @param {SettingsMedia} live
+     */
+    async function reconcileSupersededMedia(entry, live) {
+        try {
+            const result = await apiFetch(
+                '/api/characters/' + encodeURIComponent(character.id) + '/media/' + encodeURIComponent(entry.media.id) + '/revision',
+                {requestLabel: 'Checking media version'},
+            )
+            if (disposed) return
+            // Object identity: a newer save, adoption, or deletion replaced the
+            // record this entry was reconciled against, so local state moved on.
+            if (mediaLibrary.get(entry.media.id) !== live) return
+            if (result.revision === mediaRevisionJson(entry.media)) {
+                mediaLibrary.set(entry.media.id, entry.media)
+                renderGallery()
+            }
+        } catch {
+            // A failed re-check keeps the page's record; it is at worst stale,
+            // and the next revision-bound edit conflicts instead of overwriting.
+        }
     }
 
     /**
@@ -2251,6 +2294,9 @@ export function initCharacterSettings(initialData) {
                     headers: {'idempotency-key': crypto.randomUUID()},
                     body: profileImageFormData,
                 })
+                // The key this job replaces; its completion overwrites the
+                // server's current portrait with this job's key.
+                const portraitKeyBefore = character.profileImageKey
                 uploadCenter()?.track(profileImageResult, {
                     label: character.name + ' profile image',
                     csrfToken,
@@ -2262,7 +2308,12 @@ export function initCharacterSettings(initialData) {
                             // shows the image the center reports finished.
                             if (result.url) {
                                 const bridge = lateMediaBridge()
-                                bridge.profiles.push({characterId: character.id, key: result.key, url: result.url})
+                                bridge.profiles.push({
+                                    characterId: character.id,
+                                    key: result.key,
+                                    url: result.url,
+                                    basedOn: portraitKeyBefore,
+                                })
                                 if (bridge.flush) bridge.flush()
                             }
                             return

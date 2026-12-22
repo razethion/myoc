@@ -90,6 +90,7 @@ const ChunkedUploadInitResponseSchema = responseSchema({
     }),
 })
 const MediaResponseSchema = responseSchema({media: PublicMediaSchema})
+const MediaRevisionResponseSchema = responseSchema({revision: z.string()})
 const QueuedMediaResponseSchema = responseSchema({
     job: z
         .object({
@@ -2164,6 +2165,23 @@ characterRoutes.put('/:id/gallery', async (c) => {
             tabs: parsed.tabs,
         },
     })
+})
+
+// A media version tuple is content, and content can recur, so a page that
+// cannot order a late job result against its own committed saves asks for the
+// server's current revision: the one witness that tells which commit is
+// authoritative. Ownership checks match the replacement routes'.
+characterRoutes.get('/:id/media/:mediaId/revision', async (c) => {
+    const owned = await requireOwnedCharacterMedia(c)
+
+    if (owned instanceof Response) {
+        return owned
+    }
+
+    // The revision is a freshness witness and per-user data: the reconcile
+    // must see the server's current state, never a cached one.
+    c.header('cache-control', 'private, no-store')
+    return jsonResponse(c, MediaRevisionResponseSchema, {revision: mediaCompletionRevision(owned.media)})
 })
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive cleanup paths. */
