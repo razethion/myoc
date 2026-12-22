@@ -1315,16 +1315,11 @@ export function initCharacterSettings(initialData) {
         // editor's preview must show the committed image, not the old one.
         bridge.profiles = bridge.profiles.filter((profile) => {
             if (profile.characterId !== character.id) return true
-            // A ready notification carries that job's completion-time portrait.
-            // The captured key is what the page held when the job started, and
-            // the jobs Worker commits the processed key without a key check, so
-            // the match below orders the notification only when nothing else
-            // committed in between; on a mismatch the server decides.
-            if (character.profileImageKey === profile.basedOn) {
-                character.profileImageKey = profile.key
-                characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
-                return false
-            }
+            // A ready notification carries that job's completion-time portrait,
+            // and the jobs Worker commits the processed key without a key
+            // check, so even a notification whose captured key matches this
+            // page can describe a portrait the server has since replaced. The
+            // server decides every handoff.
             reconcileSupersededPortrait(profile)
             return false
         })
@@ -1357,20 +1352,24 @@ export function initCharacterSettings(initialData) {
                 // ancestor of the local save and adopting it would roll the
                 // page back. Skip it; the page already holds newer state.
                 const entryRevision = mediaRevisionJson(entry.media)
-                if (entry.basedOn === null || mediaRevisionJson(current) !== entry.basedOn) {
+                if (entry.basedOn === null) continue
+                if (
+                    mediaRevisionJson(current) === entry.basedOn &&
+                    !bridge.superseded.some((s) => s.mediaId === entry.media.id && s.revision === entryRevision)
+                ) {
+                    mediaLibrary.set(entry.media.id, entry.media)
+                    updatedExisting = true
                     continue
                 }
-                if (bridge.superseded.some((s) => s.mediaId === entry.media.id && s.revision === entryRevision)) {
-                    // The local history says a save here replaced this record's
-                    // revision — but a credits round-trip recreates tuples, so
-                    // the delayed commit might be a newer commit that recreates
-                    // an older transition rather than the ancestor it resembles.
-                    // The server's current revision is the only witness; ask it.
-                    reconcileSupersededMedia(entry, current)
-                    continue
-                }
-                mediaLibrary.set(entry.media.id, entry.media)
-                updatedExisting = true
+                // Either the local history says a save here replaced this
+                // record's revision — but a credits round-trip recreates
+                // tuples, so the delayed commit might be a newer commit that
+                // recreates an older transition — or this record does not
+                // match the revision the entry replaced at all, which can
+                // mean this page is behind, mounted from a server pass that
+                // predates the commits in between. The server's current
+                // revision is the only witness; ask it.
+                reconcileSupersededMedia(entry, current)
                 continue
             }
             addUploadedMedia(entry.media)
@@ -1378,32 +1377,54 @@ export function initCharacterSettings(initialData) {
         if (updatedExisting) renderGallery()
     }
 
+    /** Sequence of the newest portrait freshness check this controller started. */
+    let portraitReconcileSeq = 0
+
     /**
-     * Reconcile a late portrait notification whose captured key no longer
-     * matches this page: adopt it only when the server holds exactly the key
-     * that notification carries, which proves it is the newest commit. Any
-     * other server state — or any local movement while the check was in
-     * flight — leaves the page's portrait alone.
+     * Reconcile a late portrait notification: adopt it only when the server
+     * holds exactly the key that notification carries, which proves it is the
+     * newest commit. Any other server state — or any local movement while the
+     * check was in flight — leaves the page's portrait alone. If this
+     * controller loses the page while the check is in flight, the
+     * notification is handed to the successor instead of being lost with it.
      *
      * @param {LateProfileImageEntry} profile
      */
     async function reconcileSupersededPortrait(profile) {
         const keyAtStart = character.profileImageKey
+        const seq = ++portraitReconcileSeq
+        /** @type {{key: string | null} | null} */
+        let result = null
         try {
-            const result = await apiFetch('/api/characters/' + encodeURIComponent(character.id) + '/portrait', {
+            result = await apiFetch('/api/characters/' + encodeURIComponent(character.id) + '/portrait', {
                 requestLabel: 'Checking portrait version',
             })
-            if (disposed) return
-            // A newer save or applied portrait moved the page on while the
-            // check was in flight; its answer no longer describes this page.
-            if (character.profileImageKey !== keyAtStart) return
-            if (result.key === profile.key) {
-                character.profileImageKey = profile.key
-                characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
-            }
         } catch {
+            result = null
+        }
+        if (disposed) {
+            // The page revalidated while this check was in flight: pass the
+            // notification on so the new controller runs its own freshness
+            // check against its own snapshot, instead of losing the commit.
+            const bridge = lateMediaBridge()
+            bridge.profiles.push(profile)
+            if (bridge.flush) bridge.flush()
+            return
+        }
+        // A newer notification for this page issued its own check after this
+        // one; only the newest check can describe the newest commit.
+        if (seq !== portraitReconcileSeq) return
+        if (!result) {
             // A failed re-check keeps the page's portrait; a reload shows the
             // server's state.
+            return
+        }
+        // A newer save or applied portrait moved the page on while the
+        // check was in flight; its answer no longer describes this page.
+        if (character.profileImageKey !== keyAtStart) return
+        if (result.key === profile.key) {
+            character.profileImageKey = profile.key
+            characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
         }
     }
 
@@ -1424,7 +1445,15 @@ export function initCharacterSettings(initialData) {
                 '/api/characters/' + encodeURIComponent(character.id) + '/media/' + encodeURIComponent(entry.media.id) + '/revision',
                 {requestLabel: 'Checking media version'},
             )
-            if (disposed) return
+            if (disposed) {
+                // The page revalidated while this check was in flight: pass
+                // the entry to the new controller so it can run its own
+                // freshness check against its own snapshot.
+                const bridge = lateMediaBridge()
+                bridge.queue.push(entry)
+                if (bridge.flush) bridge.flush()
+                return
+            }
             // Object identity: a newer save, adoption, or deletion replaced the
             // record this entry was reconciled against, so local state moved on.
             if (mediaLibrary.get(entry.media.id) !== live) return

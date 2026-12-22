@@ -2552,7 +2552,10 @@ describe('character settings save', () => {
         )
         bridge.profiles.push({characterId: 'other', key: 'profile-x', url: 'https://cdn.test/x.png'})
 
+        // The server still holds the queued portrait: the check confirms it.
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => jsonResponse({key: 'profile-2'}))
         dispose = initCharacterSettings(baseOptions())
+        await settle(harness)
         expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
             'https://cdn.test/p2.png?v=',
         )
@@ -2674,7 +2677,7 @@ describe('character settings save', () => {
         )
     })
 
-    it('discards a portrait re-check that lands after the editor remounted', async () => {
+    it('hands a portrait re-check that lands after the editor remounted to the successor', async () => {
         const harness = start()
         const settleUpload = await startPendingProfileUpload(harness)
         onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
@@ -2685,15 +2688,16 @@ describe('character settings save', () => {
         dispose?.()
         dispose = null
         let resolveRecheck: ((value: unknown) => void) | undefined
-        onFetch(
-            harness,
-            'GET',
-            '/api/characters/c1/portrait',
-            () =>
-                new Promise((resolve) => {
+        let recheckCalls = 0
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => {
+            recheckCalls += 1
+            if (recheckCalls === 1) {
+                return new Promise((resolve) => {
                     resolveRecheck = resolve
-                }),
-        )
+                })
+            }
+            return jsonResponse({key: 'profile-1'})
+        })
         const firstSuccessor = initCharacterSettings(
             baseOptions({character: {id: 'c1', userId: 'u1', name: 'Raz', profileImageKey: 'profile-2', description: ''}}),
         )
@@ -2703,10 +2707,69 @@ describe('character settings save', () => {
         dispose = initCharacterSettings(
             baseOptions({character: {id: 'c1', userId: 'u1', name: 'Raz', profileImageKey: 'profile-2', description: ''}}),
         )
+        // The first successor's check lands while it is already gone: the
+        // notification is handed to the new controller, which runs its own
+        // freshness check and adopts the confirmed portrait.
         resolveRecheck?.(jsonResponse({key: 'profile-1'}))
         await settle(harness)
 
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
+            'https://cdn.test/a.png?v=',
+        )
+    })
+
+    it('reconciles a matching late portrait against the server before applying it', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // The successor's server pass still shows the portrait the job
+        // replaced, so the captured key matches again — but the server has
+        // since committed a different portrait. The match is not proof.
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => jsonResponse({key: 'profile-9'}))
+        dispose = initCharacterSettings(baseOptions())
+        required(harness.trackOptions, 'track options').onReady({url: 'https://cdn.test/a.png', key: 'profile-1'})
+        await settle(harness)
+
         expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toBe('/profile.webp')
+    })
+
+    it('applies only the newest of two late portrait notifications', async () => {
+        const harness = start()
+        const settleFirstUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleFirstUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+        const firstOptions = required(harness.trackOptions, 'first track options')
+        const settleSecondUpload = await startPendingProfileUpload(harness)
+        settleSecondUpload(jsonResponse({jobId: 'j2'}))
+        await flush()
+        const secondOptions = required(harness.trackOptions, 'second track options')
+
+        dispose?.()
+        dispose = null
+        // Both jobs started while the page held the same portrait, so both
+        // captured it. Their checks run at once; only the newest job's answer
+        // may move the page on.
+        let recheckCalls = 0
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => {
+            recheckCalls += 1
+            return jsonResponse({key: recheckCalls === 1 ? 'profile-1' : 'profile-2'})
+        })
+        dispose = initCharacterSettings(baseOptions())
+        firstOptions.onReady({url: 'https://cdn.test/a.png', key: 'profile-1'})
+        secondOptions.onReady({url: 'https://cdn.test/b.png', key: 'profile-2'})
+        await settle(harness)
+
+        const src = (query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src
+        expect(src).toContain('https://cdn.test/b.png?v=')
+        expect(src).not.toContain('a.png')
     })
 
     it('reports nothing when the details save fails after disposal', async () => {
@@ -3409,18 +3472,19 @@ describe('late gallery media', () => {
         expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Now')
     })
 
-    it('discards a revision re-check that lands after the editor remounted', async () => {
+    it('hands a revision re-check that lands after the editor remounted to the successor', async () => {
         const {harness, settleLate} = await lateResponseAfterCreditsRoundTrip()
         let resolveRecheck: ((value: unknown) => void) | undefined
-        onFetch(
-            harness,
-            'GET',
-            '/api/characters/c1/media/m1/revision',
-            () =>
-                new Promise((resolve) => {
+        let recheckCalls = 0
+        onFetch(harness, 'GET', '/api/characters/c1/media/m1/revision', () => {
+            recheckCalls += 1
+            if (recheckCalls === 1) {
+                return new Promise((resolve) => {
                     resolveRecheck = resolve
-                }),
-        )
+                })
+            }
+            return jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'Replaced'}))})
+        })
         settleLate('Replaced')
         await settle(harness)
         dispose?.()
@@ -3428,9 +3492,54 @@ describe('late gallery media', () => {
         dispose = initCharacterSettings(
             baseOptions({media: [mediaItem('m1', {sfwArtist: 'Old'})], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])]}),
         )
+        // The first successor is gone when its check lands: the entry is
+        // handed to the new controller, which runs its own check and adopts
+        // the confirmed record.
         resolveRecheck?.(jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'Replaced'}))}))
         await settle(harness)
-        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Old')
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Replaced')
+    })
+
+    it("adopts a late replacement that postdates this page's record", async () => {
+        const harness = placedHarness([mediaItem('m1', {sfwArtist: 'Old'})])
+        harness.window.myocUploadCenter = {track: vi.fn()}
+        let settleDelayed: ((value: unknown) => void) | undefined
+        const completes = [
+            () => jsonResponse({media: mediaItem('m1', {sfwArtist: 'Mid'})}),
+            () =>
+                new Promise((resolve) => {
+                    settleDelayed = resolve
+                }),
+        ]
+        onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/complete', () => required(completes.shift(), 'completion response')())
+
+        // The owner saves twice: the first save is acknowledged, the second
+        // save's response is still pending when the page hands over.
+        openEditModal(harness)
+        fieldById(harness, 'edit-gallery-image-sfw-artist').value = 'Mid'
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await settle(harness)
+        openEditModal(harness)
+        fieldById(harness, 'edit-gallery-image-sfw-artist').value = 'New'
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // A revalidation whose server pass read the media before either
+        // commit mounts the page: its record predates the delayed response.
+        onFetch(harness, 'GET', '/api/characters/c1/media/m1/revision', () =>
+            jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'New'}))}),
+        )
+        dispose = initCharacterSettings(
+            baseOptions({media: [mediaItem('m1', {sfwArtist: 'Old'})], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])]}),
+        )
+        settleDelayed?.(jsonResponse({media: mediaItem('m1', {sfwArtist: 'New'})}))
+        await settle(harness)
+
+        // The local mismatch here means the page is behind, not ahead: the
+        // server confirms the delayed record as current, so it is adopted.
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('New')
     })
 
     it('binds an open edit draft to the revision it displayed', async () => {
