@@ -3113,6 +3113,7 @@ describe('late gallery media', () => {
         await settle(harness)
 
         expect(toastTexts(harness)).toContain('Character settings saved.')
+        expect(callsFor(harness, 'PUT', '/api/characters/c1/gallery')).toHaveLength(1)
         expect(JSON.stringify(lastBody(harness, 'PUT', '/api/characters/c1/gallery'))).not.toContain('m9')
     })
 })
