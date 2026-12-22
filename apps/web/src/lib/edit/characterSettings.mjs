@@ -100,7 +100,7 @@ function matchesSelector(target, selector) {
  */
 
 /**
- * @typedef {{queue: Array<LateGalleryMediaEntry>, flush: (() => void) | null}} LateGalleryMediaBridge
+ * @typedef {{queue: Array<LateGalleryMediaEntry>, flush: (() => void) | null, deleted: Set<string>}} LateGalleryMediaBridge
  */
 
 /**
@@ -109,12 +109,16 @@ function matchesSelector(target, selector) {
  * server requires every media item in a saved gallery layout, so a replacement
  * controller must learn about media its own snapshot missed.
  *
+ * It also remembers media ids whose deletion any controller confirmed, so a
+ * late result for removed media stays rejected across controller handoffs:
+ * the late result can outlive the controller that made the deletion.
+ *
  * @returns {LateGalleryMediaBridge}
  */
 function lateMediaBridge() {
     const w = /** @type {Window & {myocLateGalleryMedia?: LateGalleryMediaBridge}} */ (window)
     if (!w.myocLateGalleryMedia) {
-        w.myocLateGalleryMedia = {queue: [], flush: null}
+        w.myocLateGalleryMedia = {queue: [], flush: null, deleted: new Set()}
     }
     return w.myocLateGalleryMedia
 }
@@ -1269,14 +1273,6 @@ export function initCharacterSettings(initialData) {
     }
 
     /**
-     * Media ids whose deletion this controller confirmed with the server. A
-     * disposed controller's late upload result must not resurrect them.
-     *
-     * @type {Set<string>}
-     */
-    const deletedMediaIds = new Set()
-
-    /**
      * Take over gallery media that a disposed controller published while this
      * controller owns the page. Entries for other characters stay queued.
      */
@@ -1292,7 +1288,7 @@ export function initCharacterSettings(initialData) {
             return true
         })
         for (const media of mine) {
-            if (!mediaLibrary.has(media.id) && !deletedMediaIds.has(media.id)) addUploadedMedia(media)
+            if (!mediaLibrary.has(media.id) && !bridge.deleted.has(media.id)) addUploadedMedia(media)
         }
     }
 
@@ -1809,8 +1805,12 @@ export function initCharacterSettings(initialData) {
                 await apiFetch('/api/characters/' + encodeURIComponent(character.id) + '/media/' + encodeURIComponent(mediaId), {
                     method: 'DELETE',
                 })
+                // The server deleted the media even if a revalidation replaced
+                // this controller mid-request; record the marker on the shared
+                // bridge before the disposed check so the confirmation is never
+                // lost, and the late result stays rejected for every controller.
+                lateMediaBridge().deleted.add(mediaId)
                 if (disposed) return
-                deletedMediaIds.add(mediaId)
                 mediaLibrary.delete(mediaId)
                 removeMediaFromLayouts(mediaId)
                 if (pendingDeleteMediaId === mediaId) {

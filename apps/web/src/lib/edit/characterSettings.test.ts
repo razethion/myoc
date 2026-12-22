@@ -3116,6 +3116,95 @@ describe('late gallery media', () => {
         expect(callsFor(harness, 'PUT', '/api/characters/c1/gallery')).toHaveLength(1)
         expect(JSON.stringify(lastBody(harness, 'PUT', '/api/characters/c1/gallery'))).not.toContain('m9')
     })
+
+    it('rejects a late upload result for media a previous controller deleted', async () => {
+        const harness = start()
+        routeChunkedUpload(harness)
+        let heldChunk: FakeXhrInstance | undefined
+        harness.queueXhr((xhr) => {
+            heldChunk = xhr
+        })
+
+        // The first controller starts an upload that will finish late.
+        setFiles(fieldById(harness, 'gallery-image-sfw-file'), [imageFile('big.png', new Uint8Array(1200))])
+        dispatch(harness, fieldById(harness, 'gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'upload-image-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // The second controller sees the committed media and deletes it for good.
+        dispose = initCharacterSettings(baseOptions({media: [mediaItem('m9')], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m9']}])]}))
+        onFetch(harness, 'DELETE', '/api/characters/c1/media/m9', jsonResponse({}, {status: 204}))
+        dispatch(harness, required(poolItems(harness)[0]?.querySelector('[data-remove-image]'), 'remove image'), 'click')
+        dispatch(harness, query(harness, '[data-confirm-delete-media]'), 'click')
+        await settle(harness)
+        expect(poolItems(harness)).toHaveLength(0)
+
+        dispose?.()
+        dispose = null
+        // A third controller mounts after the deletion; the server pass no longer lists it.
+        dispose = initCharacterSettings(baseOptions({galleryTabs: [tab('t1', 'A', [{mediaIds: []}])]}))
+
+        // The first controller's upload completes now. Its result must not
+        // resurrect the deleted media in the new controller's draft.
+        required(heldChunk, 'held chunk').onload?.()
+        await settle(harness)
+
+        expect(mediaInRow(harness, 0)).toEqual([])
+        expect(poolItems(harness)).toHaveLength(0)
+    })
+
+    it('keeps the deletion marker when a revalidation replaces the controller during the delete request', async () => {
+        const harness = start()
+        routeChunkedUpload(harness)
+        let heldChunk: FakeXhrInstance | undefined
+        harness.queueXhr((xhr) => {
+            heldChunk = xhr
+        })
+
+        // The first controller starts an upload that will finish late.
+        setFiles(fieldById(harness, 'gallery-image-sfw-file'), [imageFile('big.png', new Uint8Array(1200))])
+        dispatch(harness, fieldById(harness, 'gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'upload-image-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // The second controller deletes the committed media, but a revalidation
+        // replaces it while the delete request is still in flight.
+        dispose = initCharacterSettings(baseOptions({media: [mediaItem('m9')], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m9']}])]}))
+        let resolveDelete: ((response: ReturnType<typeof jsonResponse>) => void) | undefined
+        onFetch(
+            harness,
+            'DELETE',
+            '/api/characters/c1/media/m9',
+            () =>
+                new Promise((resolve) => {
+                    resolveDelete = resolve
+                }),
+        )
+        dispatch(harness, required(poolItems(harness)[0]?.querySelector('[data-remove-image]'), 'remove image'), 'click')
+        dispatch(harness, query(harness, '[data-confirm-delete-media]'), 'click')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        required(resolveDelete, 'delete resolver')(jsonResponse({}, {status: 204}))
+        await settle(harness)
+
+        // A third controller mounts after the deletion completed server-side.
+        dispose = initCharacterSettings(baseOptions({galleryTabs: [tab('t1', 'A', [{mediaIds: []}])]}))
+
+        // The first controller's upload completes now. The deletion the server
+        // confirmed must stay rejected even though the confirming controller
+        // was disposed mid-request.
+        required(heldChunk, 'held chunk').onload?.()
+        await settle(harness)
+
+        expect(mediaInRow(harness, 0)).toEqual([])
+        expect(poolItems(harness)).toHaveLength(0)
+    })
 })
 
 describe('replacement without a media snapshot', () => {
