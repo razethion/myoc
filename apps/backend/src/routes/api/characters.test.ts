@@ -7778,6 +7778,49 @@ describe('character media uploads', () => {
         ).toEqual({sfw_image_key: media.sfw_image_key, nsfw_image_key: null})
     })
 
+    describe('GET /characters/:id/portrait', () => {
+        it('returns the current portrait key to the owner', async () => {
+            const sessionToken = 'session-token'
+            const character = createCharacterRecord({profile_image_key: 'profile-key-1'})
+            await seedCurrentUser(sessionToken)
+            await seedCharacterRecord(character)
+
+            const response = await testApi.request(
+                `https://example.com/characters/${character.id}/portrait`,
+                {headers: createRequestHeaders(undefined, {sessionToken}, false)},
+                requestEnv(db),
+                testExecutionContext,
+            )
+
+            expect(response.status).toBe(200)
+            expect(response.headers.get('cache-control')).toBe('private, no-store')
+            expect(await response.json()).toEqual({key: 'profile-key-1'})
+        })
+
+        it('requires a session and an owned character', async () => {
+            const sessionToken = 'session-token'
+            const character = createCharacterRecord()
+            await seedCurrentUser(sessionToken)
+            await seedCharacterRecord(character)
+
+            const anonymous = await testApi.request(
+                `https://example.com/characters/${character.id}/portrait`,
+                {},
+                requestEnv(db),
+                testExecutionContext,
+            )
+            expect(anonymous.status).toBe(401)
+
+            const missing = await testApi.request(
+                'https://example.com/characters/missing-character/portrait',
+                {headers: createRequestHeaders(undefined, {sessionToken}, false)},
+                requestEnv(db),
+                testExecutionContext,
+            )
+            expect(missing.status).toBe(404)
+        })
+    })
+
     describe('GET /characters/:id/media/:mediaId/revision', () => {
         it('returns the current media revision tuple to the owner', async () => {
             const sessionToken = 'session-token'

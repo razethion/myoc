@@ -91,6 +91,7 @@ const ChunkedUploadInitResponseSchema = responseSchema({
 })
 const MediaResponseSchema = responseSchema({media: PublicMediaSchema})
 const MediaRevisionResponseSchema = responseSchema({revision: z.string()})
+const CharacterPortraitResponseSchema = responseSchema({key: z.string().nullable()})
 const QueuedMediaResponseSchema = responseSchema({
     job: z
         .object({
@@ -2182,6 +2183,23 @@ characterRoutes.get('/:id/media/:mediaId/revision', async (c) => {
     // must see the server's current state, never a cached one.
     c.header('cache-control', 'private, no-store')
     return jsonResponse(c, MediaRevisionResponseSchema, {revision: mediaCompletionRevision(owned.media)})
+})
+
+// Portrait commits carry no key check (the jobs Worker writes the processed
+// key unconditionally), so a late portrait notification cannot be ordered by
+// the key the page held when the job started. This is the same witness as the
+// media revision route: the server's current portrait key, which tells the
+// page whether the notification still describes authoritative state.
+characterRoutes.get('/:id/portrait', async (c) => {
+    const owned = await requireOwnedCharacter(c)
+
+    if (owned instanceof Response) {
+        return owned
+    }
+
+    // A freshness witness and per-user data: never a cached answer.
+    c.header('cache-control', 'private, no-store')
+    return jsonResponse(c, CharacterPortraitResponseSchema, {key: owned.character.profile_image_key})
 })
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive cleanup paths. */

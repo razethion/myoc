@@ -1315,14 +1315,17 @@ export function initCharacterSettings(initialData) {
         // editor's preview must show the committed image, not the old one.
         bridge.profiles = bridge.profiles.filter((profile) => {
             if (profile.characterId !== character.id) return true
-            // A ready notification carries that job's completion-time portrait,
-            // not necessarily the character's current one: apply it only while
-            // this page still holds the exact portrait key that job replaced.
-            // A newer committed portrait (or this page's own newer save) has a
-            // different key, so the late notification is stale and stays skipped.
-            if (character.profileImageKey !== profile.basedOn) return true
-            character.profileImageKey = profile.key
-            characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
+            // A ready notification carries that job's completion-time portrait.
+            // The captured key is what the page held when the job started, and
+            // the jobs Worker commits the processed key without a key check, so
+            // the match below orders the notification only when nothing else
+            // committed in between; on a mismatch the server decides.
+            if (character.profileImageKey === profile.basedOn) {
+                character.profileImageKey = profile.key
+                characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
+                return false
+            }
+            reconcileSupersededPortrait(profile)
             return false
         })
         /** @type {Array<LateGalleryMediaEntry>} */
@@ -1373,6 +1376,35 @@ export function initCharacterSettings(initialData) {
             addUploadedMedia(entry.media)
         }
         if (updatedExisting) renderGallery()
+    }
+
+    /**
+     * Reconcile a late portrait notification whose captured key no longer
+     * matches this page: adopt it only when the server holds exactly the key
+     * that notification carries, which proves it is the newest commit. Any
+     * other server state — or any local movement while the check was in
+     * flight — leaves the page's portrait alone.
+     *
+     * @param {LateProfileImageEntry} profile
+     */
+    async function reconcileSupersededPortrait(profile) {
+        const keyAtStart = character.profileImageKey
+        try {
+            const result = await apiFetch('/api/characters/' + encodeURIComponent(character.id) + '/portrait', {
+                requestLabel: 'Checking portrait version',
+            })
+            if (disposed) return
+            // A newer save or applied portrait moved the page on while the
+            // check was in flight; its answer no longer describes this page.
+            if (character.profileImageKey !== keyAtStart) return
+            if (result.key === profile.key) {
+                character.profileImageKey = profile.key
+                characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
+            }
+        } catch {
+            // A failed re-check keeps the page's portrait; a reload shows the
+            // server's state.
+        }
     }
 
     /**

@@ -2579,10 +2579,132 @@ describe('character settings save', () => {
         dispose = null
         // The successor's server pass loaded a portrait that committed after the
         // pending job: its key is no longer the one that job replaced.
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => jsonResponse({key: 'profile-2'}))
         dispose = initCharacterSettings(
             baseOptions({character: {id: 'c1', userId: 'u1', name: 'Raz', profileImageKey: 'profile-2', description: ''}}),
         )
         required(harness.trackOptions, 'track options').onReady({url: 'https://cdn.test/stale.png', key: 'profile-1'})
+        await settle(harness)
+
+        // The server still holds the successor's portrait: the notification is
+        // genuinely superseded and stays rejected.
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toBe('/profile.webp')
+    })
+
+    it('adopts a late portrait the server confirms as the current one', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // Another portrait committed and the successor's server pass loaded it,
+        // but this job commits last: the server holds its key.
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => jsonResponse({key: 'profile-1'}))
+        dispose = initCharacterSettings(
+            baseOptions({character: {id: 'c1', userId: 'u1', name: 'Raz', profileImageKey: 'profile-2', description: ''}}),
+        )
+        required(harness.trackOptions, 'track options').onReady({url: 'https://cdn.test/a.png', key: 'profile-1'})
+        await settle(harness)
+
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
+            'https://cdn.test/a.png?v=',
+        )
+    })
+
+    it('keeps its portrait when the portrait re-check fails', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        dispose?.()
+        dispose = null
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => jsonResponse({error: 'nope'}, {ok: false, status: 500}))
+        dispose = initCharacterSettings(
+            baseOptions({character: {id: 'c1', userId: 'u1', name: 'Raz', profileImageKey: 'profile-2', description: ''}}),
+        )
+        required(harness.trackOptions, 'track options').onReady({url: 'https://cdn.test/a.png', key: 'profile-1'})
+        await settle(harness)
+
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toBe('/profile.webp')
+    })
+
+    it('discards a portrait re-check whose page portrait changed while it was in flight', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        dispose?.()
+        dispose = null
+        let resolveRecheck: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'GET',
+            '/api/characters/c1/portrait',
+            () =>
+                new Promise((resolve) => {
+                    resolveRecheck = resolve
+                }),
+        )
+        dispose = initCharacterSettings(
+            baseOptions({character: {id: 'c1', userId: 'u1', name: 'Raz', profileImageKey: 'profile-2', description: ''}}),
+        )
+        required(harness.trackOptions, 'track options').onReady({url: 'https://cdn.test/a.png', key: 'profile-1'})
+        await settle(harness)
+
+        // The successor saves its own portrait while the re-check is pending.
+        const settleSecond = await startPendingProfileUpload(harness)
+        settleSecond(jsonResponse({jobId: 'j2'}))
+        await flush()
+        required(harness.trackOptions, 'second track options').onReady({url: 'https://cdn.test/p3.png', key: 'profile-3'})
+        resolveRecheck?.(jsonResponse({key: 'profile-1'}))
+        await settle(harness)
+
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
+            'https://cdn.test/p3.png?v=',
+        )
+    })
+
+    it('discards a portrait re-check that lands after the editor remounted', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        dispose?.()
+        dispose = null
+        let resolveRecheck: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'GET',
+            '/api/characters/c1/portrait',
+            () =>
+                new Promise((resolve) => {
+                    resolveRecheck = resolve
+                }),
+        )
+        const firstSuccessor = initCharacterSettings(
+            baseOptions({character: {id: 'c1', userId: 'u1', name: 'Raz', profileImageKey: 'profile-2', description: ''}}),
+        )
+        required(harness.trackOptions, 'track options').onReady({url: 'https://cdn.test/a.png', key: 'profile-1'})
+        await settle(harness)
+        firstSuccessor()
+        dispose = initCharacterSettings(
+            baseOptions({character: {id: 'c1', userId: 'u1', name: 'Raz', profileImageKey: 'profile-2', description: ''}}),
+        )
+        resolveRecheck?.(jsonResponse({key: 'profile-1'}))
+        await settle(harness)
 
         expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toBe('/profile.webp')
     })
