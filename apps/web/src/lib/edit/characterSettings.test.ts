@@ -2188,8 +2188,9 @@ describe('edit media dialog', () => {
         settleComplete?.(jsonResponse({media: mediaItem('m1', {sfwArtist: 'Replaced'})}))
         await flush()
 
-        // The committed record is adopted through the bridge (this pass listed no
-        // media, so it lands unplaced); the dead controller touched nothing else.
+        // The committed record is adopted through the bridge and placed in the
+        // successor's auto-created default tab; the dead controller touched
+        // nothing else.
         expect(poolItems(harness)).toHaveLength(1)
         expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Replaced')
         expect(toastTexts(harness)).toEqual([])

@@ -2355,7 +2355,10 @@ export function initCharacterSettings(initialData) {
     flushLateGalleryMedia()
     // Drop layout references whose media row is absent from this server pass:
     // concurrent reads can list a placement for a row deleted in another tab,
-    // and saving such a layout is rejected until the page reloads.
+    // and saving such a layout is rejected until the page reloads. The client
+    // cannot tell that apart from the mirror skew (a placement for a row newly
+    // committed elsewhere but missing from this pass's media read), so such a
+    // placement is dropped too; a reload shows the other tab's state.
     const unknownLayoutMediaIds = new Set()
     tagLayouts.forEach((layout) => {
         ensureLayoutRows(layout)
