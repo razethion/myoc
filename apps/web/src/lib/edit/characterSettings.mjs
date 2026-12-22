@@ -108,7 +108,11 @@ function mediaRevisionJson(media) {
  */
 
 /**
- * @typedef {{queue: Array<LateGalleryMediaEntry>, flush: (() => void) | null, onDeleted: ((mediaId: string) => void) | null, deleted: Set<string>}} LateGalleryMediaBridge
+ * @typedef {{characterId: string, key: string, url: string}} LateProfileImageEntry
+ */
+
+/**
+ * @typedef {{queue: Array<LateGalleryMediaEntry>, superseded: Array<{mediaId: string, revision: string}>, profiles: Array<LateProfileImageEntry>, flush: (() => void) | null, onDeleted: ((mediaId: string) => void) | null, deleted: Set<string>}} LateGalleryMediaBridge
  */
 
 /**
@@ -123,12 +127,17 @@ function mediaRevisionJson(media) {
  * confirmed deletion additionally notifies the controller that owns the page,
  * which may hold the deleted media in a draft built from an older server pass.
  *
+ * It also keeps the revisions that committed saves on this page replaced
+ * (a media version tuple can recur when credits return to a previous value,
+ * so the tuple alone cannot order a late response against a local save), and
+ * portraits whose processing finished after their controller was disposed.
+ *
  * @returns {LateGalleryMediaBridge}
  */
 function lateMediaBridge() {
     const w = /** @type {Window & {myocLateGalleryMedia?: LateGalleryMediaBridge}} */ (window)
     if (!w.myocLateGalleryMedia) {
-        w.myocLateGalleryMedia = {queue: [], flush: null, onDeleted: null, deleted: new Set()}
+        w.myocLateGalleryMedia = {queue: [], superseded: [], profiles: [], flush: null, onDeleted: null, deleted: new Set()}
     }
     return w.myocLateGalleryMedia
 }
@@ -1301,6 +1310,15 @@ export function initCharacterSettings(initialData) {
      */
     function flushLateGalleryMedia() {
         const bridge = lateMediaBridge()
+        // A portrait whose job turned ready after this controller's predecessor
+        // was disposed: the Upload Center reported completion, so the live
+        // editor's preview must show the committed image, not the old one.
+        bridge.profiles = bridge.profiles.filter((profile) => {
+            if (profile.characterId !== character.id) return true
+            character.profileImageKey = profile.key
+            characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
+            return false
+        })
         /** @type {Array<LateGalleryMediaEntry>} */
         const mine = []
         bridge.queue = bridge.queue.filter((entry) => {
@@ -1322,7 +1340,19 @@ export function initCharacterSettings(initialData) {
                 // to an older snapshot; skipping it keeps the next edit's revision
                 // check pointed at current server state.
                 const current = /** @type {SettingsMedia} */ (mediaLibrary.get(entry.media.id))
-                if (entry.basedOn !== null && mediaRevisionJson(current) === entry.basedOn) {
+                // A credits round-trip can recreate a revision tuple that an
+                // older delayed response claims to have replaced. If this page
+                // already committed a save that replaced the revision the entry
+                // carries, that save's compare-and-set required the entry's
+                // commit to be current server state, so the entry is an
+                // ancestor of the local save and adopting it would roll the
+                // page back. Skip it; the page already holds newer state.
+                const entryRevision = mediaRevisionJson(entry.media)
+                if (
+                    entry.basedOn !== null &&
+                    mediaRevisionJson(current) === entry.basedOn &&
+                    !bridge.superseded.some((s) => s.mediaId === entry.media.id && s.revision === entryRevision)
+                ) {
                     mediaLibrary.set(entry.media.id, entry.media)
                     updatedExisting = true
                 }
@@ -2119,6 +2149,12 @@ export function initCharacterSettings(initialData) {
                 }
                 throw error
             }
+            if (submitRevision !== null && mediaRevisionJson(result.media) !== submitRevision) {
+                // Remember what this commit replaced so a delayed response
+                // carrying that revision is never adopted over it; see
+                // flushLateGalleryMedia.
+                lateMediaBridge().superseded.push({mediaId: targetMediaId, revision: submitRevision})
+            }
             if (disposed) {
                 // The replacement was committed; hand the new record to the
                 // controller that owns the page next. Dropping it would leave a
@@ -2219,7 +2255,18 @@ export function initCharacterSettings(initialData) {
                     label: character.name + ' profile image',
                     csrfToken,
                     onReady(result) {
-                        if (disposed) return
+                        if (disposed) {
+                            // The page revalidated but its Upload Center stayed
+                            // mounted: hand the committed portrait to the
+                            // controller that owns the page now, so its preview
+                            // shows the image the center reports finished.
+                            if (result.url) {
+                                const bridge = lateMediaBridge()
+                                bridge.profiles.push({characterId: character.id, key: result.key, url: result.url})
+                                if (bridge.flush) bridge.flush()
+                            }
+                            return
+                        }
                         if (!result.url) return
                         character.profileImageKey = result.key
                         characterProfileImagePreview.src = result.url + '?v=' + Date.now()

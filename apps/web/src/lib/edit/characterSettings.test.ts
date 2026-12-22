@@ -2525,6 +2525,42 @@ describe('character settings save', () => {
         expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toBe('/profile.webp')
     })
 
+    it('hands a portrait that turns ready after revalidation to the mounted editor', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        // Same-character revalidation: the editor remounts, the Upload Center
+        // stays mounted and keeps reporting the job.
+        dispose?.()
+        dispose = null
+        const options = required(harness.trackOptions, 'track options')
+        // The job turns ready while no controller is live: the committed
+        // portrait queues instead of touching the torn-down editor.
+        options.onReady({url: 'https://cdn.test/p2.png', key: 'profile-2'})
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toBe('/profile.webp')
+        // A portrait queued for another character must not touch this page.
+        const bridge = required(
+            (harness.window as unknown as {myocLateGalleryMedia?: {profiles: Array<unknown>}}).myocLateGalleryMedia,
+            'late media bridge',
+        )
+        bridge.profiles.push({characterId: 'other', key: 'profile-x', url: 'https://cdn.test/x.png'})
+
+        dispose = initCharacterSettings(baseOptions())
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
+            'https://cdn.test/p2.png?v=',
+        )
+
+        // A later ready callback with a live successor updates the preview at once.
+        options.onReady({url: 'https://cdn.test/p3.png', key: 'profile-3'})
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
+            'https://cdn.test/p3.png?v=',
+        )
+    })
+
     it('reports nothing when the details save fails after disposal', async () => {
         const harness = placedHarness([mediaItem('m1')])
         let failPatch: ((reason: unknown) => void) | undefined
@@ -3074,6 +3110,64 @@ function filesField(harness: Harness): Field {
 }
 
 describe('late gallery media', () => {
+    it('keeps a credits round-trip save over a delayed response that recreates its revision', async () => {
+        const harness = placedHarness([mediaItem('m1', {sfwArtist: 'Old'}), mediaItem('m2')])
+        // The page and its Upload Center stay mounted; only the editor revalidates.
+        harness.window.myocUploadCenter = {track: vi.fn()}
+        let settleFirst: ((value: unknown) => void) | undefined
+        let predecessorSave = true
+        onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/complete', () => {
+            if (predecessorSave) {
+                predecessorSave = false
+                return new Promise((resolve) => {
+                    settleFirst = resolve
+                })
+            }
+            return jsonResponse({media: mediaItem('m1', {sfwArtist: 'Old'})})
+        })
+
+        // The predecessor saves replacement credits for m1; the commit lands
+        // while the response is still pending.
+        openEditModal(harness)
+        fieldById(harness, 'edit-gallery-image-sfw-artist').value = 'Replaced'
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // The successor's server pass includes the pending save's commit.
+        dispose = initCharacterSettings(
+            baseOptions({
+                media: [mediaItem('m1', {sfwArtist: 'Replaced'}), mediaItem('m2')],
+                galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1', 'm2']}])],
+            }),
+        )
+        // An unrelated save on another item, then the owner restores m1's
+        // original credits, recreating the revision tuple the pending response
+        // was based on.
+        onFetch(harness, 'POST', '/api/characters/c1/media/m2/chunked/complete', () =>
+            jsonResponse({media: mediaItem('m2', {sfwArtist: 'Author'})}),
+        )
+        dispatch(harness, required(poolItems(harness)[1]?.querySelector('[data-edit-image-artist]'), 'edit button'), 'click')
+        fieldById(harness, 'edit-gallery-image-sfw-artist').value = 'Author'
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await settle(harness)
+
+        openEditModal(harness)
+        fieldById(harness, 'edit-gallery-image-sfw-artist').value = 'Old'
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await settle(harness)
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Old')
+
+        // The delayed response says it replaced the revision the restore
+        // recreated, and the tuple check matches — but this page already
+        // committed a save that replaced the response's own revision, so the
+        // delayed record is an ancestor of local state and must not be adopted.
+        settleFirst?.(jsonResponse({media: mediaItem('m1', {sfwArtist: 'Replaced'})}))
+        await settle(harness)
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Old')
+    })
+
     it('binds an open edit draft to the revision it displayed', async () => {
         const harness = placedHarness([mediaItem('m1', {sfwArtist: 'Old'})])
         // The page and its Upload Center stay mounted; only the editor revalidates.
