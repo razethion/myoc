@@ -2006,11 +2006,17 @@ export function initCharacterSettings(initialData) {
             const completeBody = {sfwArtist, nsfwArtist, removeSfw, removeNsfw}
             if (submitMedia) {
                 // Bind the operation to the media version this editor saw: the variant
-                // keys change on every newer replacement or removal, so the server
-                // rejects a superseded session even when a save lands within the same
+                // keys change on every newer replacement or removal and the artist
+                // credits on every newer credits save, so the server rejects a
+                // superseded session even when a save lands within the same
                 // wall-clock second, and an init started after disposal cannot
                 // legitimize the stale operation.
-                completeBody.expectedMediaRevision = JSON.stringify([submitMedia.sfwImageKey, submitMedia.nsfwImageKey])
+                completeBody.expectedMediaRevision = JSON.stringify([
+                    submitMedia.sfwImageKey,
+                    submitMedia.nsfwImageKey,
+                    submitMedia.sfwArtist,
+                    submitMedia.nsfwArtist,
+                ])
             }
             try {
                 if (initResult && sfwImage) {

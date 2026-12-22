@@ -2198,7 +2198,7 @@ describe('edit media dialog', () => {
 
         expect(lastBody(harness, 'POST', '/media/m1/chunked/complete')).toMatchObject({
             sfwArtist: 'Ann',
-            expectedMediaRevision: JSON.stringify(['m1-sfw', null]),
+            expectedMediaRevision: JSON.stringify(['m1-sfw', null, '', '']),
         })
         settleComplete?.(jsonResponse({media: mediaItem('m1')}))
         await flush()

@@ -7801,7 +7801,7 @@ describe('character media uploads', () => {
             media.id,
             {
                 sfwArtist: 'Stale Artist',
-                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key]),
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]),
             },
             db,
             {
@@ -7904,7 +7904,7 @@ describe('character media uploads', () => {
             media.id,
             {
                 sfwArtist: 'Too Late Artist',
-                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key]),
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]),
                 sfwUpload: {
                     uploadId: initBody.uploads.sfw.uploadId,
                     imageKey: initBody.uploads.sfw.imageKey,
@@ -7939,6 +7939,100 @@ describe('character media uploads', () => {
         expect(mediaBucket.delete).not.toHaveBeenCalledWith(
             'characters/current-user/character-id/media/media-id/sfw/preview/sfw-preview-key.webp',
         )
+    })
+
+    it('rejects a replacement whose credits changed between the completion check and its commit', async () => {
+        const sessionToken = 'session-token'
+        const mediaBucket = createMockR2Bucket()
+        const character = createCharacterRecord()
+        const media = createMediaRecord({character_id: character.id})
+        await seedCurrentUser(sessionToken)
+        await seedCharacterRecord(character)
+        await seedMediaRecord(media)
+        const csrfToken = await createCsrfToken(sessionToken)
+
+        const initResponse = await initExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                uploads: [{rating: 'sfw', contentType: 'image/png'}],
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        const initBody = (await initResponse.json()) as ChunkedSfwInitBody
+        const pngFile = createPngFile(640, 480)
+        const partResponse = await putChunkedMediaPart(
+            character.id,
+            media.id,
+            'sfw',
+            initBody.uploads.sfw.uploadId,
+            1,
+            initBody.uploads.sfw.imageKey,
+            pngFile,
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        const uploadedPart = (await partResponse.json()) as R2UploadedPart
+
+        // A newer credits-only save commits after this session's initial check.
+        // The variant keys never change, so only the credited artist in the
+        // commit condition can detect that the session was superseded.
+        const putMock = (mediaBucket as unknown as {put: ReturnType<typeof vi.fn>}).put
+        const originalPut = putMock.getMockImplementation() as (...args: unknown[]) => Promise<unknown>
+        let intervened = false
+        putMock.mockImplementation(async (...args: unknown[]) => {
+            if (!intervened) {
+                intervened = true
+                await db.batch([db.prepare('UPDATE character_media SET sfw_artist = ? WHERE id = ?').bind('Winner Artist', media.id)])
+            }
+            return originalPut(...args)
+        })
+
+        const response = await completeExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                sfwArtist: 'Too Late Artist',
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]),
+                sfwUpload: {
+                    uploadId: initBody.uploads.sfw.uploadId,
+                    imageKey: initBody.uploads.sfw.imageKey,
+                    contentType: 'image/png',
+                    parts: [uploadedPart],
+                },
+                sfwPreview: createPreviewPayload(640, 480),
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        expect(intervened).toBe(true)
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({
+            error: 'The image changed while you were uploading. Reload and try again.',
+        })
+        expect(
+            await queryOne<{sfw_image_key: string; sfw_artist: string}>(
+                'SELECT sfw_image_key, sfw_artist FROM character_media WHERE id = ?',
+                [media.id],
+                db,
+            ),
+        ).toEqual({sfw_image_key: media.sfw_image_key, sfw_artist: 'Winner Artist'})
+        expect(mediaBucket.delete).toHaveBeenCalled()
+        expect(mediaBucket.delete).not.toHaveBeenCalledWith('characters/current-user/character-id/media/media-id/sfw/sfw-image-key.png')
     })
 
     it('reports a storage failure while replacing media and keeps the stored record', async () => {
@@ -7992,7 +8086,7 @@ describe('character media uploads', () => {
             media.id,
             {
                 sfwArtist: 'New SFW Artist',
-                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key]),
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]),
                 sfwUpload: {
                     uploadId: initBody.uploads.sfw.uploadId,
                     imageKey: initBody.uploads.sfw.imageKey,
@@ -8273,7 +8367,7 @@ describe('character media uploads', () => {
             media.id,
             {
                 sfwArtist: 'New SFW Artist',
-                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key]),
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]),
                 sfwUpload: {
                     uploadId: initBody.uploads.sfw.uploadId,
                     imageKey: initBody.uploads.sfw.imageKey,

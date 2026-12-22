@@ -2036,7 +2036,7 @@ characterRoutes.post('/:id/media/:mediaId/chunked/complete', async (c) => {
             nsfwWasModified,
             // Commit only while the variant keys are still the ones this session
             // was checked against; a concurrent winner makes this update a no-op.
-            expectedKeys: mediaCompletionExpectedKeys(complete.body.expectedMediaRevision, media),
+            expectedSnapshot: mediaCompletionExpectedSnapshot(complete.body.expectedMediaRevision, media),
         })
     } catch (error) {
         await deleteR2Objects(c.env.MEDIA_BUCKET, uploadedKeys)
@@ -2379,10 +2379,10 @@ async function updateCharacterMediaRecord(
     options: {
         sfwWasModified: boolean
         nsfwWasModified: boolean
-        expectedKeys?: [string | null, string | null]
+        expectedSnapshot?: [string | null, string | null, string, string]
     },
 ): Promise<void> {
-    const conditionalKeys = options.expectedKeys
+    const conditionalSnapshot = options.expectedSnapshot
     const updateStatement = db
         .prepare(
             `UPDATE character_media
@@ -2422,7 +2422,11 @@ async function updateCharacterMediaRecord(
              updated_at            = ?
          WHERE id = ?
            AND character_id = ?
-           AND user_id = ?${conditionalKeys ? '\n           AND sfw_image_key IS ?\n           AND nsfw_image_key IS ?' : ''}`,
+           AND user_id = ?${
+               conditionalSnapshot
+                   ? '\n           AND sfw_image_key IS ?\n           AND nsfw_image_key IS ?\n           AND sfw_artist IS ?\n           AND nsfw_artist IS ?'
+                   : ''
+           }`,
         )
         .bind(
             media.sfw_image_key,
@@ -2462,7 +2466,7 @@ async function updateCharacterMediaRecord(
             media.id,
             media.character_id,
             media.user_id,
-            ...(conditionalKeys ?? []),
+            ...(conditionalSnapshot ?? []),
         )
     const statements = [updateStatement]
 
@@ -2471,10 +2475,10 @@ async function updateCharacterMediaRecord(
     }
 
     const results = await db.batch(statements)
-    if (conditionalKeys && (results as [D1Result, ...D1Result[]])[0].meta.changes === 0) {
-        // A concurrent completion committed newer variant keys after this
-        // session's check; this update matched nothing and must not delete
-        // the keys its successor already owns.
+    if (conditionalSnapshot && (results as [D1Result, ...D1Result[]])[0].meta.changes === 0) {
+        // A concurrent write changed the variant keys or artist credits this
+        // session was checked against; this update matched nothing and must
+        // not delete the objects or overwrite the credits its successor owns.
         throw new StaleMediaCompletionError()
     }
 }
@@ -2658,14 +2662,17 @@ const STALE_MEDIA_COMPLETION_MESSAGE = 'The image changed while you were uploadi
 
 /**
  * When the client bound its completion to a media revision, the commit must
- * re-check the variant keys the session was validated against; a concurrent
- * winner makes this session's update a no-op instead of a silent overwrite.
+ * re-check the state the session was validated against — the variant keys and
+ * the artist credits the completion itself writes; a concurrent winner makes
+ * this session's update a no-op instead of a silent overwrite.
  */
-function mediaCompletionExpectedKeys(
+function mediaCompletionExpectedSnapshot(
     expectedMediaRevision: unknown,
     media: CharacterMediaRecord,
-): [string | null, string | null] | undefined {
-    return typeof expectedMediaRevision === 'string' ? [media.sfw_image_key, media.nsfw_image_key] : undefined
+): [string | null, string | null, string, string] | undefined {
+    return typeof expectedMediaRevision === 'string'
+        ? [media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]
+        : undefined
 }
 
 function mediaCompletionError(c: CharacterRouteContext, error: unknown, referenceId: string): Response {
@@ -2676,7 +2683,7 @@ function mediaCompletionError(c: CharacterRouteContext, error: unknown, referenc
 }
 
 function mediaCompletionRevision(media: CharacterMediaRecord): string {
-    return JSON.stringify([media.sfw_image_key, media.nsfw_image_key])
+    return JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist])
 }
 
 function staleChunkedMediaCompletion(
