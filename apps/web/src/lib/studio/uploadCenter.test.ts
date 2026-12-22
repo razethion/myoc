@@ -256,6 +256,25 @@ describe('initUploadCenter', () => {
         await vi.waitFor(() => expect(onFailed).toHaveBeenCalledWith({message: 'Upload canceled.'}))
     })
 
+    it('notifies the awaiting callback once when the cancel button is clicked twice', async () => {
+        const harness = createHarness()
+        dispose = initUploadCenter()
+        const onFailed = vi.fn()
+        trackJob(harness, {onFailed})
+
+        const cancel = statusRow(harness).querySelector('button') as HTMLElement
+        harness.fetchMock.mockResolvedValue(jsonResponse({job: {id: 'job-1', state: 'canceled'}}))
+        click(harness, cancel)
+        click(harness, cancel)
+        await vi.waitFor(() => expect(statusRow(harness).textContent).toContain('Canceled'))
+        await vi.waitFor(() =>
+            expect(harness.fetchMock).toHaveBeenCalledWith('/api/image-uploads/job-1', expect.objectContaining({method: 'DELETE'})),
+        )
+        await Promise.resolve()
+
+        expect(onFailed).toHaveBeenCalledTimes(1)
+    })
+
     it('passes the server error to the awaiting callback when a canceled job reports one', async () => {
         const harness = createHarness()
         dispose = initUploadCenter()

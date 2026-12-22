@@ -160,6 +160,9 @@ export function initUploadCenter() {
     function updateRecord(record, job) {
         if (disposed) return
         if (record.state === 'ready') return
+        // Double-clicking Cancel sends two DELETEs; both responses carry the
+        // canceled job, but the awaiting flow must learn about it only once.
+        if (job.state === 'canceled' && record.state === 'canceled') return
         record.state = job.state
         record.error = job.error && job.error.message ? job.error.message : ''
         record.delayIndex = job.state === 'processing' ? Math.min(record.delayIndex + 1, pollDelays.length - 1) : 0
