@@ -1,7 +1,17 @@
 import {GALLERY_CHUNK_SIZE, GALLERY_IMAGE_MAX_BYTES} from './api/gallery'
 import {HEIGHT_CHART_MAX_MULTIPART_REQUEST_BYTES, type HeightChartJson, parseHeightChartJson} from './heightChart'
 import {characterHeightChartImageUrl, characterMediaImageUrl, characterMediaPreviewImageUrl, isAnimatedImageContentType} from './media'
-import {getProfileGalleryTabs, getProfileMedia, includeUnplacedMediaInGalleryTabs, type ProfileMedia} from './profilePages'
+import {
+    assembleProfileGalleryTabs,
+    type GalleryRowJoinRow,
+    type GalleryTabRow,
+    includeUnplacedMediaInGalleryTabs,
+    mapProfileMediaRows,
+    type ProfileMedia,
+    type ProfileMediaRow,
+    profileGalleryTabsStatements,
+    profileMediaStatement,
+} from './profilePages'
 
 // Files at or above this size upload through the chunked endpoints. The margin keeps
 // multipart framing and the JSON field under the route's request-body cap.
@@ -139,10 +149,20 @@ export async function getCharacterSettingsPageData(
         return null
     }
 
-    const [media, galleryTabs] = await Promise.all([
-        getProfileMedia(db, userId, characterId),
-        getProfileGalleryTabs(db, userId, characterId),
-    ])
+    // Read the media rows and the gallery layout in one D1 batch. Separate
+    // awaits let another tab's commit land between the reads, which listed a
+    // placement without its media row (every gallery save was then rejected) or
+    // hid a media row behind a placement the page would drop. A batch is one
+    // request with one snapshot, so media and placements here always agree.
+    const [mediaResult, tabResult, rowResult] = (await db.batch([
+        profileMediaStatement(db, userId, characterId),
+        ...profileGalleryTabsStatements(db, userId, characterId),
+    ])) as [D1Result, D1Result, D1Result]
+    const media = mapProfileMediaRows(mediaResult.results as unknown as Array<ProfileMediaRow>)
+    const galleryTabs = assembleProfileGalleryTabs(
+        tabResult.results as unknown as Array<GalleryTabRow>,
+        rowResult.results as unknown as Array<GalleryRowJoinRow>,
+    )
 
     return {
         character,

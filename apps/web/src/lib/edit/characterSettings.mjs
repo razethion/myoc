@@ -2127,7 +2127,7 @@ export function initCharacterSettings(initialData) {
                 bridge.queue.push({
                     characterId: character.id,
                     media: result.media,
-                    basedOn: /** @type {string | null} */ (completeBody.expectedMediaRevision ?? null),
+                    basedOn: submitRevision,
                 })
                 if (bridge.flush) bridge.flush()
                 return

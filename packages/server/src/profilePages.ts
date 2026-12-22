@@ -248,8 +248,8 @@ export async function getProfileCharacter(db: D1Database, userId: string, charac
     }
 }
 
-export async function getProfileMedia(db: D1Database, userId: string, characterId: string): Promise<ProfileMedia[]> {
-    const result = await db
+export function profileMediaStatement(db: D1Database, userId: string, characterId: string): D1PreparedStatement {
+    return db
         .prepare(
             `SELECT id,
                 sfw_image_key,
@@ -280,33 +280,36 @@ export async function getProfileMedia(db: D1Database, userId: string, characterI
          ORDER BY created_at, id`,
         )
         .bind(characterId, userId)
-        .all<{
-            id: string
-            sfw_image_key: string | null
-            nsfw_image_key: string | null
-            sfw_preview_image_key: string | null
-            nsfw_preview_image_key: string | null
-            sfw_preview_content_type: string
-            nsfw_preview_content_type: string
-            sfw_preview_animated: number
-            nsfw_preview_animated: number
-            nsfw_blur_image_key: string | null
-            nsfw_blur_content_type: string
-            sfw_content_type: string | null
-            nsfw_content_type: string | null
-            sfw_artist: string
-            nsfw_artist: string
-            sfw_width: number | null
-            sfw_height: number | null
-            sfw_preview_width: number | null
-            sfw_preview_height: number | null
-            nsfw_width: number | null
-            nsfw_height: number | null
-            nsfw_preview_width: number | null
-            nsfw_preview_height: number | null
-        }>()
+}
 
-    return result.results.map((media) => ({
+export type ProfileMediaRow = {
+    id: string
+    sfw_image_key: string | null
+    nsfw_image_key: string | null
+    sfw_preview_image_key: string | null
+    nsfw_preview_image_key: string | null
+    sfw_preview_content_type: string
+    nsfw_preview_content_type: string
+    sfw_preview_animated: number
+    nsfw_preview_animated: number
+    nsfw_blur_image_key: string | null
+    nsfw_blur_content_type: string
+    sfw_content_type: string | null
+    nsfw_content_type: string | null
+    sfw_artist: string
+    nsfw_artist: string
+    sfw_width: number | null
+    sfw_height: number | null
+    sfw_preview_width: number | null
+    sfw_preview_height: number | null
+    nsfw_width: number | null
+    nsfw_height: number | null
+    nsfw_preview_width: number | null
+    nsfw_preview_height: number | null
+}
+
+export function mapProfileMediaRows(rows: Array<ProfileMediaRow>): ProfileMedia[] {
+    return rows.map((media) => ({
         id: media.id,
         sfwImageKey: media.sfw_image_key,
         nsfwImageKey: media.nsfw_image_key,
@@ -333,8 +336,17 @@ export async function getProfileMedia(db: D1Database, userId: string, characterI
     }))
 }
 
-export async function getProfileGalleryTabs(db: D1Database, userId: string, characterId: string): Promise<ProfileGalleryTab[]> {
-    const [tabResult, rowResult] = await Promise.all([
+export async function getProfileMedia(db: D1Database, userId: string, characterId: string): Promise<ProfileMedia[]> {
+    const result = await profileMediaStatement(db, userId, characterId).all<ProfileMediaRow>()
+    return mapProfileMediaRows(result.results)
+}
+
+export function profileGalleryTabsStatements(
+    db: D1Database,
+    userId: string,
+    characterId: string,
+): [D1PreparedStatement, D1PreparedStatement] {
+    return [
         db
             .prepare(
                 `SELECT id, name, sort_order
@@ -343,12 +355,7 @@ export async function getProfileGalleryTabs(db: D1Database, userId: string, char
                AND user_id = ?
              ORDER BY sort_order, name`,
             )
-            .bind(characterId, userId)
-            .all<{
-                id: string
-                name: string
-                sort_order: number
-            }>(),
+            .bind(characterId, userId),
         db
             .prepare(
                 `SELECT character_gallery_rows.id            AS row_id,
@@ -364,20 +371,29 @@ export async function getProfileGalleryTabs(db: D1Database, userId: string, char
                AND character_gallery_rows.user_id = ?
              ORDER BY character_gallery_rows.sort_order, character_gallery_row_media.sort_order`,
             )
-            .bind(characterId, userId)
-            .all<{
-                row_id: string
-                tab_id: string
-                row_sort_order: number
-                force_full_width: number | null
-                media_id: string | null
-                media_sort_order: number | null
-            }>(),
-    ])
+            .bind(characterId, userId),
+    ]
+}
 
+export type GalleryTabRow = {
+    id: string
+    name: string
+    sort_order: number
+}
+
+export type GalleryRowJoinRow = {
+    row_id: string
+    tab_id: string
+    row_sort_order: number
+    force_full_width: number | null
+    media_id: string | null
+    media_sort_order: number | null
+}
+
+export function assembleProfileGalleryTabs(tabRows: Array<GalleryTabRow>, joinRows: Array<GalleryRowJoinRow>): ProfileGalleryTab[] {
     const rowsByTab = new Map<string, ProfileGalleryTab['rows']>()
 
-    for (const row of rowResult.results) {
+    for (const row of joinRows) {
         const tabRows = rowsByTab.get(row.tab_id) ?? []
         let tabRow = tabRows.find((candidate) => candidate.id === row.row_id)
 
@@ -396,11 +412,17 @@ export async function getProfileGalleryTabs(db: D1Database, userId: string, char
         }
     }
 
-    return tabResult.results.map((tab) => ({
+    return tabRows.map((tab) => ({
         id: tab.id,
         name: tab.name,
         rows: normalizeGalleryRowFullWidths(splitOversizedGalleryRows(rowsByTab.get(tab.id) ?? [])),
     }))
+}
+
+export async function getProfileGalleryTabs(db: D1Database, userId: string, characterId: string): Promise<ProfileGalleryTab[]> {
+    const [tabStatement, rowStatement] = profileGalleryTabsStatements(db, userId, characterId)
+    const [tabResult, rowResult] = await Promise.all([tabStatement.all<GalleryTabRow>(), rowStatement.all<GalleryRowJoinRow>()])
+    return assembleProfileGalleryTabs(tabResult.results, rowResult.results)
 }
 
 export function findFolderPath(folders: ProfileFolder[], pathSegments: string[]): ProfileFolder[] {
