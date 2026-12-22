@@ -1217,6 +1217,17 @@ export function initCharacterSettings(initialData) {
             throw error
         }
 
+        if (disposed && !uploadCenter()) {
+            // The page and its Upload Center navigated away. The final request
+            // would accept a background job no monitor can follow, so release
+            // the staged uploads instead of orphaning accepted work.
+            await abortChunkedUploads(initResult.mediaId, [
+                {rating: 'sfw', image: sfwImage, upload: initResult.uploads.sfw},
+                {rating: 'nsfw', image: nsfwImage, upload: initResult.uploads.nsfw},
+            ])
+            throw new Error('The page changed before the upload could finish.')
+        }
+
         if (progress) progress({status: 'Finalizing', percent: 95, detail: 'Finishing upload'})
         const result = await apiFetch('/api/characters/' + encodeURIComponent(character.id) + '/media/chunked/complete', {
             method: 'POST',

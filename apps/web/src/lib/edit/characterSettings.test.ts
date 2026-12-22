@@ -387,9 +387,10 @@ function createHarness(markup = pageMarkup): Harness {
     vi.stubGlobal('XMLHttpRequest', FakeXhr)
     vi.stubGlobal('window', domWindow)
     // linkedom's window proxies unknown properties to the process-wide global
-    // object, so the page-level late-media bridge slot must be cleared per
-    // harness to simulate a fresh window.
+    // object, so the page-level bridge and Upload Center slots must be
+    // cleared per harness to simulate a fresh window.
     Reflect.deleteProperty(globalThis, 'myocLateGalleryMedia')
+    Reflect.deleteProperty(globalThis, 'myocUploadCenter')
     vi.stubGlobal('document', rawDocument)
     vi.stubGlobal('Element', (domWindow as unknown as {Element: unknown}).Element)
     vi.stubGlobal('navigator', {onLine: true, userAgent: 'test-agent'})
@@ -3047,8 +3048,35 @@ function filesField(harness: Harness): Field {
 }
 
 describe('late gallery media', () => {
+    it('releases staged uploads when the page navigates away before the final request', async () => {
+        const harness = start()
+        routeChunkedUpload(harness)
+        let heldChunk: FakeXhrInstance | undefined
+        harness.queueXhr((xhr) => {
+            heldChunk = xhr
+        })
+
+        setFiles(fieldById(harness, 'gallery-image-sfw-file'), [imageFile('big.png', new Uint8Array(1200))])
+        dispatch(harness, fieldById(harness, 'gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'upload-image-form'), 'submit')
+        await flush()
+
+        // Client-side navigation removes the editor and its Upload Center.
+        dispose?.()
+        dispose = null
+
+        required(heldChunk, 'held chunk').onload?.()
+        await settle(harness)
+
+        // No monitor can follow an accepted job, so the session is released
+        // instead of the final request accepting background work.
+        expect(callsFor(harness, 'POST', '/media/chunked/complete')).toHaveLength(0)
+        expect(callsFor(harness, 'DELETE', '/media/chunked/m9/sfw/up-sfw')).toHaveLength(1)
+    })
     it('adopts gallery media that finishes after a replacement editor mounts', async () => {
         const harness = start()
+        // The page and its Upload Center stay mounted; only the editor revalidates.
+        harness.window.myocUploadCenter = {track: vi.fn()}
         routeChunkedUpload(harness)
         let heldChunk: FakeXhrInstance | undefined
         harness.queueXhr((xhr) => {
@@ -3083,6 +3111,8 @@ describe('late gallery media', () => {
 
     it('adopts media that finished between disposal and remount and keeps other characters queued', async () => {
         const harness = start()
+        // The page and its Upload Center stay mounted; only the editor revalidates.
+        harness.window.myocUploadCenter = {track: vi.fn()}
         routeChunkedUpload(harness)
         let heldChunk: FakeXhrInstance | undefined
         harness.queueXhr((xhr) => {
@@ -3135,6 +3165,8 @@ describe('late gallery media', () => {
 
     it('does not re-add media deleted before the old upload result arrives', async () => {
         const harness = start()
+        // The page and its Upload Center stay mounted; only the editor revalidates.
+        harness.window.myocUploadCenter = {track: vi.fn()}
         routeChunkedUpload(harness)
         let heldChunk: FakeXhrInstance | undefined
         harness.queueXhr((xhr) => {
@@ -3178,6 +3210,8 @@ describe('late gallery media', () => {
 
     it('rejects a late upload result for media a previous controller deleted', async () => {
         const harness = start()
+        // The page and its Upload Center stay mounted; only the editor revalidates.
+        harness.window.myocUploadCenter = {track: vi.fn()}
         routeChunkedUpload(harness)
         let heldChunk: FakeXhrInstance | undefined
         harness.queueXhr((xhr) => {
@@ -3216,6 +3250,8 @@ describe('late gallery media', () => {
 
     it('keeps the deletion marker when a revalidation replaces the controller during the delete request', async () => {
         const harness = start()
+        // The page and its Upload Center stay mounted; only the editor revalidates.
+        harness.window.myocUploadCenter = {track: vi.fn()}
         routeChunkedUpload(harness)
         let heldChunk: FakeXhrInstance | undefined
         harness.queueXhr((xhr) => {
