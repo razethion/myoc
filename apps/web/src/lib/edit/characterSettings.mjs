@@ -100,7 +100,7 @@ function matchesSelector(target, selector) {
  */
 
 /**
- * @typedef {{queue: Array<LateGalleryMediaEntry>, flush: (() => void) | null, deleted: Set<string>}} LateGalleryMediaBridge
+ * @typedef {{queue: Array<LateGalleryMediaEntry>, flush: (() => void) | null, onDeleted: ((mediaId: string) => void) | null, deleted: Set<string>}} LateGalleryMediaBridge
  */
 
 /**
@@ -111,14 +111,16 @@ function matchesSelector(target, selector) {
  *
  * It also remembers media ids whose deletion any controller confirmed, so a
  * late result for removed media stays rejected across controller handoffs:
- * the late result can outlive the controller that made the deletion.
+ * the late result can outlive the controller that made the deletion. A
+ * confirmed deletion additionally notifies the controller that owns the page,
+ * which may hold the deleted media in a draft built from an older server pass.
  *
  * @returns {LateGalleryMediaBridge}
  */
 function lateMediaBridge() {
     const w = /** @type {Window & {myocLateGalleryMedia?: LateGalleryMediaBridge}} */ (window)
     if (!w.myocLateGalleryMedia) {
-        w.myocLateGalleryMedia = {queue: [], flush: null, deleted: new Set()}
+        w.myocLateGalleryMedia = {queue: [], flush: null, onDeleted: null, deleted: new Set()}
     }
     return w.myocLateGalleryMedia
 }
@@ -1293,6 +1295,24 @@ export function initCharacterSettings(initialData) {
     }
 
     /**
+     * Drop media that a confirmed deletion invalidated in this controller's
+     * draft. A deletion confirmed while this controller owns the page arrives
+     * through the bridge; a draft built from a server pass that predates an
+     * earlier confirmation is cleaned up when this controller mounts.
+     */
+    function reconcileDeletedGalleryMedia() {
+        let removed = false
+        for (const mediaId of [...lateMediaBridge().deleted]) {
+            if (mediaLibrary.has(mediaId)) {
+                mediaLibrary.delete(mediaId)
+                removeMediaFromLayouts(mediaId)
+                removed = true
+            }
+        }
+        if (removed) renderGallery()
+    }
+
+    /**
      * @param {string} mediaId
      * @param {string} rating
      * @param {PreflightedImage} image
@@ -1808,8 +1828,11 @@ export function initCharacterSettings(initialData) {
                 // The server deleted the media even if a revalidation replaced
                 // this controller mid-request; record the marker on the shared
                 // bridge before the disposed check so the confirmation is never
-                // lost, and the late result stays rejected for every controller.
-                lateMediaBridge().deleted.add(mediaId)
+                // lost, then notify the controller that owns the page — it may
+                // hold the deleted media in a draft from an older server pass.
+                const bridge = lateMediaBridge()
+                bridge.deleted.add(mediaId)
+                if (bridge.onDeleted) bridge.onDeleted(mediaId)
                 if (disposed) return
                 mediaLibrary.delete(mediaId)
                 removeMediaFromLayouts(mediaId)
@@ -2286,9 +2309,13 @@ export function initCharacterSettings(initialData) {
             dialog.close()
         }
     }
-    // Adopt gallery media whose upload finished while no controller was live.
+    // Adopt gallery media whose upload finished while no controller was live,
+    // and drop media whose deletion was confirmed before this controller's
+    // server pass was rendered.
     const lateBridge = lateMediaBridge()
     lateBridge.flush = flushLateGalleryMedia
+    lateBridge.onDeleted = reconcileDeletedGalleryMedia
+    reconcileDeletedGalleryMedia()
     flushLateGalleryMedia()
     renderGallery()
     updateDeleteButtonState()
@@ -2297,6 +2324,9 @@ export function initCharacterSettings(initialData) {
         const bridge = lateMediaBridge()
         if (bridge.flush === flushLateGalleryMedia) {
             bridge.flush = null
+        }
+        if (bridge.onDeleted === reconcileDeletedGalleryMedia) {
+            bridge.onDeleted = null
         }
         for (const [target, type, handler, options] of ownedListeners) {
             target.removeEventListener(type, handler, options)

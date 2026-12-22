@@ -386,6 +386,10 @@ function createHarness(markup = pageMarkup): Harness {
     vi.stubGlobal('fetch', fetchMock)
     vi.stubGlobal('XMLHttpRequest', FakeXhr)
     vi.stubGlobal('window', domWindow)
+    // linkedom's window proxies unknown properties to the process-wide global
+    // object, so the page-level late-media bridge slot must be cleared per
+    // harness to simulate a fresh window.
+    Reflect.deleteProperty(globalThis, 'myocLateGalleryMedia')
     vi.stubGlobal('document', rawDocument)
     vi.stubGlobal('Element', (domWindow as unknown as {Element: unknown}).Element)
     vi.stubGlobal('navigator', {onLine: true, userAgent: 'test-agent'})
@@ -895,6 +899,61 @@ describe('media pool interactions', () => {
         expect(poolItems(harness)).toHaveLength(0)
         expect(mediaInRow(harness, 0)).toEqual([])
         expect(dialogState(harness, 'delete-media-modal').open).toBe(false)
+    })
+
+    it('removes media from a live successor when a pending delete is confirmed', async () => {
+        const harness = start({
+            media: [mediaItem('m1')],
+            galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])],
+        })
+        let settleDelete: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'DELETE',
+            '/api/characters/c1/media/m1',
+            () =>
+                new Promise((resolve) => {
+                    settleDelete = resolve
+                }),
+        )
+
+        dispatch(harness, required(poolItems(harness)[0]?.querySelector('[data-remove-image]'), 'remove image'), 'click')
+        dispatch(harness, query(harness, '[data-confirm-delete-media]'), 'click')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // A replacement mounts from a server pass rendered before the deletion.
+        dispose = initCharacterSettings(baseOptions({media: [mediaItem('m1')], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])]}))
+        expect(poolItems(harness)).toHaveLength(1)
+
+        // The predecessor's delete is confirmed now; the live successor must
+        // drop the deleted media from its pool and layouts.
+        settleDelete?.(jsonResponse({}, {status: 204}))
+        await settle(harness)
+
+        expect(poolItems(harness)).toHaveLength(0)
+        expect(mediaInRow(harness, 0)).toEqual([])
+    })
+
+    it('drops media whose deletion was confirmed before a stale-snapshot controller mounted', async () => {
+        const harness = start({
+            media: [mediaItem('m1')],
+            galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])],
+        })
+        onFetch(harness, 'DELETE', '/api/characters/c1/media/m1', jsonResponse({}, {status: 204}))
+
+        dispatch(harness, required(poolItems(harness)[0]?.querySelector('[data-remove-image]'), 'remove image'), 'click')
+        dispatch(harness, query(harness, '[data-confirm-delete-media]'), 'click')
+        await settle(harness)
+
+        dispose?.()
+        dispose = null
+        // A replacement mounts from a server pass that still lists the deleted media.
+        dispose = initCharacterSettings(baseOptions({media: [mediaItem('m1')], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])]}))
+
+        expect(poolItems(harness)).toHaveLength(0)
+        expect(mediaInRow(harness, 0)).toEqual([])
     })
 
     it('keeps a disposed media delete from rewriting the reused gallery', async () => {
