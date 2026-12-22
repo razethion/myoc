@@ -164,6 +164,10 @@ const pageMarkup = `<!doctype html><html><body>
 </main>
 </body></html>`
 
+function revisionOf(media: TestMedia): string {
+    return JSON.stringify([media.sfwImageKey, media.nsfwImageKey, media.sfwArtist, media.nsfwArtist])
+}
+
 function mediaItem(id: string, overrides: Partial<TestMedia> = {}): TestMedia {
     return {
         id,
@@ -3070,6 +3074,100 @@ function filesField(harness: Harness): Field {
 }
 
 describe('late gallery media', () => {
+    it('binds an open edit draft to the revision it displayed', async () => {
+        const harness = placedHarness([mediaItem('m1', {sfwArtist: 'Old'})])
+        // The page and its Upload Center stay mounted; only the editor revalidates.
+        harness.window.myocUploadCenter = {track: vi.fn()}
+        onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/init', () =>
+            jsonResponse({mediaId: 'm1', uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}}}),
+        )
+        let settleComplete: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'POST',
+            '/api/characters/c1/media/m1/chunked/complete',
+            () =>
+                new Promise((resolve) => {
+                    settleComplete = resolve
+                }),
+        )
+
+        openEditModal(harness)
+        setFiles(fieldById(harness, 'edit-gallery-image-sfw-file'), [imageFile()])
+        dispatch(harness, fieldById(harness, 'edit-gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        dispose = initCharacterSettings(
+            baseOptions({media: [mediaItem('m1', {sfwArtist: 'Old'})], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])]}),
+        )
+        // The successor opens its edit dialog on the pre-commit version.
+        openEditModal(harness)
+
+        // The predecessor's replacement commits while the dialog is open, and the
+        // live controller adopts the committed record.
+        settleComplete?.(jsonResponse({media: mediaItem('m1', {sfwArtist: 'Replaced', sfwImageKey: 'key-sfw'})}))
+        await settle(harness)
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Replaced')
+
+        // Submitting the still-open draft must bind to the version it displayed,
+        // so the stale submission conflicts instead of overwriting the
+        // committed credits with values the user never saw.
+        onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/complete', () =>
+            jsonResponse({media: mediaItem('m1', {sfwArtist: 'Draft'})}),
+        )
+        fieldById(harness, 'edit-gallery-image-sfw-artist').value = 'Draft'
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await settle(harness)
+
+        expect(lastBody(harness, 'POST', '/media/m1/chunked/complete')).toMatchObject({
+            expectedMediaRevision: revisionOf(mediaItem('m1', {sfwArtist: 'Old'})),
+            sfwArtist: 'Draft',
+        })
+    })
+
+    it('keeps a newer record when a queued replacement is based on an older revision', async () => {
+        const harness = placedHarness([mediaItem('m1', {sfwArtist: 'Old'})])
+        // The page and its Upload Center stay mounted; only the editor revalidates.
+        harness.window.myocUploadCenter = {track: vi.fn()}
+        onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/init', () =>
+            jsonResponse({mediaId: 'm1', uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}}}),
+        )
+        let settleComplete: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'POST',
+            '/api/characters/c1/media/m1/chunked/complete',
+            () =>
+                new Promise((resolve) => {
+                    settleComplete = resolve
+                }),
+        )
+
+        openEditModal(harness)
+        setFiles(fieldById(harness, 'edit-gallery-image-sfw-file'), [imageFile()])
+        dispatch(harness, fieldById(harness, 'edit-gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // The successor's server pass is newer than the pending session's base:
+        // the credits already differ from what that session replaced.
+        dispose = initCharacterSettings(
+            baseOptions({media: [mediaItem('m1', {sfwArtist: 'Newer'})], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])]}),
+        )
+
+        settleComplete?.(jsonResponse({media: mediaItem('m1', {sfwArtist: 'Replaced', sfwImageKey: 'key-sfw'})}))
+        await settle(harness)
+
+        // The delayed job result carries completion-time media; it must not roll
+        // the newer record back to an older snapshot.
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Newer')
+    })
+
     it('hands a replacement committed across revalidation to the live successor', async () => {
         const harness = placedHarness([mediaItem('m1', {sfwArtist: 'Old'})])
         // The page and its Upload Center stay mounted; only the editor revalidates.

@@ -96,7 +96,15 @@ function matchesSelector(target, selector) {
 }
 
 /**
- * @typedef {{characterId: string, media: SettingsMedia}} LateGalleryMediaEntry
+ * The media version tuple the server's expectedMediaRevision compares against.
+ * @param {SettingsMedia} media
+ */
+function mediaRevisionJson(media) {
+    return JSON.stringify([media.sfwImageKey, media.nsfwImageKey, media.sfwArtist, media.nsfwArtist])
+}
+
+/**
+ * @typedef {{characterId: string, media: SettingsMedia, basedOn: string | null}} LateGalleryMediaEntry
  */
 
 /**
@@ -242,6 +250,8 @@ export function initCharacterSettings(initialData) {
     let bulkUploadFiles = []
     /** @type {string} */
     let editTargetMediaId = ''
+    /** @type {string | null} */
+    let editDialogRevision = null
     let editRemoveSfw = false
     let editRemoveNsfw = false
     /** @type {CropperInstance | null} */
@@ -1269,7 +1279,7 @@ export function initCharacterSettings(initialData) {
             // The upload was accepted; queue the media for the controller that owns
             // the page next, and tell it now if one is already mounted.
             const bridge = lateMediaBridge()
-            bridge.queue.push({characterId: character.id, media})
+            bridge.queue.push({characterId: character.id, media, basedOn: null})
             if (bridge.flush) bridge.flush()
             return
         }
@@ -1291,27 +1301,34 @@ export function initCharacterSettings(initialData) {
      */
     function flushLateGalleryMedia() {
         const bridge = lateMediaBridge()
-        /** @type {Array<SettingsMedia>} */
+        /** @type {Array<LateGalleryMediaEntry>} */
         const mine = []
         bridge.queue = bridge.queue.filter((entry) => {
             if (entry.characterId === character.id) {
-                mine.push(entry.media)
+                mine.push(entry)
                 return false
             }
             return true
         })
         let updatedExisting = false
-        for (const media of mine) {
-            if (bridge.deleted.has(media.id)) continue
-            if (mediaLibrary.has(media.id)) {
+        for (const entry of mine) {
+            if (bridge.deleted.has(entry.media.id)) continue
+            if (mediaLibrary.has(entry.media.id)) {
                 // A replacement committed while the previous controller owned the
-                // page: adopt the committed record so the next edit of this item
-                // sends the current media revision instead of a stale one.
-                mediaLibrary.set(media.id, media)
-                updatedExisting = true
+                // page: adopt the committed record only when this controller still
+                // holds the exact revision that session replaced. A job result
+                // carries its completion-time media, so a record this page holds
+                // from a newer save or a newer server pass must not be rolled back
+                // to an older snapshot; skipping it keeps the next edit's revision
+                // check pointed at current server state.
+                const current = /** @type {SettingsMedia} */ (mediaLibrary.get(entry.media.id))
+                if (entry.basedOn !== null && mediaRevisionJson(current) === entry.basedOn) {
+                    mediaLibrary.set(entry.media.id, entry.media)
+                    updatedExisting = true
+                }
                 continue
             }
-            addUploadedMedia(media)
+            addUploadedMedia(entry.media)
         }
         if (updatedExisting) renderGallery()
     }
@@ -1457,6 +1474,10 @@ export function initCharacterSettings(initialData) {
         const media = mediaLibrary.get(mediaId)
         if (!media) return
         editTargetMediaId = mediaId
+        // Bind the draft to the version the dialog displays: if the library
+        // record changes while the dialog is open, submission must conflict
+        // instead of overwriting newer state with values the user never saw.
+        editDialogRevision = mediaRevisionJson(media)
         editImageSfwArtistInput.value = media.sfwArtist || ''
         editImageNsfwArtistInput.value = media.nsfwArtist || ''
         editRemoveSfw = false
@@ -2017,7 +2038,7 @@ export function initCharacterSettings(initialData) {
         // The edit dialog's close handler clears editTargetMediaId, so the media id
         // is captured here too.
         const targetMediaId = editTargetMediaId
-        const submitMedia = mediaLibrary.get(targetMediaId)
+        const submitRevision = editDialogRevision
         const sfwArtist = editImageSfwArtistInput.value
         const nsfwArtist = editImageNsfwArtistInput.value
         const removeSfw = editRemoveSfw
@@ -2049,19 +2070,14 @@ export function initCharacterSettings(initialData) {
                 : null
             /** @type {Record<string, unknown>} */
             const completeBody = {sfwArtist, nsfwArtist, removeSfw, removeNsfw}
-            if (submitMedia) {
-                // Bind the operation to the media version this editor saw: the variant
-                // keys change on every newer replacement or removal and the artist
-                // credits on every newer credits save, so the server rejects a
-                // superseded session even when a save lands within the same
-                // wall-clock second, and an init started after disposal cannot
-                // legitimize the stale operation.
-                completeBody.expectedMediaRevision = JSON.stringify([
-                    submitMedia.sfwImageKey,
-                    submitMedia.nsfwImageKey,
-                    submitMedia.sfwArtist,
-                    submitMedia.nsfwArtist,
-                ])
+            if (submitRevision !== null) {
+                // Bind the operation to the media version the dialog displayed, not
+                // the live record: the variant keys change on every newer replacement
+                // or removal and the artist credits on every newer credits save, so
+                // the server rejects a superseded session even when a save lands
+                // within the same wall-clock second, and an init started after
+                // disposal cannot legitimize the stale operation.
+                completeBody.expectedMediaRevision = submitRevision
             }
             try {
                 if (initResult && sfwImage) {
@@ -2108,7 +2124,11 @@ export function initCharacterSettings(initialData) {
                 // controller that owns the page next. Dropping it would leave a
                 // stale media revision there and a false conflict on its next edit.
                 const bridge = lateMediaBridge()
-                bridge.queue.push({characterId: character.id, media: result.media})
+                bridge.queue.push({
+                    characterId: character.id,
+                    media: result.media,
+                    basedOn: /** @type {string | null} */ (completeBody.expectedMediaRevision ?? null),
+                })
                 if (bridge.flush) bridge.flush()
                 return
             }
