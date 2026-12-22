@@ -1742,15 +1742,19 @@ export function initCharacterSettings(initialData) {
             return
         }
         if (matchesSelector(event.target, '[data-confirm-delete-media]') && pendingDeleteMediaId) {
+            // The dialog can target another item (or none) while the request is in
+            // flight; the local cleanup must match the item that was deleted.
+            const mediaId = pendingDeleteMediaId
             try {
-                await apiFetch(
-                    '/api/characters/' + encodeURIComponent(character.id) + '/media/' + encodeURIComponent(pendingDeleteMediaId),
-                    {method: 'DELETE'},
-                )
+                await apiFetch('/api/characters/' + encodeURIComponent(character.id) + '/media/' + encodeURIComponent(mediaId), {
+                    method: 'DELETE',
+                })
                 if (disposed) return
-                mediaLibrary.delete(pendingDeleteMediaId)
-                removeMediaFromLayouts(pendingDeleteMediaId)
-                deleteMediaModal.close()
+                mediaLibrary.delete(mediaId)
+                removeMediaFromLayouts(mediaId)
+                if (pendingDeleteMediaId === mediaId) {
+                    deleteMediaModal.close()
+                }
                 renderGallery()
             } catch (error) {
                 if (disposed) return
@@ -1902,6 +1906,12 @@ export function initCharacterSettings(initialData) {
     bind(editImageArtistForm, 'submit', async (event) => {
         event.preventDefault()
         const submitButton = /** @type {HTMLButtonElement} */ (editImageArtistForm.querySelector('button[type="submit"]'))
+        // A same-character revalidation closes and resets the reused dialog while a
+        // request is in flight; the accepted replacement keeps the submitted values.
+        const sfwArtist = editImageSfwArtistInput.value
+        const nsfwArtist = editImageNsfwArtistInput.value
+        const removeSfw = editRemoveSfw
+        const removeNsfw = editRemoveNsfw
         try {
             setLoading(submitButton, true, 'Saving...')
             const [sfwImage, nsfwImage] = await Promise.all([
@@ -1928,12 +1938,7 @@ export function initCharacterSettings(initialData) {
                   )
                 : null
             /** @type {Record<string, unknown>} */
-            const completeBody = {
-                sfwArtist: editImageSfwArtistInput.value,
-                nsfwArtist: editImageNsfwArtistInput.value,
-                removeSfw: editRemoveSfw,
-                removeNsfw: editRemoveNsfw,
-            }
+            const completeBody = {sfwArtist, nsfwArtist, removeSfw, removeNsfw}
             try {
                 if (initResult && sfwImage) {
                     completeBody.sfwUpload = await uploadChunkedImage(editTargetMediaId, 'sfw', sfwImage, initResult.uploads.sfw)

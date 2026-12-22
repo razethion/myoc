@@ -959,6 +959,37 @@ describe('media pool interactions', () => {
         expect(toastTexts(harness)).toEqual([])
     })
 
+    it('removes the item the delete was started for, not the current dialog target', async () => {
+        const harness = start({
+            media: [mediaItem('m1'), mediaItem('m2')],
+            galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1', 'm2']}])],
+        })
+        let settleDelete: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'DELETE',
+            '/api/characters/c1/media/m1',
+            () =>
+                new Promise((resolve) => {
+                    settleDelete = resolve
+                }),
+        )
+
+        dispatch(harness, required(poolItems(harness)[0]?.querySelector('[data-remove-image]'), 'remove image'), 'click')
+        dispatch(harness, query(harness, '[data-confirm-delete-media]'), 'click')
+        await flush()
+
+        // The delete dialog is reopened for another item while the first request is in flight.
+        dispatch(harness, required(poolItems(harness)[1]?.querySelector('[data-remove-image]'), 'remove image'), 'click')
+
+        settleDelete?.(jsonResponse({}, {status: 204}))
+        await settle(harness)
+
+        expect(mediaInRow(harness, 0)).toEqual(['m2'])
+        // The dialog still targets the second item, so it stays open.
+        expect(dialogState(harness, 'delete-media-modal').open).toBe(true)
+    })
+
     it('shows an alert when media deletion fails', async () => {
         const harness = start({media: [mediaItem('m1')], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])]})
         onFetch(harness, 'DELETE', '/api/characters/c1/media/m1', jsonResponse({error: 'Media is in use'}, {ok: false, status: 409}))
@@ -2047,6 +2078,51 @@ describe('edit media dialog', () => {
         await flush()
 
         expect(toastTexts(harness)).toEqual([])
+    })
+
+    it('keeps replacement credits captured before the upload session starts', async () => {
+        const harness = placedHarness([mediaItem('m1')])
+        let settleInit: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'POST',
+            '/api/characters/c1/media/m1/chunked/init',
+            () =>
+                new Promise((resolve) => {
+                    settleInit = resolve
+                }),
+        )
+        let settleComplete: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'POST',
+            '/api/characters/c1/media/m1/chunked/complete',
+            () =>
+                new Promise((resolve) => {
+                    settleComplete = resolve
+                }),
+        )
+
+        openEditModal(harness)
+        fieldById(harness, 'edit-gallery-image-sfw-artist').value = 'Ann'
+        setFiles(fieldById(harness, 'edit-gallery-image-sfw-file'), [imageFile()])
+        dispatch(harness, fieldById(harness, 'edit-gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await flush()
+
+        // Revalidation mounts a replacement, which closes and resets the reused dialog.
+        dispose?.()
+        dispose = null
+        dispose = initCharacterSettings(baseOptions())
+        // linkedom's form.reset() is a no-op; model the browser reset.
+        fieldById(harness, 'edit-gallery-image-sfw-artist').value = ''
+
+        settleInit?.(jsonResponse({mediaId: 'm1', uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}}}))
+        await settle(harness)
+
+        expect(lastBody(harness, 'POST', '/media/m1/chunked/complete')).toMatchObject({sfwArtist: 'Ann'})
+        settleComplete?.(jsonResponse({media: mediaItem('m1')}))
+        await flush()
     })
 })
 
