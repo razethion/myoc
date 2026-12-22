@@ -38,7 +38,9 @@ type Harness = {
     bitmapWidth: number
     cropperInstances: FakeCropperInstance[]
     document: Document & {elementFromPoint: (x: number, y: number) => Element | null}
-    fetchMock: ReturnType<typeof vi.fn> & {routes: Array<{method: string; url: string; response: () => unknown}>}
+    fetchMock: ReturnType<typeof vi.fn> & {
+        routes: Array<{method: string; url: string; response: (request: {method?: string; signal?: AbortSignal}) => unknown}>
+    }
     pointTarget: Element | null
     timeouts: Map<number, {callback: () => void; ms: number}>
     toBlobValue: Blob | null
@@ -317,7 +319,7 @@ function createHarness(markup = pageMarkup): Harness {
     const fetchMock = vi.fn(async (url: string, options: {method?: string} = {}) => {
         for (const route of fetchMock.routes) {
             if (route.method === (options.method || 'GET') && url.startsWith(route.url)) {
-                return route.response()
+                return route.response(options)
             }
         }
         return jsonResponse({})
@@ -2308,6 +2310,7 @@ describe('profile image cropper', () => {
         expect(callsFor(harness, 'POST', '/api/image-uploads')).toHaveLength(1)
         const options = required(harness.trackOptions, 'track options')
         options.onReady({url: 'https://cdn.test/p.png', key: 'profile-k'})
+        await settle(harness)
 
         const preview = query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}
         expect(preview.src.startsWith('https://cdn.test/p.png?v=')).toBe(true)
@@ -2560,11 +2563,18 @@ describe('character settings save', () => {
             'https://cdn.test/p2.png?v=',
         )
 
-        // The successor's own portrait job updates the preview through the live path.
+        // The successor's own portrait job updates the preview through the live
+        // path: the job committed, so the witness now reports its key.
         const settleSecond = await startPendingProfileUpload(harness)
         settleSecond(jsonResponse({jobId: 'j2'}))
         await flush()
+        const witness = required(
+            harness.fetchMock.routes.find((entry) => entry.method === 'GET' && entry.url === '/api/characters/c1/portrait'),
+            'portrait witness route',
+        )
+        witness.response = () => jsonResponse({key: 'profile-3'})
         required(harness.trackOptions, 'second track options').onReady({url: 'https://cdn.test/p3.png', key: 'profile-3'})
+        await settle(harness)
         expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
             'https://cdn.test/p3.png?v=',
         )
@@ -2638,7 +2648,7 @@ describe('character settings save', () => {
         expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toBe('/profile.webp')
     })
 
-    it('discards a portrait re-check whose page portrait changed while it was in flight', async () => {
+    it('runs a late re-check and a live notification one at a time and ends on the newest commit', async () => {
         const harness = start()
         const settleUpload = await startPendingProfileUpload(harness)
         onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
@@ -2649,15 +2659,20 @@ describe('character settings save', () => {
         dispose?.()
         dispose = null
         let resolveRecheck: ((value: unknown) => void) | undefined
-        onFetch(
-            harness,
-            'GET',
-            '/api/characters/c1/portrait',
-            () =>
-                new Promise((resolve) => {
+        let recheckCalls = 0
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => {
+            recheckCalls += 1
+            if (recheckCalls === 1) {
+                // The late check reads the server while the successor's own
+                // job has not committed yet: the late portrait is current.
+                return new Promise((resolve) => {
                     resolveRecheck = resolve
-                }),
-        )
+                })
+            }
+            // The successor's job committed while the late check was in
+            // flight: the witness now reports the newest commit.
+            return jsonResponse({key: 'profile-3'})
+        })
         dispose = initCharacterSettings(
             baseOptions({character: {id: 'c1', userId: 'u1', name: 'Raz', profileImageKey: 'profile-2', description: ''}}),
         )
@@ -2672,9 +2687,154 @@ describe('character settings save', () => {
         resolveRecheck?.(jsonResponse({key: 'profile-1'}))
         await settle(harness)
 
+        // The checks run one at a time: the late one adopts its confirmed
+        // portrait, then the live one is checked against what the late one
+        // left behind and adopts the newest commit.
         expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
             'https://cdn.test/p3.png?v=',
         )
+    })
+
+    it('applies live portrait notifications in commit order, not arrival order', async () => {
+        const harness = start()
+        const settleFirstUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleFirstUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+        const firstOptions = required(harness.trackOptions, 'first track options')
+        const settleSecondUpload = await startPendingProfileUpload(harness)
+        settleSecondUpload(jsonResponse({jobId: 'j2'}))
+        await flush()
+        const secondOptions = required(harness.trackOptions, 'second track options')
+
+        // The jobs committed second-then-first and the Upload Center's
+        // concurrent polling reports the newest first: the older job's live
+        // notification must not replace the confirmed newer portrait.
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => jsonResponse({key: 'profile-2'}))
+        secondOptions.onReady({url: 'https://cdn.test/b.png', key: 'profile-2'})
+        firstOptions.onReady({url: 'https://cdn.test/a.png', key: 'profile-1'})
+        await settle(harness)
+
+        const src = (query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src
+        expect(src).toContain('https://cdn.test/b.png?v=')
+        expect(src).not.toContain('a.png')
+    })
+
+    it('shows the live portrait once the server confirms it', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => jsonResponse({key: 'profile-k'}))
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        required(harness.trackOptions, 'track options').onReady({url: 'https://cdn.test/p.png', key: 'profile-k'})
+        await settle(harness)
+
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
+            'https://cdn.test/p.png?v=',
+        )
+        expect(toastTexts(harness)).toContain('Profile image updated.')
+    })
+
+    it('shows the live portrait when the freshness check fails', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => jsonResponse({error: 'boom'}, {ok: false, status: 500}))
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        // Without a usable server answer the live path still shows the
+        // Upload Center's confirmed result, as it did before the witness route.
+        required(harness.trackOptions, 'track options').onReady({url: 'https://cdn.test/p.png', key: 'profile-k'})
+        await settle(harness)
+
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
+            'https://cdn.test/p.png?v=',
+        )
+        expect(toastTexts(harness)).toContain('Profile image updated.')
+    })
+
+    it('skips the live fallback when a newer portrait already applied', async () => {
+        const harness = start()
+        const settleFirstUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleFirstUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+        const firstOptions = required(harness.trackOptions, 'first track options')
+        const settleSecondUpload = await startPendingProfileUpload(harness)
+        settleSecondUpload(jsonResponse({jobId: 'j2'}))
+        await flush()
+        const secondOptions = required(harness.trackOptions, 'second track options')
+
+        // Both jobs replaced the same portrait. The newer job's check is
+        // confirmed and applies; the older job's check then gets no usable
+        // answer, and its fallback must not undo the applied newer portrait.
+        let recheckCalls = 0
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => {
+            recheckCalls += 1
+            if (recheckCalls === 1) return jsonResponse({key: 'profile-2'})
+            return jsonResponse({error: 'boom'}, {ok: false, status: 500})
+        })
+        secondOptions.onReady({url: 'https://cdn.test/b.png', key: 'profile-2'})
+        firstOptions.onReady({url: 'https://cdn.test/a.png', key: 'profile-1'})
+        await settle(harness)
+
+        const src = (query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src
+        expect(src).toContain('https://cdn.test/b.png?v=')
+        expect(src).not.toContain('a.png')
+    })
+
+    it('keeps the preview when the server reports no portrait', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => jsonResponse({key: null}))
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        // The server answered: its portrait (none) is not this job's, so the
+        // notification is genuinely superseded and nothing moves the page.
+        required(harness.trackOptions, 'track options').onReady({url: 'https://cdn.test/p.png', key: 'profile-k'})
+        await settle(harness)
+
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toBe('/profile.webp')
+        expect(toastTexts(harness)).not.toContain('Profile image updated.')
+    })
+
+    it('applies the live portrait through the fallback when the freshness check stalls', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        onFetch(
+            harness,
+            'GET',
+            '/api/characters/c1/portrait',
+            (request: {signal?: AbortSignal}) =>
+                new Promise((_resolve, reject) => {
+                    request.signal?.addEventListener('abort', () => reject(new Error('Request aborted')))
+                }),
+        )
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+
+        // The witness request never answers; the deadline aborts it, and the
+        // live path falls back to the Upload Center's confirmed result
+        // instead of hanging the chain behind it.
+        required(harness.trackOptions, 'track options').onReady({url: 'https://cdn.test/p.png', key: 'profile-k'})
+        await settle(harness)
+
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
+            'https://cdn.test/p.png?v=',
+        )
+        expect(toastTexts(harness)).toContain('Profile image updated.')
     })
 
     it('hands a portrait re-check that lands after the editor remounted to the successor', async () => {
@@ -3761,6 +3921,48 @@ describe('late gallery media', () => {
         bridge.flush?.()
         await settle(harness)
 
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('New')
+    })
+
+    it('keeps later media revision checks moving when one stalls', async () => {
+        const harness = placedHarness([mediaItem('m1', {sfwArtist: 'Old'})])
+        const bridge = required(
+            (
+                harness.window as unknown as {
+                    myocLateGalleryMedia?: {
+                        queue: Array<{characterId: string; media: unknown; basedOn: string | null}>
+                        flush?: (() => void) | null
+                    }
+                }
+            ).myocLateGalleryMedia,
+            'late media bridge',
+        )
+        let recheckCalls = 0
+        onFetch(harness, 'GET', '/api/characters/c1/media/m1/revision', (request: {signal?: AbortSignal}) => {
+            recheckCalls += 1
+            if (recheckCalls === 1) {
+                return new Promise((_resolve, reject) => {
+                    request.signal?.addEventListener('abort', () => reject(new Error('Request aborted')))
+                })
+            }
+            return jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'New'}))})
+        })
+        bridge.queue.push({
+            characterId: 'c1',
+            media: mediaItem('m1', {sfwArtist: 'Mid'}),
+            basedOn: revisionOf(mediaItem('m1', {sfwArtist: 'Before'})),
+        })
+        bridge.queue.push({
+            characterId: 'c1',
+            media: mediaItem('m1', {sfwArtist: 'New'}),
+            basedOn: revisionOf(mediaItem('m1', {sfwArtist: 'Mid'})),
+        })
+        bridge.flush?.()
+        await settle(harness)
+
+        // The stalled first check is cut off by its deadline and leaves the
+        // record alone; the second check then runs and adopts the newest
+        // commit instead of waiting on the stalled connection forever.
         expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('New')
     })
 

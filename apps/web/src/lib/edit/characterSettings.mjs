@@ -368,43 +368,62 @@ export function initCharacterSettings(initialData) {
 
     /**
      * @param {string} url
-     * @param {RequestInit & {requestLabel?: string}} options
+     * @param {RequestInit & {requestLabel?: string, timeoutMs?: number}} options
      * @returns {Promise<any>}
      */
     async function apiFetch(url, options) {
         const requestLabel = options.requestLabel ? options.requestLabel : ''
+        const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 0
         const fetchOptions = {...options}
         delete fetchOptions.requestLabel
-        let response
+        delete fetchOptions.timeoutMs
+        // The deadline covers the whole request, response body included: a
+        // connection that stalls after the headers arrived must not hang a
+        // caller that later checks are serialized behind.
+        const controller = new AbortController()
+        /** @type {() => void} */
+        let clearDeadline = () => {}
+        if (timeoutMs > 0) {
+            const timer = window.setTimeout(() => controller.abort(), timeoutMs)
+            clearDeadline = () => window.clearTimeout(timer)
+        }
         try {
-            response = await fetch(url, {
-                ...fetchOptions,
-                headers: {
-                    ...(fetchOptions.headers ? fetchOptions.headers : {}),
-                    'x-csrf-token': csrfToken,
-                },
-            })
-        } catch (error) {
-            const message = /** @type {Error} */ (error).message || 'Network request failed'
-            const wrappedError = /** @type {RetryableError} */ (new Error(requestLabel ? requestLabel + ' failed: ' + message : message))
-            wrappedError.retryable = true
-            throw wrappedError
-        }
-        if (!response.ok) {
-            let message = 'Request failed'
+            let response
             try {
-                const body = await response.json()
-                message = body.error || message
-            } catch {}
-            const error = /** @type {RetryableError} */ (new Error(requestLabel ? requestLabel + ' failed: ' + message : message))
-            error.retryable = response.status === 429 || response.status >= 500
-            error.status = response.status
-            throw error
+                response = await fetch(url, {
+                    ...fetchOptions,
+                    signal: controller.signal,
+                    headers: {
+                        ...(fetchOptions.headers ? fetchOptions.headers : {}),
+                        'x-csrf-token': csrfToken,
+                    },
+                })
+            } catch (error) {
+                const message = /** @type {Error} */ (error).message || 'Network request failed'
+                const wrappedError = /** @type {RetryableError} */ (
+                    new Error(requestLabel ? requestLabel + ' failed: ' + message : message)
+                )
+                wrappedError.retryable = true
+                throw wrappedError
+            }
+            if (!response.ok) {
+                let message = 'Request failed'
+                try {
+                    const body = await response.json()
+                    message = body.error || message
+                } catch {}
+                const error = /** @type {RetryableError} */ (new Error(requestLabel ? requestLabel + ' failed: ' + message : message))
+                error.retryable = response.status === 429 || response.status >= 500
+                error.status = response.status
+                throw error
+            }
+            if (response.status === 204) {
+                return null
+            }
+            return await response.json()
+        } finally {
+            clearDeadline()
         }
-        if (response.status === 204) {
-            return null
-        }
-        return await response.json()
     }
 
     /**
@@ -1320,7 +1339,7 @@ export function initCharacterSettings(initialData) {
             // check, so even a notification whose captured key matches this
             // page can describe a portrait the server has since replaced. The
             // server decides every handoff.
-            reconcileSupersededPortrait(profile)
+            reconcileSupersededPortrait(profile, false)
             return false
         })
         /** @type {Array<LateGalleryMediaEntry>} */
@@ -1377,37 +1396,47 @@ export function initCharacterSettings(initialData) {
         if (updatedExisting) renderGallery()
     }
 
+    // Deadline for one server freshness check: checks are serialized, so a
+    // stalled request would otherwise block every check behind it forever.
+    const freshnessCheckTimeoutMs = 10000
+
     /** Chain of portrait freshness checks, run one at a time. */
     let portraitCheckChain = Promise.resolve()
 
     /**
-     * Reconcile a late portrait notification against the server's current
+     * Reconcile a portrait notification against the server's current
      * portrait. Notifications arrive in poll order, not commit order — the
      * Upload Center polls jobs concurrently — so checks run one at a time:
      * each check compares the server against what the previous check left on
      * the page, and a later commit's confirmation lands after, not across,
-     * an earlier one's.
+     * an earlier one's. Live notifications take the same path: two jobs can
+     * report readiness out of commit order, and only the job the server
+     * still reports may move the page.
      *
      * @param {LateProfileImageEntry} profile
+     * @param {boolean} live Whether the notification arrived on this
+     *   controller's own upload monitor, so a missing server answer falls
+     *   back to applying the Upload Center's confirmed result directly.
      */
-    function reconcileSupersededPortrait(profile) {
-        portraitCheckChain = portraitCheckChain.then(() => runPortraitFreshnessCheck(profile))
+    function reconcileSupersededPortrait(profile, live) {
+        portraitCheckChain = portraitCheckChain.then(() => runPortraitFreshnessCheck(profile, live))
     }
 
     /**
      * @param {LateProfileImageEntry} profile
+     * @param {boolean} live
      */
-    async function runPortraitFreshnessCheck(profile) {
+    async function runPortraitFreshnessCheck(profile, live) {
         // The whole step is contained: it runs on a serialized chain, and a
         // rejection would strand every check queued behind it, whose
         // notifications were already taken from the bridge.
         try {
-            const keyAtStart = character.profileImageKey
             /** @type {{key: string | null} | null} */
             let result = null
             try {
                 result = await apiFetch('/api/characters/' + encodeURIComponent(character.id) + '/portrait', {
                     requestLabel: 'Checking portrait version',
+                    timeoutMs: freshnessCheckTimeoutMs,
                 })
             } catch {
                 result = null
@@ -1421,17 +1450,31 @@ export function initCharacterSettings(initialData) {
                 if (bridge.flush) bridge.flush()
                 return
             }
-            if (!result) {
-                // A failed re-check keeps the page's portrait; a reload shows the
-                // server's state.
+            // An answer without a usable key — a failed or timed-out request,
+            // or a reply from an API owner that predates this route — does
+            // not describe the server. Nothing else writes the page portrait
+            // while this step runs: writes come only from chain steps, which
+            // run one at a time, so no separate local-movement guard is
+            // needed here.
+            if (result === null || (result.key !== null && typeof result.key !== 'string')) {
+                // The user is waiting on this upload and the Upload Center's
+                // own polling confirmed the job: without a usable server
+                // answer the live path still shows the committed image, as it
+                // did before the witness route — but only while the page
+                // still holds the portrait this job replaced. A chain step
+                // that already applied a newer portrait means this job is
+                // superseded, and a failed check must not undo that commit.
+                if (live && character.profileImageKey === profile.basedOn) {
+                    character.profileImageKey = profile.key
+                    characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
+                    showAlert('Profile image updated.', true)
+                }
                 return
             }
-            // A newer save or applied portrait moved the page on while the
-            // check was in flight; its answer no longer describes this page.
-            if (character.profileImageKey !== keyAtStart) return
             if (result.key === profile.key) {
                 character.profileImageKey = profile.key
                 characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
+                if (live) showAlert('Profile image updated.', true)
             }
         } catch {
             // Containment only; the chain must never reject.
@@ -1473,7 +1516,7 @@ export function initCharacterSettings(initialData) {
         try {
             const result = await apiFetch(
                 '/api/characters/' + encodeURIComponent(character.id) + '/media/' + encodeURIComponent(entry.media.id) + '/revision',
-                {requestLabel: 'Checking media version'},
+                {requestLabel: 'Checking media version', timeoutMs: freshnessCheckTimeoutMs},
             )
             if (disposed) {
                 // The page revalidated while this check was in flight: pass
@@ -2413,9 +2456,16 @@ export function initCharacterSettings(initialData) {
                             return
                         }
                         if (!result.url) return
-                        character.profileImageKey = result.key
-                        characterProfileImagePreview.src = result.url + '?v=' + Date.now()
-                        showAlert('Profile image updated.', true)
+                        // Notification order is not commit order — the Upload
+                        // Center polls jobs concurrently — so a live
+                        // notification takes the same serialized server check
+                        // as a handed-over one: only the job the server still
+                        // reports may move the page. Without a usable server
+                        // answer the check applies this result directly.
+                        reconcileSupersededPortrait(
+                            {characterId: character.id, key: result.key, url: result.url, basedOn: portraitKeyBefore},
+                            true,
+                        )
                     },
                     onFailed(error) {
                         if (disposed) return
