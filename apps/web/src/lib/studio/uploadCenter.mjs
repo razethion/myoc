@@ -166,6 +166,11 @@ export function initUploadCenter() {
         render()
         if (job.state === 'ready' && typeof record.onReady === 'function') record.onReady(job.result || {})
         if (job.state === 'failed' && typeof record.onFailed === 'function') record.onFailed(job.error || {})
+        if (job.state === 'canceled' && typeof record.onFailed === 'function') {
+            // The editor flow awaiting this job must not wait forever on a job
+            // that will never become ready.
+            record.onFailed(job.error && job.error.message ? job.error : {message: 'Upload canceled.'})
+        }
     }
 
     /**
@@ -181,6 +186,9 @@ export function initUploadCenter() {
         record.etag = response.headers.get('etag') || ''
         const body = await response.json()
         if (!body.job) throw new Error('Upload status was invalid.')
+        // A cancel can land while this status request is in flight; the stale
+        // response must not revive a job that already reached a final state.
+        if (['ready', 'failed', 'canceled'].includes(String(record.state))) return
         updateRecord(record, body.job)
     }
 

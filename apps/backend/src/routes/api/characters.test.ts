@@ -266,7 +266,6 @@ type CharacterRequestOptions = TestRequestOptions & {
 
 type ChunkedSfwInitBody = {
     mediaId: string
-    mediaUpdatedAt: string
     uploads: {
         sfw: {
             uploadId: string
@@ -7702,7 +7701,6 @@ describe('character media uploads', () => {
         expect(response.status).toBe(200)
         const body = (await response.json()) as {
             mediaId: string
-            mediaUpdatedAt: string
             uploads: {
                 nsfw: {
                     imageKey: string
@@ -7711,7 +7709,6 @@ describe('character media uploads', () => {
             }
         }
         expect(body.mediaId).toBe(media.id)
-        expect(body.mediaUpdatedAt).toBe(media.updated_at)
         expect(body.uploads.nsfw.contentType).toBe('image/webp')
         expect(mediaBucket.createMultipartUpload).toHaveBeenCalledWith(
             `characters/current-user/character-id/media/${media.id}/nsfw/${body.uploads.nsfw.imageKey}.webp`,
@@ -7781,7 +7778,7 @@ describe('character media uploads', () => {
         ).toEqual({sfw_image_key: media.sfw_image_key, nsfw_image_key: null})
     })
 
-    it('rejects a replacement completion initiated against a superseded media version', async () => {
+    it('rejects a replacement completion initiated against a superseded media revision', async () => {
         const sessionToken = 'session-token'
         const csrfToken = await createCsrfToken(sessionToken)
         const mediaBucket = createMockR2Bucket()
@@ -7791,12 +7788,20 @@ describe('character media uploads', () => {
         await seedCharacterRecord(character)
         await seedMediaRecord(media)
 
+        // A newer replacement save lands within the same wall-clock second, so only
+        // the variant keys reveal that the session was superseded.
+        await db.batch([
+            db
+                .prepare('UPDATE character_media SET sfw_image_key = ?, updated_at = ? WHERE id = ?')
+                .bind('newer-image-key', '2026-06-11 12:00:00', media.id),
+        ])
+
         const staleResponse = await completeExistingChunkedMedia(
             character.id,
             media.id,
             {
                 sfwArtist: 'Stale Artist',
-                expectedMediaUpdatedAt: '2020-01-01 00:00:00',
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key]),
             },
             db,
             {
@@ -7810,12 +7815,12 @@ describe('character media uploads', () => {
             error: 'The image changed while you were uploading. Reload and try again.',
         })
         expect(
-            await queryOne<{sfw_artist: string; updated_at: string}>(
-                'SELECT sfw_artist, updated_at FROM character_media WHERE id = ?',
+            await queryOne<{sfw_artist: string; sfw_image_key: string}>(
+                'SELECT sfw_artist, sfw_image_key FROM character_media WHERE id = ?',
                 [media.id],
                 db,
             ),
-        ).toEqual({sfw_artist: media.sfw_artist, updated_at: '2026-06-11 12:00:00'})
+        ).toEqual({sfw_artist: media.sfw_artist, sfw_image_key: 'newer-image-key'})
         expect(mediaBucket.delete).not.toHaveBeenCalled()
 
         const invalidResponse = await completeExistingChunkedMedia(
@@ -7823,7 +7828,7 @@ describe('character media uploads', () => {
             media.id,
             {
                 sfwArtist: 'Stale Artist',
-                expectedMediaUpdatedAt: 42,
+                expectedMediaRevision: 42,
             },
             db,
             {
@@ -7833,7 +7838,7 @@ describe('character media uploads', () => {
             },
         )
         expect(invalidResponse.status).toBe(400)
-        expect(await invalidResponse.json()).toEqual({error: 'expectedMediaUpdatedAt is invalid'})
+        expect(await invalidResponse.json()).toEqual({error: 'expectedMediaRevision is invalid'})
         expect(await queryOne<{sfw_artist: string}>('SELECT sfw_artist FROM character_media WHERE id = ?', [media.id], db)).toEqual({
             sfw_artist: media.sfw_artist,
         })
@@ -8094,7 +8099,7 @@ describe('character media uploads', () => {
             media.id,
             {
                 sfwArtist: 'New SFW Artist',
-                expectedMediaUpdatedAt: initBody.mediaUpdatedAt,
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key]),
                 sfwUpload: {
                     uploadId: initBody.uploads.sfw.uploadId,
                     imageKey: initBody.uploads.sfw.imageKey,

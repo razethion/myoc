@@ -216,6 +216,71 @@ describe('initUploadCenter', () => {
         })
     })
 
+    it('keeps a canceled job canceled when an in-flight status response lands late', async () => {
+        const harness = createHarness()
+        dispose = initUploadCenter()
+        trackJob(harness)
+
+        // A status request is in flight at the moment the cancel completes.
+        let settleStatus: ((value: unknown) => void) | undefined
+        harness.fetchMock.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    settleStatus = resolve
+                }),
+        )
+        const polling = harness.runPolls()
+        expect(settleStatus, 'status request started').toBeDefined()
+
+        harness.fetchMock.mockResolvedValueOnce(jsonResponse({job: {id: 'job-1', state: 'canceled'}}))
+        click(harness, statusRow(harness).querySelector('button') as HTMLElement)
+        await vi.waitFor(() => expect(statusRow(harness).textContent).toContain('Canceled'))
+
+        // The stale "processing" response must not revive the canceled job.
+        settleStatus?.(jsonResponse({job: {id: 'job-1', state: 'processing'}}))
+        await polling
+
+        expect(statusRow(harness).textContent).toContain('Canceled')
+        expect(statusRow(harness).textContent).not.toContain('Processing')
+    })
+
+    it('releases the awaiting callback when a job is canceled', async () => {
+        const harness = createHarness()
+        dispose = initUploadCenter()
+        const onFailed = vi.fn()
+        trackJob(harness, {onFailed})
+
+        harness.fetchMock.mockResolvedValueOnce(jsonResponse({job: {id: 'job-1', state: 'canceled'}}))
+        click(harness, statusRow(harness).querySelector('button') as HTMLElement)
+
+        await vi.waitFor(() => expect(onFailed).toHaveBeenCalledWith({message: 'Upload canceled.'}))
+    })
+
+    it('passes the server error to the awaiting callback when a canceled job reports one', async () => {
+        const harness = createHarness()
+        dispose = initUploadCenter()
+        const onFailed = vi.fn()
+        trackJob(harness, {onFailed})
+
+        harness.fetchMock.mockResolvedValueOnce(
+            jsonResponse({job: {id: 'job-1', state: 'canceled', error: {message: 'Upload stopped by maintenance.'}}}),
+        )
+        click(harness, statusRow(harness).querySelector('button') as HTMLElement)
+
+        await vi.waitFor(() => expect(onFailed).toHaveBeenCalledWith({message: 'Upload stopped by maintenance.'}))
+    })
+
+    it('renders a canceled job when nothing awaits the result', async () => {
+        const harness = createHarness()
+        dispose = initUploadCenter()
+        trackJob(harness, {onFailed: undefined})
+
+        harness.fetchMock.mockResolvedValueOnce(jsonResponse({job: {id: 'job-1', state: 'canceled'}}))
+        click(harness, statusRow(harness).querySelector('button') as HTMLElement)
+
+        await vi.waitFor(() => expect(statusRow(harness).textContent).toContain('Canceled'))
+    })
+
     it('reports a failed cancel request', async () => {
         const harness = createHarness()
         dispose = initUploadCenter()

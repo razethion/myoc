@@ -1269,6 +1269,14 @@ export function initCharacterSettings(initialData) {
     }
 
     /**
+     * Media ids whose deletion this controller confirmed with the server. A
+     * disposed controller's late upload result must not resurrect them.
+     *
+     * @type {Set<string>}
+     */
+    const deletedMediaIds = new Set()
+
+    /**
      * Take over gallery media that a disposed controller published while this
      * controller owns the page. Entries for other characters stay queued.
      */
@@ -1284,7 +1292,7 @@ export function initCharacterSettings(initialData) {
             return true
         })
         for (const media of mine) {
-            if (!mediaLibrary.has(media.id)) addUploadedMedia(media)
+            if (!mediaLibrary.has(media.id) && !deletedMediaIds.has(media.id)) addUploadedMedia(media)
         }
     }
 
@@ -1802,6 +1810,7 @@ export function initCharacterSettings(initialData) {
                     method: 'DELETE',
                 })
                 if (disposed) return
+                deletedMediaIds.add(mediaId)
                 mediaLibrary.delete(mediaId)
                 removeMediaFromLayouts(mediaId)
                 if (pendingDeleteMediaId === mediaId) {
@@ -1963,6 +1972,7 @@ export function initCharacterSettings(initialData) {
         // The edit dialog's close handler clears editTargetMediaId, so the media id
         // is captured here too.
         const targetMediaId = editTargetMediaId
+        const submitMedia = mediaLibrary.get(targetMediaId)
         const sfwArtist = editImageSfwArtistInput.value
         const nsfwArtist = editImageNsfwArtistInput.value
         const removeSfw = editRemoveSfw
@@ -1994,10 +2004,13 @@ export function initCharacterSettings(initialData) {
                 : null
             /** @type {Record<string, unknown>} */
             const completeBody = {sfwArtist, nsfwArtist, removeSfw, removeNsfw}
-            if (initResult) {
-                // The server rejects a completion whose media version was superseded
-                // while the session was open, so a stale save cannot delete a newer image.
-                completeBody.expectedMediaUpdatedAt = initResult.mediaUpdatedAt
+            if (submitMedia) {
+                // Bind the operation to the media version this editor saw: the variant
+                // keys change on every newer replacement or removal, so the server
+                // rejects a superseded session even when a save lands within the same
+                // wall-clock second, and an init started after disposal cannot
+                // legitimize the stale operation.
+                completeBody.expectedMediaRevision = JSON.stringify([submitMedia.sfwImageKey, submitMedia.nsfwImageKey])
             }
             try {
                 if (initResult && sfwImage) {

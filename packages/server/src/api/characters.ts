@@ -84,7 +84,6 @@ const HeightChartResponseSchema = responseSchema({heightChart: CharacterHeightCh
 const HeightChartUploadInitResponseSchema = responseSchema({upload: ChunkedUploadSchema})
 const ChunkedUploadInitResponseSchema = responseSchema({
     mediaId: z.string(),
-    mediaUpdatedAt: z.string().optional(),
     uploads: responseSchema({
         sfw: ChunkedUploadSchema.optional(),
         nsfw: ChunkedUploadSchema.optional(),
@@ -181,7 +180,7 @@ type ChunkedMediaInitRequest = {
 
 type ChunkedMediaCompleteRequest = {
     mediaId?: unknown
-    expectedMediaUpdatedAt?: unknown
+    expectedMediaRevision?: unknown
     sfwUpload?: unknown
     nsfwUpload?: unknown
     sfwPreview?: unknown
@@ -1951,11 +1950,7 @@ characterRoutes.post('/:id/media/:mediaId/chunked/init', async (c) => {
         )
     }
 
-    return jsonResponse(c, ChunkedUploadInitResponseSchema, {
-        mediaId: media.id,
-        mediaUpdatedAt: media.updated_at,
-        uploads: chunkedUploads,
-    })
+    return jsonResponse(c, ChunkedUploadInitResponseSchema, {mediaId: media.id, uploads: chunkedUploads})
 })
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive replacement failure paths. */
@@ -1977,7 +1972,7 @@ characterRoutes.post('/:id/media/:mediaId/chunked/complete', async (c) => {
     // A completion must match the media version its session was initiated
     // against; otherwise a superseded replacement could overwrite and delete
     // the image a newer save stored.
-    const stale = staleChunkedMediaCompletion(complete.body.expectedMediaUpdatedAt, media.updated_at)
+    const stale = staleChunkedMediaCompletion(complete.body.expectedMediaRevision, mediaCompletionRevision(media))
     if (stale) {
         return jsonResponse(c, ErrorResponseSchema, {error: stale.error}, stale.status)
     }
@@ -2646,20 +2641,24 @@ function parseChunkedUploadPair(
     return {sfwUpload, nsfwUpload}
 }
 
+function mediaCompletionRevision(media: CharacterMediaRecord): string {
+    return JSON.stringify([media.sfw_image_key, media.nsfw_image_key])
+}
+
 function staleChunkedMediaCompletion(
-    expectedMediaUpdatedAt: unknown,
-    currentUpdatedAt: string,
+    expectedMediaRevision: unknown,
+    currentRevision: string,
 ): {
     error: string
     status: 400 | 409
 } | null {
-    if (expectedMediaUpdatedAt === undefined) {
+    if (expectedMediaRevision === undefined) {
         return null
     }
-    if (typeof expectedMediaUpdatedAt !== 'string') {
-        return {error: 'expectedMediaUpdatedAt is invalid', status: 400}
+    if (typeof expectedMediaRevision !== 'string') {
+        return {error: 'expectedMediaRevision is invalid', status: 400}
     }
-    if (expectedMediaUpdatedAt !== currentUpdatedAt) {
+    if (expectedMediaRevision !== currentRevision) {
         return {error: 'The image changed while you were uploading. Reload and try again.', status: 409}
     }
     return null

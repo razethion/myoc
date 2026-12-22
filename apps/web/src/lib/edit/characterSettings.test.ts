@@ -2061,11 +2061,7 @@ describe('edit media dialog', () => {
     it('releases the staged parts when the server rejects a superseded replacement', async () => {
         const harness = placedHarness([mediaItem('m1')])
         onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/init', () =>
-            jsonResponse({
-                mediaId: 'm1',
-                mediaUpdatedAt: '2026-06-11 12:00:00',
-                uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}},
-            }),
+            jsonResponse({mediaId: 'm1', uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}}}),
         )
         onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/complete', () =>
             jsonResponse({error: 'The image changed while you were uploading. Reload and try again.'}, {ok: false, status: 409}),
@@ -2197,18 +2193,12 @@ describe('edit media dialog', () => {
         // linkedom's form.reset() is a no-op; model the browser reset.
         fieldById(harness, 'edit-gallery-image-sfw-artist').value = ''
 
-        settleInit?.(
-            jsonResponse({
-                mediaId: 'm1',
-                mediaUpdatedAt: '2026-06-11 12:00:00',
-                uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}},
-            }),
-        )
+        settleInit?.(jsonResponse({mediaId: 'm1', uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}}}))
         await settle(harness)
 
         expect(lastBody(harness, 'POST', '/media/m1/chunked/complete')).toMatchObject({
             sfwArtist: 'Ann',
-            expectedMediaUpdatedAt: '2026-06-11 12:00:00',
+            expectedMediaRevision: JSON.stringify(['m1-sfw', null]),
         })
         settleComplete?.(jsonResponse({media: mediaItem('m1')}))
         await flush()
@@ -3082,6 +3072,58 @@ describe('late gallery media', () => {
         dispose = initCharacterSettings(baseOptions({media: [mediaItem('m9')], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m9']}])]}))
 
         expect(mediaInRow(harness, 0)).toEqual(['m9'])
+    })
+
+    it('does not re-add media deleted before the old upload result arrives', async () => {
+        const harness = start()
+        routeChunkedUpload(harness)
+        let heldChunk: FakeXhrInstance | undefined
+        harness.queueXhr((xhr) => {
+            heldChunk = xhr
+        })
+
+        setFiles(fieldById(harness, 'gallery-image-sfw-file'), [imageFile('big.png', new Uint8Array(1200))])
+        dispatch(harness, fieldById(harness, 'gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'upload-image-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // The revalidation server pass already includes the new media.
+        dispose = initCharacterSettings(baseOptions({media: [mediaItem('m9')], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m9']}])]}))
+
+        // The user deletes it while the old controller's upload is still running.
+        onFetch(harness, 'DELETE', '/api/characters/c1/media/m9', jsonResponse({}, {status: 204}))
+        dispatch(harness, required(poolItems(harness)[0]?.querySelector('[data-remove-image]'), 'remove image'), 'click')
+        dispatch(harness, query(harness, '[data-confirm-delete-media]'), 'click')
+        await settle(harness)
+        expect(poolItems(harness)).toHaveLength(0)
+
+        required(heldChunk, 'held chunk').onload?.()
+        await settle(harness)
+
+        expect(mediaInRow(harness, 0)).toEqual([])
+        expect(poolItems(harness)).toHaveLength(0)
+    })
+})
+
+describe('replacement without a media snapshot', () => {
+    it('sends no expected revision when the target media is unknown at submit', async () => {
+        const harness = placedHarness([mediaItem('m1')])
+        onFetch(harness, 'POST', '/chunked/complete', () => jsonResponse({media: mediaItem('m1')}))
+
+        openEditModal(harness)
+        // Revalidation mounts a replacement controller, which closes the dialog and
+        // clears its target; submitting the reused form now has no media snapshot.
+        dispose?.()
+        dispose = null
+        dispose = initCharacterSettings(baseOptions())
+
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await settle(harness)
+
+        const body = lastBody(harness, 'POST', '/chunked/complete')
+        expect(body).not.toHaveProperty('expectedMediaRevision')
     })
 })
 
