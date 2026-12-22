@@ -2180,6 +2180,12 @@ export function initCharacterSettings(initialData) {
             const description = /** @type {HTMLTextAreaElement} */ (document.getElementById('character-description')).value
             if (characterProfileImageInput.files?.[0]) {
                 const croppedProfileImage = await createCroppedCharacterProfileFile()
+                if (disposed && !uploadCenter()) {
+                    // Navigation removed the editor and its Upload Center while the
+                    // crop was exporting. Posting now would enqueue a portrait job
+                    // no monitor can follow, and the save below is skipped anyway.
+                    return
+                }
                 const profileImageFormData = new FormData()
                 profileImageFormData.set('kind', 'character-profile')
                 profileImageFormData.set('targetId', character.id)

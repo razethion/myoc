@@ -2429,6 +2429,23 @@ describe('character settings save', () => {
         expect(byId(harness, 'save-character-settings').hasAttribute('disabled')).toBe(false)
     })
 
+    it('skips the profile image post when navigation disposes the crop', async () => {
+        const harness = start()
+        setFiles(fieldById(harness, 'character-profile-photo'), [imageFile()])
+        dispatch(harness, fieldById(harness, 'character-profile-photo'), 'change')
+        await flush()
+
+        dispatch(harness, byId(harness, 'character-settings-form'), 'submit')
+        // Client-side navigation removes the editor and its Upload Center while
+        // the crop is still exporting its canvas.
+        dispose?.()
+        dispose = null
+        await settle(harness)
+
+        // No monitor can follow the job, so nothing is posted.
+        expect(callsFor(harness, 'POST', '/api/image-uploads')).toHaveLength(0)
+    })
+
     async function startPendingProfileUpload(harness: Harness) {
         setFiles(fieldById(harness, 'character-profile-photo'), [imageFile()])
         dispatch(harness, fieldById(harness, 'character-profile-photo'), 'change')
@@ -3052,6 +3069,49 @@ function filesField(harness: Harness): Field {
 }
 
 describe('late gallery media', () => {
+    it('hands a replacement committed across revalidation to the live successor', async () => {
+        const harness = placedHarness([mediaItem('m1', {sfwArtist: 'Old'})])
+        // The page and its Upload Center stay mounted; only the editor revalidates.
+        harness.window.myocUploadCenter = {track: vi.fn()}
+        onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/init', () =>
+            jsonResponse({mediaId: 'm1', uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}}}),
+        )
+        let settleComplete: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'POST',
+            '/api/characters/c1/media/m1/chunked/complete',
+            () =>
+                new Promise((resolve) => {
+                    settleComplete = resolve
+                }),
+        )
+
+        openEditModal(harness)
+        setFiles(fieldById(harness, 'edit-gallery-image-sfw-file'), [imageFile()])
+        dispatch(harness, fieldById(harness, 'edit-gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        // A replacement mounts from a server pass rendered before the commit.
+        dispose = initCharacterSettings(
+            baseOptions({media: [mediaItem('m1', {sfwArtist: 'Old'})], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m1']}])]}),
+        )
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Old')
+
+        // The predecessor's replacement commits now.
+        settleComplete?.(jsonResponse({media: mediaItem('m1', {sfwArtist: 'Replaced', sfwImageKey: 'key-sfw'})}))
+        await settle(harness)
+
+        // The live controller adopts the committed record: the thumb shows the
+        // new credits and its next edit will send the committed revision.
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Replaced')
+        openEditModal(harness)
+        expect(fieldById(harness, 'edit-gallery-image-sfw-artist').value).toBe('Replaced')
+    })
+
     it('releases staged uploads when the page navigates away before the final request', async () => {
         const harness = start()
         routeChunkedUpload(harness)
