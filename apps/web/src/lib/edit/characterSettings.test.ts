@@ -1993,6 +1993,40 @@ describe('edit media dialog', () => {
         expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Replaced')
     })
 
+    it('keeps replacing the captured media when the edit dialog closes mid-flight', async () => {
+        const harness = placedHarness([mediaItem('m1')])
+        let settleInit: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'POST',
+            '/api/characters/c1/media/m1/chunked/init',
+            () =>
+                new Promise((resolve) => {
+                    settleInit = resolve
+                }),
+        )
+        onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/complete', () =>
+            jsonResponse({media: mediaItem('m1', {sfwArtist: 'Replaced'})}),
+        )
+
+        openEditModal(harness)
+        setFiles(fieldById(harness, 'edit-gallery-image-sfw-file'), [imageFile()])
+        dispatch(harness, fieldById(harness, 'edit-gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await flush()
+
+        // The user closes the reused dialog while the session request is pending;
+        // its close handler clears the live target id.
+        dispatch(harness, query(harness, '[data-close-edit-artist-modal]'), 'click')
+
+        settleInit?.(jsonResponse({mediaId: 'm1', uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}}}))
+        await settle(harness)
+
+        expect(harness.xhrRequests[0]?.url).toContain('/api/characters/c1/media/chunked/m1/sfw/up-sfw/1?')
+        expect(lastBody(harness, 'POST', '/media/m1/chunked/complete')).toMatchObject({sfwArtist: ''})
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Replaced')
+    })
+
     it('aborts the replacement session when a chunk fails', async () => {
         const harness = placedHarness([mediaItem('m1')])
         onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/init', () =>
@@ -2022,6 +2056,52 @@ describe('edit media dialog', () => {
 
         expect(toastTexts(harness)).toContain('Finalizing replacement upload failed: Media is busy')
         expect(dialogState(harness, 'edit-image-artist-modal').open).toBe(true)
+    })
+
+    it('releases the staged parts when the server rejects a superseded replacement', async () => {
+        const harness = placedHarness([mediaItem('m1')])
+        onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/init', () =>
+            jsonResponse({
+                mediaId: 'm1',
+                mediaUpdatedAt: '2026-06-11 12:00:00',
+                uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}},
+            }),
+        )
+        onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/complete', () =>
+            jsonResponse({error: 'The image changed while you were uploading. Reload and try again.'}, {ok: false, status: 409}),
+        )
+        onFetch(harness, 'DELETE', '/api/characters/c1/media/chunked', jsonResponse({aborted: true}))
+
+        openEditModal(harness)
+        setFiles(fieldById(harness, 'edit-gallery-image-sfw-file'), [imageFile()])
+        dispatch(harness, fieldById(harness, 'edit-gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await settle(harness)
+
+        expect(callsFor(harness, 'DELETE', '/api/characters/c1/media/chunked/m1/sfw/up-sfw')).toHaveLength(1)
+        expect(toastTexts(harness)).toContain(
+            'Finalizing replacement upload failed: The image changed while you were uploading. Reload and try again.',
+        )
+    })
+
+    it('leaves staged parts to bucket cleanup when a completion fails for another reason', async () => {
+        const harness = placedHarness([mediaItem('m1')])
+        onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/init', () =>
+            jsonResponse({mediaId: 'm1', uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}}}),
+        )
+        onFetch(harness, 'POST', '/api/characters/c1/media/m1/chunked/complete', () =>
+            jsonResponse({error: 'Media is busy'}, {ok: false, status: 500}),
+        )
+        onFetch(harness, 'DELETE', '/api/characters/c1/media/chunked', jsonResponse({aborted: true}))
+
+        openEditModal(harness)
+        setFiles(fieldById(harness, 'edit-gallery-image-sfw-file'), [imageFile()])
+        dispatch(harness, fieldById(harness, 'edit-gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'edit-image-artist-form'), 'submit')
+        await settle(harness)
+
+        expect(callsFor(harness, 'DELETE', '/api/characters/c1/media/chunked/m1/sfw/up-sfw')).toHaveLength(0)
+        expect(toastTexts(harness)).toContain('Finalizing replacement upload failed: Media is busy')
     })
 
     it('keeps a disposed replacement save from rewriting the reused gallery', async () => {
@@ -2117,10 +2197,19 @@ describe('edit media dialog', () => {
         // linkedom's form.reset() is a no-op; model the browser reset.
         fieldById(harness, 'edit-gallery-image-sfw-artist').value = ''
 
-        settleInit?.(jsonResponse({mediaId: 'm1', uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}}}))
+        settleInit?.(
+            jsonResponse({
+                mediaId: 'm1',
+                mediaUpdatedAt: '2026-06-11 12:00:00',
+                uploads: {sfw: {uploadId: 'up-sfw', imageKey: 'key-sfw', chunkSize: 1024}},
+            }),
+        )
         await settle(harness)
 
-        expect(lastBody(harness, 'POST', '/media/m1/chunked/complete')).toMatchObject({sfwArtist: 'Ann'})
+        expect(lastBody(harness, 'POST', '/media/m1/chunked/complete')).toMatchObject({
+            sfwArtist: 'Ann',
+            expectedMediaUpdatedAt: '2026-06-11 12:00:00',
+        })
         settleComplete?.(jsonResponse({media: mediaItem('m1')}))
         await flush()
     })
@@ -2907,6 +2996,94 @@ describe('bulk upload extras', () => {
 function filesField(harness: Harness): Field {
     return fieldById(harness, 'bulk-gallery-image-files')
 }
+
+describe('late gallery media', () => {
+    it('adopts gallery media that finishes after a replacement editor mounts', async () => {
+        const harness = start()
+        routeChunkedUpload(harness)
+        let heldChunk: FakeXhrInstance | undefined
+        harness.queueXhr((xhr) => {
+            heldChunk = xhr
+        })
+
+        setFiles(fieldById(harness, 'gallery-image-sfw-file'), [imageFile('big.png', new Uint8Array(1200))])
+        dispatch(harness, fieldById(harness, 'gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'upload-image-form'), 'submit')
+        await flush()
+
+        // Same-character revalidation: the replacement mounts, then the old
+        // controller's disposal must not release the successor's flush handler.
+        const firstDispose = dispose
+        dispose = null
+        dispose = initCharacterSettings(baseOptions())
+        firstDispose?.()
+
+        required(heldChunk, 'held chunk').onload?.()
+        await settle(harness)
+
+        expect(mediaInRow(harness, 0)).toEqual(['m9'])
+
+        // The replacement's gallery save now includes the adopted media.
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {description: '', name: 'Raz'}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        dispatch(harness, byId(harness, 'character-settings-form'), 'submit')
+        await settle(harness)
+
+        expect(JSON.stringify(lastBody(harness, 'PUT', '/api/characters/c1/gallery'))).toContain('"m9"')
+    })
+
+    it('adopts media that finished between disposal and remount and keeps other characters queued', async () => {
+        const harness = start()
+        routeChunkedUpload(harness)
+        let heldChunk: FakeXhrInstance | undefined
+        harness.queueXhr((xhr) => {
+            heldChunk = xhr
+        })
+
+        setFiles(fieldById(harness, 'gallery-image-sfw-file'), [imageFile('big.png', new Uint8Array(1200))])
+        dispatch(harness, fieldById(harness, 'gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'upload-image-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        required(heldChunk, 'held chunk').onload?.()
+        await settle(harness)
+
+        // An entry for another character must stay queued for its own editor.
+        const bridge = (harness.window as unknown as {myocLateGalleryMedia: {queue: Array<{characterId: string; media: unknown}>}})
+            .myocLateGalleryMedia
+        bridge.queue.push({characterId: 'other', media: mediaItem('z9')})
+
+        dispose = initCharacterSettings(baseOptions())
+
+        expect(mediaInRow(harness, 0)).toEqual(['m9'])
+        expect(bridge.queue.map((entry) => entry.characterId)).toEqual(['other'])
+    })
+
+    it('adopts late media only once when the replacement already includes it', async () => {
+        const harness = start()
+        routeChunkedUpload(harness)
+        let heldChunk: FakeXhrInstance | undefined
+        harness.queueXhr((xhr) => {
+            heldChunk = xhr
+        })
+
+        setFiles(fieldById(harness, 'gallery-image-sfw-file'), [imageFile('big.png', new Uint8Array(1200))])
+        dispatch(harness, fieldById(harness, 'gallery-image-sfw-file'), 'change')
+        dispatch(harness, byId(harness, 'upload-image-form'), 'submit')
+        await flush()
+
+        dispose?.()
+        dispose = null
+        required(heldChunk, 'held chunk').onload?.()
+        await settle(harness)
+
+        dispose = initCharacterSettings(baseOptions({media: [mediaItem('m9')], galleryTabs: [tab('t1', 'A', [{mediaIds: ['m9']}])]}))
+
+        expect(mediaInRow(harness, 0)).toEqual(['m9'])
+    })
+})
 
 describe('edit dialog extras', () => {
     it('renders previews from original urls and handles missing media', async () => {

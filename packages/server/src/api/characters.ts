@@ -84,6 +84,7 @@ const HeightChartResponseSchema = responseSchema({heightChart: CharacterHeightCh
 const HeightChartUploadInitResponseSchema = responseSchema({upload: ChunkedUploadSchema})
 const ChunkedUploadInitResponseSchema = responseSchema({
     mediaId: z.string(),
+    mediaUpdatedAt: z.string().optional(),
     uploads: responseSchema({
         sfw: ChunkedUploadSchema.optional(),
         nsfw: ChunkedUploadSchema.optional(),
@@ -180,6 +181,7 @@ type ChunkedMediaInitRequest = {
 
 type ChunkedMediaCompleteRequest = {
     mediaId?: unknown
+    expectedMediaUpdatedAt?: unknown
     sfwUpload?: unknown
     nsfwUpload?: unknown
     sfwPreview?: unknown
@@ -1949,7 +1951,11 @@ characterRoutes.post('/:id/media/:mediaId/chunked/init', async (c) => {
         )
     }
 
-    return jsonResponse(c, ChunkedUploadInitResponseSchema, {mediaId: media.id, uploads: chunkedUploads})
+    return jsonResponse(c, ChunkedUploadInitResponseSchema, {
+        mediaId: media.id,
+        mediaUpdatedAt: media.updated_at,
+        uploads: chunkedUploads,
+    })
 })
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive replacement failure paths. */
@@ -1966,6 +1972,14 @@ characterRoutes.post('/:id/media/:mediaId/chunked/complete', async (c) => {
 
     if ('error' in complete) {
         return jsonResponse(c, ErrorResponseSchema, {error: complete.error}, complete.status)
+    }
+
+    // A completion must match the media version its session was initiated
+    // against; otherwise a superseded replacement could overwrite and delete
+    // the image a newer save stored.
+    const stale = staleChunkedMediaCompletion(complete.body.expectedMediaUpdatedAt, media.updated_at)
+    if (stale) {
+        return jsonResponse(c, ErrorResponseSchema, {error: stale.error}, stale.status)
     }
 
     const {artists, sfwUpload, nsfwUpload} = complete
@@ -2630,6 +2644,25 @@ function parseChunkedUploadPair(
     }
 
     return {sfwUpload, nsfwUpload}
+}
+
+function staleChunkedMediaCompletion(
+    expectedMediaUpdatedAt: unknown,
+    currentUpdatedAt: string,
+): {
+    error: string
+    status: 400 | 409
+} | null {
+    if (expectedMediaUpdatedAt === undefined) {
+        return null
+    }
+    if (typeof expectedMediaUpdatedAt !== 'string') {
+        return {error: 'expectedMediaUpdatedAt is invalid', status: 400}
+    }
+    if (expectedMediaUpdatedAt !== currentUpdatedAt) {
+        return {error: 'The image changed while you were uploading. Reload and try again.', status: 409}
+    }
+    return null
 }
 
 async function parseChunkedMediaCompleteBody(c: CharacterRouteContext): Promise<

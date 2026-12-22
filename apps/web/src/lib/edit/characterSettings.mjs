@@ -60,7 +60,7 @@ import {
  * @typedef {(state: {detail?: string, percent: number, status: string}) => void} UploadProgress
  */
 /**
- * @typedef {Error & {retryable?: boolean, uploadDiagnostics?: Record<string, unknown>}} RetryableError
+ * @typedef {Error & {retryable?: boolean, status?: number, uploadDiagnostics?: Record<string, unknown>}} RetryableError
  */
 /**
  * @typedef {{connection?: NetworkInformationLike, mozConnection?: NetworkInformationLike, webkitConnection?: NetworkInformationLike}} NavigatorLike
@@ -93,6 +93,30 @@ function closestElement(target, selector) {
  */
 function matchesSelector(target, selector) {
     return target instanceof Element && target.matches(selector)
+}
+
+/**
+ * @typedef {{characterId: string, media: SettingsMedia}} LateGalleryMediaEntry
+ */
+
+/**
+ * @typedef {{queue: Array<LateGalleryMediaEntry>, flush: (() => void) | null}} LateGalleryMediaBridge
+ */
+
+/**
+ * Window-level bridge that hands gallery media whose upload finished after its
+ * controller was disposed to the controller that owns the page next. The
+ * server requires every media item in a saved gallery layout, so a replacement
+ * controller must learn about media its own snapshot missed.
+ *
+ * @returns {LateGalleryMediaBridge}
+ */
+function lateMediaBridge() {
+    const w = /** @type {Window & {myocLateGalleryMedia?: LateGalleryMediaBridge}} */ (window)
+    if (!w.myocLateGalleryMedia) {
+        w.myocLateGalleryMedia = {queue: [], flush: null}
+    }
+    return w.myocLateGalleryMedia
 }
 
 /**
@@ -349,6 +373,7 @@ export function initCharacterSettings(initialData) {
             } catch {}
             const error = /** @type {RetryableError} */ (new Error(requestLabel ? requestLabel + ' failed: ' + message : message))
             error.retryable = response.status === 429 || response.status >= 500
+            error.status = response.status
             throw error
         }
         if (response.status === 204) {
@@ -1223,7 +1248,14 @@ export function initCharacterSettings(initialData) {
      */
     function addUploadedMedia(media, progress) {
         mediaLibrary.set(media.id, media)
-        if (disposed) return
+        if (disposed) {
+            // The upload was accepted; queue the media for the controller that owns
+            // the page next, and tell it now if one is already mounted.
+            const bridge = lateMediaBridge()
+            bridge.queue.push({characterId: character.id, media})
+            if (bridge.flush) bridge.flush()
+            return
+        }
         const layout = getActiveLayout()
         let targetRow = /** @type {GalleryRow} */ (layout.rows[layout.rows.length - 1])
         if (targetRow.mediaIds.length >= maxGalleryImagesPerRow) {
@@ -1234,6 +1266,26 @@ export function initCharacterSettings(initialData) {
         normalizeLayoutForceFullWidth(layout)
         renderGallery()
         if (progress) progress({status: 'Done', percent: 100, detail: 'Upload complete'})
+    }
+
+    /**
+     * Take over gallery media that a disposed controller published while this
+     * controller owns the page. Entries for other characters stay queued.
+     */
+    function flushLateGalleryMedia() {
+        const bridge = lateMediaBridge()
+        /** @type {Array<SettingsMedia>} */
+        const mine = []
+        bridge.queue = bridge.queue.filter((entry) => {
+            if (entry.characterId === character.id) {
+                mine.push(entry.media)
+                return false
+            }
+            return true
+        })
+        for (const media of mine) {
+            if (!mediaLibrary.has(media.id)) addUploadedMedia(media)
+        }
     }
 
     /**
@@ -1908,6 +1960,9 @@ export function initCharacterSettings(initialData) {
         const submitButton = /** @type {HTMLButtonElement} */ (editImageArtistForm.querySelector('button[type="submit"]'))
         // A same-character revalidation closes and resets the reused dialog while a
         // request is in flight; the accepted replacement keeps the submitted values.
+        // The edit dialog's close handler clears editTargetMediaId, so the media id
+        // is captured here too.
+        const targetMediaId = editTargetMediaId
         const sfwArtist = editImageSfwArtistInput.value
         const nsfwArtist = editImageNsfwArtistInput.value
         const removeSfw = editRemoveSfw
@@ -1927,7 +1982,7 @@ export function initCharacterSettings(initialData) {
                       '/api/characters/' +
                           encodeURIComponent(character.id) +
                           '/media/' +
-                          encodeURIComponent(editTargetMediaId) +
+                          encodeURIComponent(targetMediaId) +
                           '/chunked/init',
                       {
                           method: 'POST',
@@ -1939,33 +1994,51 @@ export function initCharacterSettings(initialData) {
                 : null
             /** @type {Record<string, unknown>} */
             const completeBody = {sfwArtist, nsfwArtist, removeSfw, removeNsfw}
+            if (initResult) {
+                // The server rejects a completion whose media version was superseded
+                // while the session was open, so a stale save cannot delete a newer image.
+                completeBody.expectedMediaUpdatedAt = initResult.mediaUpdatedAt
+            }
             try {
                 if (initResult && sfwImage) {
-                    completeBody.sfwUpload = await uploadChunkedImage(editTargetMediaId, 'sfw', sfwImage, initResult.uploads.sfw)
+                    completeBody.sfwUpload = await uploadChunkedImage(targetMediaId, 'sfw', sfwImage, initResult.uploads.sfw)
                 }
                 if (initResult && nsfwImage) {
-                    completeBody.nsfwUpload = await uploadChunkedImage(editTargetMediaId, 'nsfw', nsfwImage, initResult.uploads.nsfw)
+                    completeBody.nsfwUpload = await uploadChunkedImage(targetMediaId, 'nsfw', nsfwImage, initResult.uploads.nsfw)
                 }
             } catch (error) {
-                await abortChunkedUploads(editTargetMediaId, [
+                await abortChunkedUploads(targetMediaId, [
                     {rating: 'sfw', image: sfwImage, upload: initResult.uploads.sfw},
                     {rating: 'nsfw', image: nsfwImage, upload: initResult.uploads.nsfw},
                 ])
                 throw error
             }
-            const result = await apiFetch(
-                '/api/characters/' +
-                    encodeURIComponent(character.id) +
-                    '/media/' +
-                    encodeURIComponent(editTargetMediaId) +
-                    '/chunked/complete',
-                {
-                    method: 'POST',
-                    headers: {'content-type': 'application/json'},
-                    requestLabel: 'Finalizing replacement upload',
-                    body: JSON.stringify(completeBody),
-                },
-            )
+            let result
+            try {
+                result = await apiFetch(
+                    '/api/characters/' +
+                        encodeURIComponent(character.id) +
+                        '/media/' +
+                        encodeURIComponent(targetMediaId) +
+                        '/chunked/complete',
+                    {
+                        method: 'POST',
+                        headers: {'content-type': 'application/json'},
+                        requestLabel: 'Finalizing replacement upload',
+                        body: JSON.stringify(completeBody),
+                    },
+                )
+            } catch (error) {
+                // A superseded session is rejected before the server consumes it;
+                // release the staged parts instead of leaving them to bucket cleanup.
+                if (initResult && /** @type {RetryableError} */ (error).status === 409) {
+                    await abortChunkedUploads(targetMediaId, [
+                        {rating: 'sfw', image: sfwImage, upload: initResult.uploads.sfw},
+                        {rating: 'nsfw', image: nsfwImage, upload: initResult.uploads.nsfw},
+                    ])
+                }
+                throw error
+            }
             if (disposed) return
             mediaLibrary.set(result.media.id, result.media)
             editImageArtistModal.close()
@@ -2194,10 +2267,18 @@ export function initCharacterSettings(initialData) {
             dialog.close()
         }
     }
+    // Adopt gallery media whose upload finished while no controller was live.
+    const lateBridge = lateMediaBridge()
+    lateBridge.flush = flushLateGalleryMedia
+    flushLateGalleryMedia()
     renderGallery()
     updateDeleteButtonState()
     return () => {
         disposed = true
+        const bridge = lateMediaBridge()
+        if (bridge.flush === flushLateGalleryMedia) {
+            bridge.flush = null
+        }
         for (const [target, type, handler, options] of ownedListeners) {
             target.removeEventListener(type, handler, options)
         }

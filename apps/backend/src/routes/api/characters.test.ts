@@ -266,6 +266,7 @@ type CharacterRequestOptions = TestRequestOptions & {
 
 type ChunkedSfwInitBody = {
     mediaId: string
+    mediaUpdatedAt: string
     uploads: {
         sfw: {
             uploadId: string
@@ -7701,6 +7702,7 @@ describe('character media uploads', () => {
         expect(response.status).toBe(200)
         const body = (await response.json()) as {
             mediaId: string
+            mediaUpdatedAt: string
             uploads: {
                 nsfw: {
                     imageKey: string
@@ -7709,6 +7711,7 @@ describe('character media uploads', () => {
             }
         }
         expect(body.mediaId).toBe(media.id)
+        expect(body.mediaUpdatedAt).toBe(media.updated_at)
         expect(body.uploads.nsfw.contentType).toBe('image/webp')
         expect(mediaBucket.createMultipartUpload).toHaveBeenCalledWith(
             `characters/current-user/character-id/media/${media.id}/nsfw/${body.uploads.nsfw.imageKey}.webp`,
@@ -7776,6 +7779,64 @@ describe('character media uploads', () => {
                 db,
             ),
         ).toEqual({sfw_image_key: media.sfw_image_key, nsfw_image_key: null})
+    })
+
+    it('rejects a replacement completion initiated against a superseded media version', async () => {
+        const sessionToken = 'session-token'
+        const csrfToken = await createCsrfToken(sessionToken)
+        const mediaBucket = createMockR2Bucket()
+        const character = createCharacterRecord()
+        const media = createMediaRecord({character_id: character.id, updated_at: '2026-06-11 12:00:00'})
+        await seedCurrentUser(sessionToken)
+        await seedCharacterRecord(character)
+        await seedMediaRecord(media)
+
+        const staleResponse = await completeExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                sfwArtist: 'Stale Artist',
+                expectedMediaUpdatedAt: '2020-01-01 00:00:00',
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        expect(staleResponse.status).toBe(409)
+        expect(await staleResponse.json()).toEqual({
+            error: 'The image changed while you were uploading. Reload and try again.',
+        })
+        expect(
+            await queryOne<{sfw_artist: string; updated_at: string}>(
+                'SELECT sfw_artist, updated_at FROM character_media WHERE id = ?',
+                [media.id],
+                db,
+            ),
+        ).toEqual({sfw_artist: media.sfw_artist, updated_at: '2026-06-11 12:00:00'})
+        expect(mediaBucket.delete).not.toHaveBeenCalled()
+
+        const invalidResponse = await completeExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                sfwArtist: 'Stale Artist',
+                expectedMediaUpdatedAt: 42,
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        expect(invalidResponse.status).toBe(400)
+        expect(await invalidResponse.json()).toEqual({error: 'expectedMediaUpdatedAt is invalid'})
+        expect(await queryOne<{sfw_artist: string}>('SELECT sfw_artist FROM character_media WHERE id = ?', [media.id], db)).toEqual({
+            sfw_artist: media.sfw_artist,
+        })
     })
 
     it('updates an artist without reopening an approved image review', async () => {
@@ -8033,6 +8094,7 @@ describe('character media uploads', () => {
             media.id,
             {
                 sfwArtist: 'New SFW Artist',
+                expectedMediaUpdatedAt: initBody.mediaUpdatedAt,
                 sfwUpload: {
                     uploadId: initBody.uploads.sfw.uploadId,
                     imageKey: initBody.uploads.sfw.imageKey,
