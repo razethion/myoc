@@ -2790,6 +2790,73 @@ describe('character settings save', () => {
         expect(src).not.toContain('a.png')
     })
 
+    it('re-checks a live portrait whose server check failed after the page moved', async () => {
+        const harness = start()
+        const settleFirstUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleFirstUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+        const firstOptions = required(harness.trackOptions, 'first track options')
+        const settleSecondUpload = await startPendingProfileUpload(harness)
+        settleSecondUpload(jsonResponse({jobId: 'j2'}))
+        await flush()
+        const secondOptions = required(harness.trackOptions, 'second track options')
+
+        // Both jobs replaced the same portrait. The first job commits and its
+        // check confirms; the second job commits later, but its check gets no
+        // usable answer while the page already moved on. The mismatch does
+        // not prove the second job was superseded, so its notification is
+        // re-checked: when the witness answers again it names the second
+        // job's portrait, and the page advances to it.
+        let recheckCalls = 0
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => {
+            recheckCalls += 1
+            if (recheckCalls === 1) return jsonResponse({key: 'profile-1'})
+            if (recheckCalls === 2) return jsonResponse({error: 'boom'}, {ok: false, status: 500})
+            return jsonResponse({key: 'profile-2'})
+        })
+        firstOptions.onReady({url: 'https://cdn.test/a.png', key: 'profile-1'})
+        secondOptions.onReady({url: 'https://cdn.test/b.png', key: 'profile-2'})
+        await settle(harness)
+
+        const src = (query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src
+        expect(src).toContain('https://cdn.test/b.png?v=')
+        expect(src).not.toContain('a.png')
+    })
+
+    it('stops re-checking a portrait notification after its retries run out', async () => {
+        const harness = start()
+        const settleFirstUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleFirstUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+        const firstOptions = required(harness.trackOptions, 'first track options')
+        const settleSecondUpload = await startPendingProfileUpload(harness)
+        settleSecondUpload(jsonResponse({jobId: 'j2'}))
+        await flush()
+        const secondOptions = required(harness.trackOptions, 'second track options')
+
+        // The witness never answers. The first job's failed check still shows
+        // its portrait (the page had not moved); the second job's undecided
+        // notification is re-checked twice and then dropped, so a dead server
+        // cannot produce endless retries.
+        let witnessCalls = 0
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => {
+            witnessCalls += 1
+            return jsonResponse({error: 'boom'}, {ok: false, status: 500})
+        })
+        firstOptions.onReady({url: 'https://cdn.test/a.png', key: 'profile-1'})
+        secondOptions.onReady({url: 'https://cdn.test/b.png', key: 'profile-2'})
+        await settle(harness)
+
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
+            'https://cdn.test/a.png?v=',
+        )
+        expect(witnessCalls).toBe(4)
+    })
+
     it('keeps the preview when the server reports no portrait', async () => {
         const harness = start()
         const settleUpload = await startPendingProfileUpload(harness)

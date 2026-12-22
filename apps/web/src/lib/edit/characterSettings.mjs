@@ -108,7 +108,7 @@ function mediaRevisionJson(media) {
  */
 
 /**
- * @typedef {{characterId: string, key: string, url: string, basedOn: string | null}} LateProfileImageEntry
+ * @typedef {{characterId: string, key: string, url: string, basedOn: string | null, retry?: boolean, attempts?: number}} LateProfileImageEntry
  */
 
 /**
@@ -1400,6 +1400,14 @@ export function initCharacterSettings(initialData) {
     // stalled request would otherwise block every check behind it forever.
     const freshnessCheckTimeoutMs = 10000
 
+    // A live notification whose check gets no usable server answer while the
+    // page has moved on cannot be judged: its job may be the newest commit or
+    // a superseded one, and the Upload Center delivers readiness only once.
+    // Such a notification is re-checked a bounded number of times instead of
+    // being dropped; a confirmed answer decides it either way.
+    const portraitCheckRetryDelayMs = 5000
+    const portraitCheckMaxRetries = 2
+
     /** Chain of portrait freshness checks, run one at a time. */
     let portraitCheckChain = Promise.resolve()
 
@@ -1420,6 +1428,24 @@ export function initCharacterSettings(initialData) {
      */
     function reconcileSupersededPortrait(profile, live) {
         portraitCheckChain = portraitCheckChain.then(() => runPortraitFreshnessCheck(profile, live))
+    }
+
+    /**
+     * Re-queue a live-originated portrait notification whose server check
+     * could not decide it. The re-check runs through the bridge like a
+     * handed-over notification, so it serializes behind whatever the chain
+     * is doing now and survives a controller handoff.
+     *
+     * @param {LateProfileImageEntry} profile
+     */
+    function schedulePortraitCheckRetry(profile) {
+        profile.attempts = (profile.attempts || 0) + 1
+        profile.retry = true
+        window.setTimeout(() => {
+            const bridge = lateMediaBridge()
+            bridge.profiles.push(profile)
+            if (bridge.flush) bridge.flush()
+        }, portraitCheckRetryDelayMs)
     }
 
     /**
@@ -1461,13 +1487,17 @@ export function initCharacterSettings(initialData) {
                 // own polling confirmed the job: without a usable server
                 // answer the live path still shows the committed image, as it
                 // did before the witness route — but only while the page
-                // still holds the portrait this job replaced. A chain step
-                // that already applied a newer portrait means this job is
-                // superseded, and a failed check must not undo that commit.
+                // still holds the portrait this job replaced. A page that
+                // moved on leaves the notification undecided: its job may be
+                // the newest commit or a superseded one, so it is kept for a
+                // bounded number of delayed re-checks rather than dropped or
+                // blindly applied.
                 if (live && character.profileImageKey === profile.basedOn) {
                     character.profileImageKey = profile.key
                     characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
                     showAlert('Profile image updated.', true)
+                } else if ((live || profile.retry) && (profile.attempts || 0) < portraitCheckMaxRetries) {
+                    schedulePortraitCheckRetry(profile)
                 }
                 return
             }
