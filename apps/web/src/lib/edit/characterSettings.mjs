@@ -1369,7 +1369,7 @@ export function initCharacterSettings(initialData) {
                 // mean this page is behind, mounted from a server pass that
                 // predates the commits in between. The server's current
                 // revision is the only witness; ask it.
-                reconcileSupersededMedia(entry, current)
+                reconcileSupersededMedia(entry)
                 continue
             }
             addUploadedMedia(entry.media)
@@ -1377,69 +1377,99 @@ export function initCharacterSettings(initialData) {
         if (updatedExisting) renderGallery()
     }
 
-    /** Sequence of the newest portrait freshness check this controller started. */
-    let portraitReconcileSeq = 0
+    /** Chain of portrait freshness checks, run one at a time. */
+    let portraitCheckChain = Promise.resolve()
 
     /**
-     * Reconcile a late portrait notification: adopt it only when the server
-     * holds exactly the key that notification carries, which proves it is the
-     * newest commit. Any other server state — or any local movement while the
-     * check was in flight — leaves the page's portrait alone. If this
-     * controller loses the page while the check is in flight, the
-     * notification is handed to the successor instead of being lost with it.
+     * Reconcile a late portrait notification against the server's current
+     * portrait. Notifications arrive in poll order, not commit order — the
+     * Upload Center polls jobs concurrently — so checks run one at a time:
+     * each check compares the server against what the previous check left on
+     * the page, and a later commit's confirmation lands after, not across,
+     * an earlier one's.
      *
      * @param {LateProfileImageEntry} profile
      */
-    async function reconcileSupersededPortrait(profile) {
-        const keyAtStart = character.profileImageKey
-        const seq = ++portraitReconcileSeq
-        /** @type {{key: string | null} | null} */
-        let result = null
-        try {
-            result = await apiFetch('/api/characters/' + encodeURIComponent(character.id) + '/portrait', {
-                requestLabel: 'Checking portrait version',
-            })
-        } catch {
-            result = null
-        }
-        if (disposed) {
-            // The page revalidated while this check was in flight: pass the
-            // notification on so the new controller runs its own freshness
-            // check against its own snapshot, instead of losing the commit.
-            const bridge = lateMediaBridge()
-            bridge.profiles.push(profile)
-            if (bridge.flush) bridge.flush()
-            return
-        }
-        // A newer notification for this page issued its own check after this
-        // one; only the newest check can describe the newest commit.
-        if (seq !== portraitReconcileSeq) return
-        if (!result) {
-            // A failed re-check keeps the page's portrait; a reload shows the
-            // server's state.
-            return
-        }
-        // A newer save or applied portrait moved the page on while the
-        // check was in flight; its answer no longer describes this page.
-        if (character.profileImageKey !== keyAtStart) return
-        if (result.key === profile.key) {
-            character.profileImageKey = profile.key
-            characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
-        }
+    function reconcileSupersededPortrait(profile) {
+        portraitCheckChain = portraitCheckChain.then(() => runPortraitFreshnessCheck(profile))
     }
 
     /**
-     * Reconcile a late replacement result that the local superseded history
-     * blocks: adopt it only when the server still holds exactly the revision
-     * that result produced, which proves it is the newest commit. Any other
-     * server state — or any local movement while the check was in flight —
-     * leaves the page's record alone, and the next revision-bound edit fails
-     * closed against the server.
+     * @param {LateProfileImageEntry} profile
+     */
+    async function runPortraitFreshnessCheck(profile) {
+        // The whole step is contained: it runs on a serialized chain, and a
+        // rejection would strand every check queued behind it, whose
+        // notifications were already taken from the bridge.
+        try {
+            const keyAtStart = character.profileImageKey
+            /** @type {{key: string | null} | null} */
+            let result = null
+            try {
+                result = await apiFetch('/api/characters/' + encodeURIComponent(character.id) + '/portrait', {
+                    requestLabel: 'Checking portrait version',
+                })
+            } catch {
+                result = null
+            }
+            if (disposed) {
+                // The page revalidated while this check was in flight: pass the
+                // notification on so the new controller runs its own freshness
+                // check against its own snapshot, instead of losing the commit.
+                const bridge = lateMediaBridge()
+                bridge.profiles.push(profile)
+                if (bridge.flush) bridge.flush()
+                return
+            }
+            if (!result) {
+                // A failed re-check keeps the page's portrait; a reload shows the
+                // server's state.
+                return
+            }
+            // A newer save or applied portrait moved the page on while the
+            // check was in flight; its answer no longer describes this page.
+            if (character.profileImageKey !== keyAtStart) return
+            if (result.key === profile.key) {
+                character.profileImageKey = profile.key
+                characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
+            }
+        } catch {
+            // Containment only; the chain must never reject.
+        }
+    }
+
+    /** Per-media chains of freshness checks, run one at a time per media id. */
+    const mediaCheckChains = new Map()
+
+    /**
+     * Reconcile a late replacement result the local record cannot place:
+     * adopt it only when the server still holds exactly the revision that
+     * result produced, which proves it is the newest commit. Any other server
+     * state — or any local movement while the check was in flight — leaves
+     * the page's record alone, and the next revision-bound edit fails closed
+     * against the server.
+     *
+     * Late entries for one media id can queue overlapping checks against the
+     * same record, and responses can land out of commit order, so checks run
+     * one at a time per media id and each check captures the record the
+     * previous check left behind.
      *
      * @param {LateGalleryMediaEntry} entry
-     * @param {SettingsMedia} live
      */
-    async function reconcileSupersededMedia(entry, live) {
+    function reconcileSupersededMedia(entry) {
+        const mediaId = entry.media.id
+        const chain = (mediaCheckChains.get(mediaId) ?? Promise.resolve()).then(() => runMediaFreshnessCheck(entry))
+        mediaCheckChains.set(mediaId, chain)
+        void chain.then(() => {
+            if (mediaCheckChains.get(mediaId) === chain) mediaCheckChains.delete(mediaId)
+        })
+    }
+
+    /**
+     * @param {LateGalleryMediaEntry} entry
+     */
+    async function runMediaFreshnessCheck(entry) {
+        const live = mediaLibrary.get(entry.media.id)
         try {
             const result = await apiFetch(
                 '/api/characters/' + encodeURIComponent(character.id) + '/media/' + encodeURIComponent(entry.media.id) + '/revision',
@@ -1454,9 +1484,12 @@ export function initCharacterSettings(initialData) {
                 if (bridge.flush) bridge.flush()
                 return
             }
-            // Object identity: a newer save, adoption, or deletion replaced the
-            // record this entry was reconciled against, so local state moved on.
-            if (mediaLibrary.get(entry.media.id) !== live) return
+            // Object identity: a newer save, adoption, or deletion replaced
+            // the record this check started against, so local state moved on;
+            // a missing record means the media was deleted while the check
+            // was in flight.
+            const now = mediaLibrary.get(entry.media.id)
+            if (!now || now !== live) return
             if (result.revision === mediaRevisionJson(entry.media)) {
                 mediaLibrary.set(entry.media.id, entry.media)
                 renderGallery()

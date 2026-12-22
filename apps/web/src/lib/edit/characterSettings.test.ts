@@ -2739,7 +2739,7 @@ describe('character settings save', () => {
         expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toBe('/profile.webp')
     })
 
-    it('applies only the newest of two late portrait notifications', async () => {
+    it('applies two late portrait notifications one at a time', async () => {
         const harness = start()
         const settleFirstUpload = await startPendingProfileUpload(harness)
         onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
@@ -2755,8 +2755,9 @@ describe('character settings save', () => {
         dispose?.()
         dispose = null
         // Both jobs started while the page held the same portrait, so both
-        // captured it. Their checks run at once; only the newest job's answer
-        // may move the page on.
+        // captured it. Their checks run one at a time: the first answer
+        // moves the page, and the second is checked against what the first
+        // left behind.
         let recheckCalls = 0
         onFetch(harness, 'GET', '/api/characters/c1/portrait', () => {
             recheckCalls += 1
@@ -2770,6 +2771,77 @@ describe('character settings save', () => {
         const src = (query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src
         expect(src).toContain('https://cdn.test/b.png?v=')
         expect(src).not.toContain('a.png')
+    })
+
+    it('applies the confirmed portrait when notifications arrive out of commit order', async () => {
+        const harness = start()
+        const settleFirstUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleFirstUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+        const firstOptions = required(harness.trackOptions, 'first track options')
+        const settleSecondUpload = await startPendingProfileUpload(harness)
+        settleSecondUpload(jsonResponse({jobId: 'j2'}))
+        await flush()
+        const secondOptions = required(harness.trackOptions, 'second track options')
+
+        dispose?.()
+        dispose = null
+        // The jobs committed second-then-first, but the Upload Center's
+        // concurrent polling reports the newest commit first and both reads
+        // see it: the newest notification must still land, and the older one
+        // must not undo it.
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => jsonResponse({key: 'profile-2'}))
+        dispose = initCharacterSettings(baseOptions())
+        secondOptions.onReady({url: 'https://cdn.test/b.png', key: 'profile-2'})
+        firstOptions.onReady({url: 'https://cdn.test/a.png', key: 'profile-1'})
+        await settle(harness)
+
+        const src = (query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src
+        expect(src).toContain('https://cdn.test/b.png?v=')
+        expect(src).not.toContain('a.png')
+    })
+
+    it('keeps the portrait check chain alive when a re-handoff flush throws', async () => {
+        const harness = start()
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => jsonResponse({key: 'profile-2'}))
+        const bridge = required(
+            (
+                harness.window as unknown as {
+                    myocLateGalleryMedia?: {profiles: Array<unknown>; flush?: (() => void) | null}
+                }
+            ).myocLateGalleryMedia,
+            'late media bridge',
+        )
+        // Two notifications drain into one serialized chain: the first check
+        // goes in flight and the second queues behind it.
+        bridge.profiles.push({characterId: 'c1', key: 'profile-1', url: 'https://cdn.test/a.png', basedOn: 'profile.webp'})
+        bridge.profiles.push({characterId: 'c1', key: 'profile-2', url: 'https://cdn.test/b.png', basedOn: 'profile.webp'})
+        bridge.flush?.()
+        // The page revalidates before the checks' responses are processed:
+        // both checks now land on the disposed controller, and the
+        // re-handoff flush the current controller registered fails.
+        dispose?.()
+        dispose = null
+        const successor = initCharacterSettings(baseOptions())
+        const realFlush = bridge.flush
+        bridge.flush = () => {
+            throw new Error('flush failed')
+        }
+        await settle(harness)
+
+        // The throwing flush must not poison the chain: both notifications
+        // stay handed over, and the next real flush applies the confirmed
+        // newest portrait.
+        expect(bridge.profiles).toHaveLength(2)
+        bridge.flush = realFlush
+        bridge.flush?.()
+        await settle(harness)
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
+            'https://cdn.test/b.png?v=',
+        )
+        successor()
     })
 
     it('reports nothing when the details save fails after disposal', async () => {
@@ -3540,6 +3612,195 @@ describe('late gallery media', () => {
         // The local mismatch here means the page is behind, not ahead: the
         // server confirms the delayed record as current, so it is adopted.
         expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('New')
+    })
+
+    it('serializes media revision re-checks so the newest commit is adopted', async () => {
+        const harness = placedHarness([mediaItem('m1', {sfwArtist: 'Old'})])
+        // Two delayed replacement records for one media id reach the mounted
+        // page in one flush: the first commit's record and, chained on it,
+        // the newest commit's record. The page holds neither revision.
+        const bridge = required(
+            (
+                harness.window as unknown as {
+                    myocLateGalleryMedia?: {
+                        queue: Array<{characterId: string; media: unknown; basedOn: string | null}>
+                        flush?: (() => void) | null
+                    }
+                }
+            ).myocLateGalleryMedia,
+            'late media bridge',
+        )
+        let resolveMid: ((value: unknown) => void) | undefined
+        let resolveNew: ((value: unknown) => void) | undefined
+        let recheckCalls = 0
+        onFetch(harness, 'GET', '/api/characters/c1/media/m1/revision', () => {
+            recheckCalls += 1
+            return new Promise((resolve) => {
+                if (recheckCalls === 1) resolveMid = resolve
+                else resolveNew = resolve
+            })
+        })
+        bridge.queue.push({
+            characterId: 'c1',
+            media: mediaItem('m1', {sfwArtist: 'Mid'}),
+            basedOn: revisionOf(mediaItem('m1', {sfwArtist: 'Before'})),
+        })
+        bridge.queue.push({
+            characterId: 'c1',
+            media: mediaItem('m1', {sfwArtist: 'New'}),
+            basedOn: revisionOf(mediaItem('m1', {sfwArtist: 'Mid'})),
+        })
+        bridge.flush?.()
+        await settle(harness)
+
+        // The first check reads the server at the first commit and adopts it;
+        // the second check then starts against what the first left behind and
+        // adopts the newest commit. Overlapping checks would instead leave
+        // the page on the first commit: the second answer's identity guard
+        // would reject it after the first adoption replaced the record.
+        resolveMid?.(jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'Mid'}))}))
+        await settle(harness)
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('Mid')
+        resolveNew?.(jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'New'}))}))
+        await settle(harness)
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('New')
+    })
+
+    it('does not adopt a queued media re-check after the media was deleted', async () => {
+        const harness = placedHarness([mediaItem('m1', {sfwArtist: 'Old'})])
+        const bridge = required(
+            (
+                harness.window as unknown as {
+                    myocLateGalleryMedia?: {
+                        queue: Array<{characterId: string; media: unknown; basedOn: string | null}>
+                        flush?: (() => void) | null
+                    }
+                }
+            ).myocLateGalleryMedia,
+            'late media bridge',
+        )
+        let resolveMid: ((value: unknown) => void) | undefined
+        let resolveNew: ((value: unknown) => void) | undefined
+        let recheckCalls = 0
+        onFetch(harness, 'GET', '/api/characters/c1/media/m1/revision', () => {
+            recheckCalls += 1
+            return new Promise((resolve) => {
+                if (recheckCalls === 1) resolveMid = resolve
+                else resolveNew = resolve
+            })
+        })
+        bridge.queue.push({
+            characterId: 'c1',
+            media: mediaItem('m1', {sfwArtist: 'Mid'}),
+            basedOn: revisionOf(mediaItem('m1', {sfwArtist: 'Before'})),
+        })
+        bridge.queue.push({
+            characterId: 'c1',
+            media: mediaItem('m1', {sfwArtist: 'New'}),
+            basedOn: revisionOf(mediaItem('m1', {sfwArtist: 'Mid'})),
+        })
+        bridge.flush?.()
+        await settle(harness)
+
+        // The owner confirms a delete while the first check is in flight; it
+        // is confirmed after the first adoption and before the second check
+        // starts, so the second check begins against a deleted record.
+        let settleDelete: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'DELETE',
+            '/api/characters/c1/media/m1',
+            () =>
+                new Promise((resolve) => {
+                    settleDelete = resolve
+                }),
+        )
+        dispatch(harness, required(poolItems(harness)[0]?.querySelector('[data-remove-image]'), 'remove image'), 'click')
+        dispatch(harness, query(harness, '[data-confirm-delete-media]'), 'click')
+        await flush()
+        resolveMid?.(jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'Mid'}))}))
+        settleDelete?.(jsonResponse({}, {status: 204}))
+        await settle(harness)
+        expect(poolItems(harness)).toHaveLength(0)
+
+        // The second check's answer must not resurrect the deleted record.
+        resolveNew?.(jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'New'}))}))
+        await settle(harness)
+        expect(poolItems(harness)).toHaveLength(0)
+    })
+
+    it('adopts the newest media revision when late notifications arrive out of commit order', async () => {
+        const harness = placedHarness([mediaItem('m1', {sfwArtist: 'Old'})])
+        // The newest commit's record is flushed first, and both reads return
+        // the newest revision: the matching answer must land even though its
+        // check was issued first.
+        const bridge = required(
+            (
+                harness.window as unknown as {
+                    myocLateGalleryMedia?: {
+                        queue: Array<{characterId: string; media: unknown; basedOn: string | null}>
+                        flush?: (() => void) | null
+                    }
+                }
+            ).myocLateGalleryMedia,
+            'late media bridge',
+        )
+        onFetch(harness, 'GET', '/api/characters/c1/media/m1/revision', () =>
+            jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'New'}))}),
+        )
+        bridge.queue.push({
+            characterId: 'c1',
+            media: mediaItem('m1', {sfwArtist: 'New'}),
+            basedOn: revisionOf(mediaItem('m1', {sfwArtist: 'Mid'})),
+        })
+        bridge.queue.push({
+            characterId: 'c1',
+            media: mediaItem('m1', {sfwArtist: 'Mid'}),
+            basedOn: revisionOf(mediaItem('m1', {sfwArtist: 'Before'})),
+        })
+        bridge.flush?.()
+        await settle(harness)
+
+        expect(poolItems(harness)[0]?.querySelector('img')?.getAttribute('alt')).toBe('New')
+    })
+
+    it('keeps a deleted media record deleted when its revision re-check lands', async () => {
+        const {harness, settleLate} = await lateResponseAfterCreditsRoundTrip()
+        let resolveRecheck: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'GET',
+            '/api/characters/c1/media/m1/revision',
+            () =>
+                new Promise((resolve) => {
+                    resolveRecheck = resolve
+                }),
+        )
+        settleLate('Replaced')
+        await settle(harness)
+
+        // The owner deletes the media while the re-check is in flight.
+        let settleDelete: ((value: unknown) => void) | undefined
+        onFetch(
+            harness,
+            'DELETE',
+            '/api/characters/c1/media/m1',
+            () =>
+                new Promise((resolve) => {
+                    settleDelete = resolve
+                }),
+        )
+        dispatch(harness, required(poolItems(harness)[0]?.querySelector('[data-remove-image]'), 'remove image'), 'click')
+        dispatch(harness, query(harness, '[data-confirm-delete-media]'), 'click')
+        await flush()
+        settleDelete?.(jsonResponse({}, {status: 204}))
+        await settle(harness)
+        expect(poolItems(harness)).toHaveLength(0)
+
+        // The re-check's answer must not resurrect the deleted record.
+        resolveRecheck?.(jsonResponse({revision: revisionOf(mediaItem('m1', {sfwArtist: 'Replaced'}))}))
+        await settle(harness)
+        expect(poolItems(harness)).toHaveLength(0)
     })
 
     it('binds an open edit draft to the revision it displayed', async () => {
