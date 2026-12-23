@@ -97,6 +97,7 @@ export function initCharacterSettings({
     let editRemoveNsfw = false
     let characterProfileCropperInstance = null
     let characterProfileObjectUrl = null
+    let characterProfileCropOperation = 0
     let disposed = false
 
     function displayGalleryTabName(name) {
@@ -325,8 +326,9 @@ export function initCharacterSettings({
 
     async function loadCharacterProfileForCropping(file) {
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
+        const operation = ++characterProfileCropOperation
         await loadCropper()
-        if (disposed) return
+        if (disposed || operation !== characterProfileCropOperation) return
         if (typeof Cropper === 'undefined') throw new Error('Profile image editor could not load. Refresh and try again.')
         if (characterProfileCropperInstance) characterProfileCropperInstance.destroy()
         if (characterProfileObjectUrl) URL.revokeObjectURL(characterProfileObjectUrl)
@@ -334,7 +336,12 @@ export function initCharacterSettings({
         characterProfileCropImage.src = characterProfileObjectUrl
         characterProfileCropper.classList.remove('hidden')
         characterProfileCropperInstance = createProfileCropper(characterProfileCropImage)
-        await initializeProfileCropper(characterProfileCropperInstance)
+        try {
+            await initializeProfileCropper(characterProfileCropperInstance)
+        } catch (error) {
+            if (disposed || operation !== characterProfileCropOperation) return
+            throw error
+        }
     }
 
     async function createCroppedCharacterProfileFile() {
@@ -352,6 +359,7 @@ export function initCharacterSettings({
     }
 
     function resetCharacterProfileCropper() {
+        characterProfileCropOperation += 1
         if (characterProfileCropperInstance) {
             characterProfileCropperInstance.destroy()
             characterProfileCropperInstance = null
@@ -781,7 +789,7 @@ export function initCharacterSettings({
         image.alt = emptyText
         image.className = 'h-full w-full object-cover'
         image.loading = 'lazy'
-        image.src = encodeURI(src)
+        image.src = src
         preview.append(image)
     }
 
@@ -1641,8 +1649,10 @@ export function initCharacterSettings({
         }
         try {
             setLoading(saveCharacterSettingsButton, true, 'Saving...')
+            if (disposed) return
             if (characterProfileImageInput.files[0]) {
                 const croppedProfileImage = await createCroppedCharacterProfileFile()
+                if (disposed) return
                 const profileImageFormData = new FormData()
                 profileImageFormData.set('kind', 'character-profile')
                 profileImageFormData.set('targetId', character.id)
@@ -1651,30 +1661,37 @@ export function initCharacterSettings({
                     method: 'POST',
                     headers: {'idempotency-key': crypto.randomUUID()},
                     body: profileImageFormData,
+                    signal: listeners.signal,
                 })
+                if (disposed) return
                 window.myocUploadCenter?.track(profileImageResult, {
                     label: character.name + ' profile image',
                     csrfToken,
                     onReady(result) {
-                        if (!result.url) return
+                        if (disposed || !result.url) return
                         character.profileImageKey = result.key
                         characterProfileImagePreview.src = result.url + '?v=' + Date.now()
                         showAlert('Profile image updated.', true)
                     },
                     onFailed(error) {
+                        if (disposed) return
                         showAlert(error.message || 'Profile image could not be processed.', false)
                     },
                 })
+                if (disposed) return
                 characterProfileImageInput.value = ''
                 resetCharacterProfileCropper()
             }
+            if (disposed) return
             const name = document.getElementById('character-name').value
             const description = document.getElementById('character-description').value
             const updatedCharacter = await apiFetch('/api/characters/' + encodeURIComponent(character.id), {
                 method: 'PATCH',
                 headers: {'content-type': 'application/json'},
                 body: JSON.stringify({name, description}),
+                signal: listeners.signal,
             })
+            if (disposed) return
             character.name = updatedCharacter.character.name
             character.description = updatedCharacter.character.description
             characterTitle.textContent = character.name
@@ -1693,7 +1710,9 @@ export function initCharacterSettings({
                         })),
                     })),
                 }),
+                signal: listeners.signal,
             })
+            if (disposed) return
             showAlert('Character settings saved.', true)
         } catch (error) {
             showAlert(error.message, false)
@@ -1766,6 +1785,7 @@ export function initCharacterSettings({
     updateDeleteButtonState()
     return () => {
         disposed = true
+        cleanupGalleryDrag()
         listeners.abort()
         resetCharacterProfileCropper()
         if (characterProfileObjectUrl) {

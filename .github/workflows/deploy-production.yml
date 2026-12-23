@@ -80,7 +80,7 @@ jobs:
             echo "RECENT_FEED_CURSOR_SECRET must be at least 32 bytes after trimming." >&2
             exit 1
           fi
-          if ! node -e 'const secret = (process.env.PREVIEW_PROCESSOR_TOKEN ?? "").trim(); process.exit(secret.byteLength >= 32 ? 0 : 1)'; then
+          if ! node -e 'const secret = (process.env.PREVIEW_PROCESSOR_TOKEN ?? "").trim(); process.exit(new TextEncoder().encode(secret).byteLength >= 32 ? 0 : 1)'; then
             echo "PREVIEW_PROCESSOR_TOKEN must be at least 32 bytes after trimming." >&2
             exit 1
           fi

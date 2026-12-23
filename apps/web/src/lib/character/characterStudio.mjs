@@ -26,6 +26,8 @@ export function initCharacterStudio({
     let editFolderRemoveImage = false
     let characterProfileCropperInstance = null
     let characterProfileObjectUrl = null
+    let characterProfileCropOperation = 0
+    const folderImageCropOperations = {new: 0, edit: 0}
     const editFolderImageCropState = {cropper: null, objectUrl: null}
     const newFolderImageCropState = {cropper: null, objectUrl: null}
     let currentFolderNestRow = null
@@ -373,6 +375,7 @@ export function initCharacterStudio({
     }
 
     function showToast(message, isError = false) {
+        if (disposed) return
         const alert = document.createElement('div')
         alert.className = 'toast-message alert ' + (isError ? 'alert-error' : 'alert-success')
         alert.textContent = message
@@ -872,8 +875,9 @@ export function initCharacterStudio({
 
     async function loadCharacterProfileForCropping(file) {
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
+        const operation = ++characterProfileCropOperation
         await loadCropper()
-        if (disposed) return
+        if (disposed || operation !== characterProfileCropOperation) return
         if (typeof Cropper === 'undefined') throw new Error('Profile image editor could not load. Refresh and try again.')
         if (characterProfileCropperInstance) characterProfileCropperInstance.destroy()
         if (characterProfileObjectUrl) URL.revokeObjectURL(characterProfileObjectUrl)
@@ -881,7 +885,12 @@ export function initCharacterStudio({
         characterProfileCropImage.src = characterProfileObjectUrl
         characterProfileCropper.classList.remove('hidden')
         characterProfileCropperInstance = createProfileCropper(characterProfileCropImage)
-        await initializeProfileCropper(characterProfileCropperInstance)
+        try {
+            await initializeProfileCropper(characterProfileCropperInstance)
+        } catch (error) {
+            if (disposed || operation !== characterProfileCropOperation) return
+            throw error
+        }
     }
 
     async function createCroppedCharacterProfileDataUrl() {
@@ -891,6 +900,7 @@ export function initCharacterStudio({
     }
 
     function resetCharacterProfileCropper() {
+        characterProfileCropOperation += 1
         if (characterProfileCropperInstance) {
             characterProfileCropperInstance.destroy()
             characterProfileCropperInstance = null
@@ -924,16 +934,23 @@ export function initCharacterStudio({
     async function loadFolderImageForCropping(kind, file) {
         if (kind === 'edit' && (!editTargetFolderId || !folderById(editTargetFolderId))) throw new Error('Select a folder first.')
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
+        const operation = ++folderImageCropOperations[kind]
         await loadCropper()
-        if (disposed) return
+        if (disposed || operation !== folderImageCropOperations[kind]) return false
         if (typeof Cropper === 'undefined') throw new Error('Folder image editor could not load. Refresh and try again.')
         const context = folderImageCropContext(kind)
-        resetFolderImageCropper(kind, false)
+        resetFolderImageCropper(kind, false, false)
         context.state.objectUrl = encodeURI(URL.createObjectURL(file))
         context.image.src = context.state.objectUrl
         context.panel.classList.remove('hidden')
         context.state.cropper = createProfileCropper(context.image)
-        await initializeProfileCropper(context.state.cropper)
+        try {
+            await initializeProfileCropper(context.state.cropper)
+        } catch (error) {
+            if (disposed || operation !== folderImageCropOperations[kind]) return false
+            throw error
+        }
+        return !disposed && operation === folderImageCropOperations[kind]
     }
 
     async function createCroppedFolderImageCanvas(kind) {
@@ -954,7 +971,8 @@ export function initCharacterStudio({
         })
     }
 
-    function resetFolderImageCropper(kind, clearInput = true) {
+    function resetFolderImageCropper(kind, clearInput = true, invalidateOperation = true) {
+        if (invalidateOperation) folderImageCropOperations[kind] += 1
         const context = folderImageCropContext(kind)
         if (context.state.cropper) {
             context.state.cropper.destroy()
@@ -971,6 +989,7 @@ export function initCharacterStudio({
 
     async function uploadEditFolderImage(folder) {
         const blob = await createCroppedFolderImageBlob('edit')
+        if (disposed) return
         const form = new FormData()
         form.set('kind', 'folder-image')
         form.set('targetId', folder.id)
@@ -982,19 +1001,23 @@ export function initCharacterStudio({
                 'x-csrf-token': csrfToken,
             },
             body: form,
+            signal: listeners.signal,
         })
         const body = await response.json().catch(() => ({}))
+        if (disposed) return
         if (!response.ok) throw new Error(body.error || 'Folder image could not be saved.')
         window.myocUploadCenter?.track(body, {
             label: folder.name + ' folder image',
             csrfToken,
             onReady(result) {
+                if (disposed) return
                 folder.folderImageKey = result.key || null
                 folder.folderImageUrl = result.url || null
                 renderAll()
                 showToast('Folder image updated.')
             },
             onFailed(error) {
+                if (disposed) return
                 showToast(error.message || 'Folder image could not be processed.', true)
             },
         })
@@ -1007,7 +1030,9 @@ export function initCharacterStudio({
             headers: {
                 'x-csrf-token': csrfToken,
             },
+            signal: listeners.signal,
         })
+        if (disposed) return
         if (!response.ok) {
             const body = await response.json().catch(() => ({}))
             throw new Error(body.error || 'Folder image could not be removed.')
@@ -1048,15 +1073,19 @@ export function initCharacterStudio({
         const result = await apiJson('/api/characters/folders/' + encodeURIComponent(folder.id), {
             method: 'PATCH',
             body: JSON.stringify({name}),
+            signal: listeners.signal,
         })
+        if (disposed) return
 
         folder.name = result.folder.name
         folder.sortOrder = result.folder.sortOrder
 
         if (editFolderImageCropState.cropper) {
             await uploadEditFolderImage(folder)
+            if (disposed) return
         } else if (editFolderRemoveImage) {
             await removeFolderImage(folder)
+            if (disposed) return
         }
 
         resetFolderImageCropper('edit')
@@ -1099,7 +1128,8 @@ export function initCharacterStudio({
         if (!file) return
         try {
             editFolderRemoveImage = false
-            await loadFolderImageForCropping('edit', file)
+            if (!(await loadFolderImageForCropping('edit', file))) return
+            if (disposed) return
             editFolderCurrentImageFrame.classList.add('hidden')
         } catch (error) {
             resetFolderImageCropper('edit')

@@ -12,6 +12,7 @@ export function initUploadCenter() {
     const records = new Map()
     const pollDelays = [1000, 2000, 3000, 5000]
     let timer = null
+    let disposed = false
 
     function stateText(state) {
         if (state === 'ready') return 'Ready'
@@ -23,6 +24,7 @@ export function initUploadCenter() {
     }
 
     function render() {
+        if (disposed) return
         const active = [...records.values()]
         root.classList.toggle('hidden', active.length === 0)
         list.replaceChildren()
@@ -73,6 +75,7 @@ export function initUploadCenter() {
     }
 
     async function retryJob(record) {
+        if (disposed) return
         const response = await fetch(record.statusUrl + '/retry', {
             method: 'POST',
             headers: {
@@ -80,8 +83,10 @@ export function initUploadCenter() {
                 'idempotency-key': crypto.randomUUID(),
                 'x-csrf-token': record.csrfToken,
             },
+            signal: listeners.signal,
         })
         const body = await response.json().catch(() => ({}))
+        if (disposed) return
         if (!response.ok || !body.job) {
             record.error = body.error || 'Could not retry the upload.'
             render()
@@ -92,11 +97,14 @@ export function initUploadCenter() {
     }
 
     async function cancelJob(record) {
+        if (disposed) return
         const response = await fetch(record.statusUrl, {
             method: 'DELETE',
             headers: {'x-csrf-token': record.csrfToken},
+            signal: listeners.signal,
         })
         const body = await response.json().catch(() => ({}))
+        if (disposed) return
         if (!response.ok || !body.job) {
             record.error = body.error || 'Could not cancel the upload.'
             render()
@@ -106,7 +114,7 @@ export function initUploadCenter() {
     }
 
     function updateRecord(record, job) {
-        if (record.state === 'ready' || record.state === 'canceled') return
+        if (disposed || record.state === 'ready' || record.state === 'canceled') return
         record.state = job.state
         record.error = job.error && job.error.message ? job.error.message : ''
         record.delayIndex = job.state === 'processing' ? Math.min(record.delayIndex + 1, pollDelays.length - 1) : 0
@@ -117,32 +125,37 @@ export function initUploadCenter() {
     }
 
     async function pollRecord(record) {
+        if (disposed) return
         const headers = {accept: 'application/json'}
         if (record.etag) headers['if-none-match'] = record.etag
-        const response = await fetch(record.statusUrl, {headers})
+        const response = await fetch(record.statusUrl, {headers, signal: listeners.signal})
+        if (disposed) return
         if (response.status === 304) return
         if (!response.ok) throw new Error('Could not read upload status.')
         record.etag = response.headers.get('etag') || ''
         const body = await response.json()
+        if (disposed) return
         if (!body.job) throw new Error('Upload status was invalid.')
         updateRecord(record, body.job)
     }
 
     async function poll() {
         timer = null
-        if (document.hidden) return
+        if (disposed || document.hidden) return
         const active = [...records.values()].filter((record) => !['ready', 'failed', 'canceled'].includes(record.state))
         await Promise.all(
             active.map(async (record) => {
                 try {
                     await pollRecord(record)
                 } catch (error) {
+                    if (disposed) return
                     record.error = error instanceof Error ? error.message : 'Could not read upload status.'
                     record.delayIndex = Math.min(record.delayIndex + 1, pollDelays.length - 1)
                     render()
                 }
             }),
         )
+        if (disposed) return
         if (active.length > 0) {
             const delay = Math.max(...active.map((record) => pollDelays[record.delayIndex] || 5000))
             schedule(delay + Math.floor(Math.random() * 400))
@@ -150,6 +163,7 @@ export function initUploadCenter() {
     }
 
     function schedule(delay) {
+        if (disposed) return
         if (timer !== null) clearTimeout(timer)
         timer = setTimeout(poll, delay)
     }
@@ -169,7 +183,7 @@ export function initUploadCenter() {
 
     const uploadCenter = {
         track(payload, options = {}) {
-            if (!payload || !payload.job || typeof payload.statusUrl !== 'string') return
+            if (disposed || !payload || !payload.job || typeof payload.statusUrl !== 'string') return
             const record = {
                 id: payload.job.id,
                 label: options.label || 'Image upload',
@@ -190,6 +204,7 @@ export function initUploadCenter() {
     window.myocUploadCenter = uploadCenter
 
     return () => {
+        disposed = true
         listeners.abort()
         if (timer !== null) clearTimeout(timer)
         if (window.myocUploadCenter === uploadCenter) delete window.myocUploadCenter

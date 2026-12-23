@@ -510,7 +510,9 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
                 'x-csrf-token': csrfToken,
             },
             body: JSON.stringify({contentType}),
+            signal: listeners.signal,
         })
+        if (disposed) throw new Error('Height chart editor closed.')
         if (!initResponse.ok) throw new Error(await readApiError(initResponse, 'Could not start the image upload.'))
         const upload = (await initResponse.json()).upload
         const chunkSize = upload.chunkSize || UPLOAD_CHUNK_SIZE
@@ -536,8 +538,10 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
                             'x-csrf-token': csrfToken,
                         },
                         body: chunk,
+                        signal: listeners.signal,
                     },
                 )
+                if (disposed) throw new Error('Height chart editor closed.')
                 if (!partResponse.ok) throw new Error(await readApiError(partResponse, 'Could not upload image data.'))
                 parts.push(await partResponse.json())
                 offset += chunk.size
@@ -559,6 +563,7 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
                         headers: {
                             'x-csrf-token': csrfToken,
                         },
+                        signal: listeners.signal,
                     },
                 )
             } catch {}
@@ -595,11 +600,14 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
         form.set('heightChartJson', JSON.stringify(payload))
         if (state.pendingFile) {
             if (state.pendingFile.size > DIRECT_UPLOAD_FILE_MAX_BYTES) {
-                form.set('heightChartImageUpload', JSON.stringify(await uploadStagedHeightChartImage(state.pendingFile)))
+                const stagedUpload = await uploadStagedHeightChartImage(state.pendingFile)
+                if (disposed) return null
+                form.set('heightChartImageUpload', JSON.stringify(stagedUpload))
             } else {
                 form.set('heightChartImage', state.pendingFile)
             }
         }
+        if (disposed) return null
 
         const response = await fetch('/api/characters/' + encodeURIComponent(character.id) + '/height-chart', {
             method: 'PUT',
@@ -607,6 +615,7 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
                 'x-csrf-token': csrfToken,
             },
             body: form,
+            signal: listeners.signal,
         })
 
         if (!response.ok) {

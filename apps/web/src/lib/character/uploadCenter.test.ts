@@ -69,6 +69,7 @@ function startUploadCenter(fetchStatus: typeof fetch) {
     }
     let visibilityHandler: (() => void) | undefined
     let poll: (() => Promise<void>) | undefined
+    let scheduleCount = 0
     const windowStub: {myocUploadCenter?: {track: (...args: never[]) => void}} = {}
     vi.stubGlobal('document', documentStub)
     vi.stubGlobal('window', windowStub)
@@ -76,6 +77,7 @@ function startUploadCenter(fetchStatus: typeof fetch) {
     vi.stubGlobal(
         'setTimeout',
         vi.fn((handler: () => unknown) => {
+            scheduleCount += 1
             poll = handler as () => Promise<void>
             return 1
         }),
@@ -90,6 +92,7 @@ function startUploadCenter(fetchStatus: typeof fetch) {
             if (!poll) throw new Error('No poll was scheduled')
             return poll()
         },
+        scheduleCount: () => scheduleCount,
         showPage: () => visibilityHandler?.(),
         dispose,
     }
@@ -127,5 +130,27 @@ describe('UploadCenter controller', () => {
 
         expect(onReady).not.toHaveBeenCalled()
         expect(findAction(center.list, 'Cancel')).toBeUndefined()
+    })
+
+    it('stops pending polls and callbacks after teardown', async () => {
+        const firstPoll = Promise.withResolvers<Response>()
+        const fetchStatus = vi.fn<typeof fetch>(async () => await firstPoll.promise)
+        const center = startUploadCenter(fetchStatus)
+        const onReady = vi.fn()
+
+        center.track(
+            {job: {id: 'upload-1', state: 'processing'}, statusUrl: '/api/image-uploads/upload-1'},
+            {csrfToken: 'csrf-token', onReady},
+        )
+        const pendingPoll = center.poll()
+        const schedulesBeforeDispose = center.scheduleCount()
+        center.dispose()
+        expect((fetchStatus.mock.calls[0]?.[1] as RequestInit | undefined)?.signal?.aborted).toBe(true)
+
+        firstPoll.resolve(Response.json({job: {id: 'upload-1', state: 'ready', result: {media: {id: 'media-1'}}}}))
+        await pendingPoll
+
+        expect(onReady).not.toHaveBeenCalled()
+        expect(center.scheduleCount()).toBe(schedulesBeforeDispose)
     })
 })
