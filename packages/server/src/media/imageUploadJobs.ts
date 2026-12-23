@@ -1940,6 +1940,10 @@ async function sendUploadProcessingMessage(env: MediaRuntimeBindings, message: I
         return
     }
 
+    if (!env.IMAGE_PROCESSING_QUEUE) {
+        throw new Error('Image processing queue binding is not configured.')
+    }
+
     await env.IMAGE_PROCESSING_QUEUE.send(message, {contentType: 'json'})
 }
 
@@ -1950,6 +1954,10 @@ async function sendUploadFailureMessage(
     if (env.HONO) {
         await sendImageQueueHandoff(env.HONO, env.PREVIEW_PROCESSOR_TOKEN, '/upload-failure', message)
         return
+    }
+
+    if (!env.IMAGE_PROCESSING_DLQ) {
+        throw new Error('Image processing dead-letter queue binding is not configured.')
     }
 
     await env.IMAGE_PROCESSING_DLQ.send(message, {contentType: 'json'})
