@@ -896,7 +896,9 @@ export function initCharacterSettings({
                         reject(new Error(error.message || 'Gallery image could not be processed.'))
                     },
                     onCanceled() {
-                        reject(new Error('Image upload canceled.'))
+                        const error = new Error('Image upload canceled.')
+                        error.canceled = true
+                        reject(error)
                     },
                 })
             })
@@ -1405,7 +1407,7 @@ export function initCharacterSettings({
             uploadImageModal.close()
             showAlert('Image uploaded. Save changes to persist gallery placement.', true)
         } catch (error) {
-            showAlert(error.message, false)
+            if (!error?.canceled) showAlert(error.message, false)
         } finally {
             setLoading(submitButton, false, 'Uploading...')
         }
@@ -1490,17 +1492,21 @@ export function initCharacterSettings({
             showAlert('Bulk upload complete. Save changes to persist gallery placement.', true)
         } catch (error) {
             const errorMessage = error && error.message ? error.message : 'Upload failed'
-            if (activeIndex >= 0) {
-                const activeFile = bulkUploadFiles[activeIndex]
-                setBulkUploadProgress(
-                    'Bulk upload stopped at image ' + (activeIndex + 1) + ' of ' + bulkUploadFiles.length,
-                    ((activeIndex + 1) / Math.max(bulkUploadFiles.length, 1)) * 100,
-                    formatBulkUploadErrorDetail(activeFile, error),
-                    true,
-                    true,
-                )
+            if (error?.canceled) {
+                setBulkUploadProgress('Upload canceled', 0, 'Upload canceled', false, true)
+            } else {
+                if (activeIndex >= 0) {
+                    const activeFile = bulkUploadFiles[activeIndex]
+                    setBulkUploadProgress(
+                        'Bulk upload stopped at image ' + (activeIndex + 1) + ' of ' + bulkUploadFiles.length,
+                        ((activeIndex + 1) / Math.max(bulkUploadFiles.length, 1)) * 100,
+                        formatBulkUploadErrorDetail(activeFile, error),
+                        true,
+                        true,
+                    )
+                }
+                showAlert(errorMessage, false)
             }
-            showAlert(errorMessage, false)
         } finally {
             setLoading(submitButton, false, 'Uploading...')
         }
