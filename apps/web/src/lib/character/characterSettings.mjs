@@ -891,6 +891,9 @@ export function initCharacterSettings({
                     onFailed(error) {
                         reject(new Error(error.message || 'Gallery image could not be processed.'))
                     },
+                    onCanceled() {
+                        reject(new Error('Image upload canceled.'))
+                    },
                 })
             })
         }

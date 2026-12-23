@@ -106,13 +106,14 @@ export function initUploadCenter() {
     }
 
     function updateRecord(record, job) {
-        if (record.state === 'ready') return
+        if (record.state === 'ready' || record.state === 'canceled') return
         record.state = job.state
         record.error = job.error && job.error.message ? job.error.message : ''
         record.delayIndex = job.state === 'processing' ? Math.min(record.delayIndex + 1, pollDelays.length - 1) : 0
         render()
         if (job.state === 'ready' && typeof record.onReady === 'function') record.onReady(job.result || {})
         if (job.state === 'failed' && typeof record.onFailed === 'function') record.onFailed(job.error || {})
+        if (job.state === 'canceled' && typeof record.onCanceled === 'function') record.onCanceled()
     }
 
     async function pollRecord(record) {
@@ -176,6 +177,7 @@ export function initUploadCenter() {
                 csrfToken: options.csrfToken || '',
                 onReady: options.onReady,
                 onFailed: options.onFailed,
+                onCanceled: options.onCanceled,
                 delayIndex: 0,
                 etag: '',
                 error: '',
