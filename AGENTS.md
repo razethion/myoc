@@ -29,12 +29,13 @@ If you are an agent working in MyOC, work carefully and respect the people who u
 - Add numbered D1 migrations in `apps/backend/migrations`. Prefer one migration per unreleased feature. Preserve migrations that may already be applied. Test with representative existing rows and update affected development seeds.
 - Preserve R2 object keys, previews, NSFW blur variants, height-chart images, and cleanup behavior. Keep backups private. Use fixtures for tests. Keep credentials, production data, and real user media out of the repository.
 
-## Tests and diff coverage
+## Tests and coverage
 
-- Test the result a MyOC user or downstream component receives. For a packaging fix, stage a new module and check that it reaches the Docker build context. For a migration, run it against a database that contains the conflicting rows and check the resulting data.
-- Never write change-detector tests. Copying a SQL string into an assertion or checking a helper’s call order proves little unless the exact text or order is part of the contract. For a regression, show that the test fails on the original bug and passes with the fix when practical. [Google Testing Blog guidance](https://testing.googleblog.com/2015/01/testing-on-toilet-change-detector-tests.html)
-- Run coverage locally and verify 100% line coverage for the added and modified executable lines in the PR diff against its target branch. Compare the diff with the LCOV report from `npm run coverage:ci`, which also runs as part of `npm run ci`. If changed code uses a different test runner, collect coverage from that runner too.
-- Use existing tests when they already cover the behavior. Add tests only when they verify a distinct behavior or catch a regression. Keep changed executable code in scope for coverage. If you cannot cover changed code with a meaningful test, report the gap and hold the PR.
+- Reuse existing tests. Add a test only when it can detect a distinct, plausible failure. Choose the simplest check that exercises the behavior a user or downstream component relies on.
+- Prioritize permissions, data integrity, business rules, integration boundaries, recovery and user workflows. For example, verify that a rejected upload leaves the previous image intact and that a retry succeeds.
+- For a bug fix, use a regression test that fails on the original defect and passes with the fix. Never write [change-detector tests](https://testing.googleblog.com/2015/01/testing-on-toilet-change-detector-tests.html). Check the resulting data instead of copying SQL or implementation logic into assertions.
+- Use the LCOV report from `npm run coverage:ci` (part of `npm run ci`) to find gaps in the diff. Verify important uncovered behavior. If a critical path remains unverified, report the risk and hold the PR.
+- No coverage percentage is required. Never add tests solely to raise coverage. Never weaken assertions, suppress errors or exclude code to pass checks.
 
 ## Before every push and pull request
 
