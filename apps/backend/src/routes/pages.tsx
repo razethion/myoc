@@ -4,15 +4,7 @@ import {
     getCachedHomePageStats,
     getHomePageHeightChartCharacters,
 } from '@myoc/server/homePage'
-import {
-    getProfileCharacters,
-    getProfileFolderPlacements,
-    getProfileFolders,
-    getProfileGalleryTabs,
-    getProfileMedia,
-    includeUnplacedMediaInGalleryTabs,
-    userProfileUrl,
-} from '@myoc/server/profilePages'
+import {userProfileUrl} from '@myoc/server/profilePages'
 import {type Context, Hono} from 'hono'
 import type {Child} from 'hono/jsx'
 import {getImageApprovalData, getImageApprovalHistory, getImageApprovalPendingCount} from '../lib/admin/imageApprovals'
@@ -23,8 +15,6 @@ import {type CurrentUser, canModerateImages, getCurrentUser, isAdminUser, isVali
 import {issuePreAuthCsrfToken} from '../lib/http/csrf'
 import {readFormDataUpTo} from '../lib/http/requestBody'
 import {getLeaderboardSnapshot} from '../lib/leaderboard'
-import {parseHeightChartJson} from '../lib/media/heightChart'
-import {characterHeightChartImageUrl} from '../lib/media/url'
 import {getRecentMediaPage} from '../lib/recentMedia/query'
 import {APP_VERSION, markCurrentVersionSeen, RELEASE_NOTES} from '../lib/releases'
 import type {UserSocialLink} from '../lib/socialLinks'
@@ -35,13 +25,6 @@ import {type AdminOptionsFeedback, AdminOptionsPage} from '../views/pages/AdminO
 import {AdminPage, type AdminSection, isAdminSection} from '../views/pages/AdminPage'
 import {AdminReportsPage} from '../views/pages/AdminReportsPage'
 import {type AuthLoginMethod, AuthPage} from '../views/pages/AuthPage'
-import {
-    type CharacterHeightChartEditorCharacter,
-    type CharacterHeightChartEditorData,
-    CharacterHeightChartEditorPage,
-} from '../views/pages/CharacterHeightChartEditorPage'
-import {CharacterManagementPage} from '../views/pages/CharacterManagementPage'
-import {type CharacterSettingsCharacter, CharacterSettingsPage} from '../views/pages/CharacterSettingsPage'
 import {HomePage} from '../views/pages/HomePage'
 import {LeaderboardPage} from '../views/pages/LeaderboardPage'
 import {
@@ -437,32 +420,6 @@ async function prepareToyhouseImportConfirmation(c: PageRouteContext, currentUse
     return await prepareToyhouseClientImportPlan(c.env.DB, currentUser.id, reviewed, selection)
 }
 
-pageRoutes.get('/characters', async (c) => {
-    const currentUser = await getCurrentUser(c)
-
-    if (!currentUser) {
-        return c.redirect('/login')
-    }
-
-    const [folders, characters, placements, uploadedImageCount] = await Promise.all([
-        getProfileFolders(c.env.DB, currentUser.id),
-        getProfileCharacters(c.env.DB, currentUser.id),
-        getProfileFolderPlacements(c.env.DB, currentUser.id),
-        getUploadedImageCount(c.env.DB, currentUser.id),
-    ])
-
-    return c.html(
-        <CharacterManagementPage
-            characters={characters}
-            currentUser={currentUser}
-            folders={folders}
-            mediaBaseUrl={c.env.MEDIA_PUBLIC_BASE_URL}
-            placements={placements}
-            uploadedImageCount={uploadedImageCount}
-        />,
-    )
-})
-
 pageRoutes.get('/admin', async (c) => {
     return renderAdminPage(c, 'image-approvals')
 })
@@ -554,58 +511,6 @@ function getAdminOptionsFeedback(c: PageRouteContext): AdminOptionsFeedback | nu
         status,
     }
 }
-
-pageRoutes.get('/edit/:characterId/height-chart', async (c) => {
-    const currentUser = await getCurrentUser(c)
-
-    if (!currentUser) {
-        return c.redirect('/login')
-    }
-
-    const character = await getCharacterHeightChartEditorCharacter(
-        c.env.DB,
-        currentUser.id,
-        c.req.param('characterId'),
-        c.env.MEDIA_PUBLIC_BASE_URL,
-    )
-
-    if (!character) {
-        return renderNotFoundPage(c, 'That character does not exist or you do not have access to edit it.')
-    }
-
-    return c.html(
-        <CharacterHeightChartEditorPage character={character} currentUser={currentUser} mediaBaseUrl={c.env.MEDIA_PUBLIC_BASE_URL} />,
-    )
-})
-
-pageRoutes.get('/edit/:characterId', async (c) => {
-    const currentUser = await getCurrentUser(c)
-
-    if (!currentUser) {
-        return c.redirect('/login')
-    }
-
-    const character = await getCharacterSettingsCharacter(c.env.DB, currentUser.id, c.req.param('characterId'))
-
-    if (!character) {
-        return renderNotFoundPage(c, 'That character does not exist or you do not have access to edit it.')
-    }
-
-    const [media, galleryTabs] = await Promise.all([
-        getProfileMedia(c.env.DB, currentUser.id, character.id),
-        getProfileGalleryTabs(c.env.DB, currentUser.id, character.id),
-    ])
-
-    return c.html(
-        <CharacterSettingsPage
-            character={character}
-            currentUser={currentUser}
-            galleryTabs={includeUnplacedMediaInGalleryTabs(media, galleryTabs)}
-            media={media}
-            mediaBaseUrl={c.env.MEDIA_PUBLIC_BASE_URL}
-        />,
-    )
-})
 
 pageRoutes.get('/recent', async (c) => {
     const currentUser = await getCurrentUser(c)
@@ -1806,122 +1711,4 @@ function hasExpectedImageSignature(bytes: Uint8Array, contentType: ToyhouseImage
 
 function startsWithBytes(bytes: Uint8Array, expected: number[]): boolean {
     return expected.every((value, index) => bytes[index] === value)
-}
-
-async function getUploadedImageCount(db: D1Database, userId: string): Promise<number> {
-    const row = await db
-        .prepare(
-            `SELECT COALESCE(SUM(
-                                 CASE WHEN sfw_image_key IS NOT NULL THEN 1 ELSE 0 END +
-                                 CASE WHEN nsfw_image_key IS NOT NULL THEN 1 ELSE 0 END
-                         ), 0) AS uploaded_image_count
-         FROM character_media
-         WHERE user_id = ?`,
-        )
-        .bind(userId)
-        .first<{uploaded_image_count: number | null}>()
-
-    return Number(row?.uploaded_image_count ?? 0)
-}
-
-async function getCharacterSettingsCharacter(
-    db: D1Database,
-    userId: string,
-    characterId: string,
-): Promise<CharacterSettingsCharacter | null> {
-    const character = await db
-        .prepare(
-            `SELECT id,
-                user_id,
-                name,
-                profile_image_key,
-                description
-         FROM characters
-         WHERE id = ?
-           AND user_id = ?
-         LIMIT 1`,
-        )
-        .bind(characterId, userId)
-        .first<{
-            id: string
-            user_id: string
-            name: string
-            profile_image_key: string
-            description: string | null
-        }>()
-
-    if (!character) {
-        return null
-    }
-
-    return {
-        id: character.id,
-        userId: character.user_id,
-        name: character.name,
-        profileImageKey: character.profile_image_key,
-        description: character.description ?? '',
-    }
-}
-
-async function getCharacterHeightChartEditorCharacter(
-    db: D1Database,
-    userId: string,
-    characterId: string,
-    mediaBaseUrl: string,
-): Promise<CharacterHeightChartEditorCharacter | null> {
-    const character = await db
-        .prepare(
-            `SELECT id,
-                user_id,
-                name,
-                height_chart_json
-         FROM characters
-         WHERE id = ?
-           AND user_id = ?
-         LIMIT 1`,
-        )
-        .bind(characterId, userId)
-        .first<{
-            id: string
-            user_id: string
-            name: string
-            height_chart_json: string
-        }>()
-
-    if (!character) {
-        return null
-    }
-
-    return {
-        id: character.id,
-        userId: character.user_id,
-        name: character.name,
-        heightChart: parseCharacterHeightChartEditorData(character.height_chart_json, mediaBaseUrl, character.user_id, character.id),
-    }
-}
-
-function parseCharacterHeightChartEditorData(
-    value: string | null | undefined,
-    mediaBaseUrl: string,
-    userId: string,
-    characterId: string,
-): CharacterHeightChartEditorData | null {
-    const chart = parseHeightChartJson(value)
-
-    if (!chart) {
-        return null
-    }
-
-    return {
-        ...chart,
-        image: chart.image
-            ? {
-                  key: chart.image.key,
-                  contentType: chart.image.contentType,
-                  naturalWidth: chart.image.naturalWidth,
-                  naturalHeight: chart.image.naturalHeight,
-                  url: characterHeightChartImageUrl(mediaBaseUrl, userId, characterId, chart.image.key, chart.image.contentType),
-              }
-            : null,
-    }
 }

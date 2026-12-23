@@ -1,6 +1,6 @@
 import type {Context} from 'hono'
-import type {Bindings} from '../../types/bindings'
-import {applyRateLimit, rateLimitedResponse, rateLimitKey} from '../http/rateLimit'
+import type {Bindings} from './apiBindings'
+import {applyRateLimit, rateLimitedResponse, rateLimitKey} from './rateLimit'
 
 export const IMAGE_UPLOAD_RETRY_AFTER_SECONDS = 60
 

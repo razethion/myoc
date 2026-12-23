@@ -1,3 +1,4 @@
+import type {Bindings as ApiBindings} from '@myoc/server/api/apiBindings'
 import {vi} from 'vitest'
 
 export function createMockRateLimit(success = true): RateLimit {
@@ -22,7 +23,7 @@ export function createAllowingAuthRateLimits(): Pick<
 }
 
 export function createAllowingImageUploadRateLimits(): Pick<
-    Env,
+    ApiBindings,
     'IMAGE_UPLOAD_NETWORK_RATE_LIMITER' | 'IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER'
 > {
     return {

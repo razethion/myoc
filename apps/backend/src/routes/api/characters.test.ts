@@ -1,4 +1,8 @@
 import {env} from 'cloudflare:workers'
+import type {Bindings as ApiBindings} from '@myoc/server/api/apiBindings'
+import {characterRoutes} from '@myoc/server/api/characters'
+import {csrfProtection} from '@myoc/server/api/csrf'
+import {Hono} from 'hono'
 import {describe, expect, it, vi} from 'vitest'
 import {createCsrfToken} from '../../lib/auth/session'
 import {GALLERY_CHUNK_SIZE, GALLERY_IMAGE_MAX_BYTES} from '../../lib/gallery'
@@ -34,7 +38,6 @@ import {
 } from '../../test/imageFixtures'
 import {createMockR2Bucket} from '../../test/mockR2'
 import {createRequestHeaders, type TestRequestOptions} from '../../test/request'
-import {apiRoutes} from '../api'
 
 const mediaPublicBaseUrl = 'https://m.myoc.art'
 const heightChartMaxMultipartRequestBytes = 25 * 1024 * 1024
@@ -286,6 +289,10 @@ function requestEnv(db: D1Database, mediaBucket?: R2Bucket, previewContainer?: D
     }
 }
 
+const testApi = new Hono<{Bindings: ApiBindings}>()
+testApi.use('*', csrfProtection)
+testApi.route('/characters', characterRoutes)
+
 const testExecutionContext = {waitUntil: () => {}} as unknown as ExecutionContext
 
 function createMockPreviewContainer(responses: Response | Array<Response | Error>) {
@@ -444,7 +451,7 @@ async function createStagedToyhouseSfwUpload(contentType: 'image/png' | 'image/g
 }
 
 async function postCharacter(body: unknown, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         'https://example.com/characters',
         {
             method: 'POST',
@@ -457,7 +464,7 @@ async function postCharacter(body: unknown, db: D1Database, options: CharacterRe
 }
 
 async function postFolder(body: unknown, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         'https://example.com/characters/folders',
         {
             method: 'POST',
@@ -470,7 +477,7 @@ async function postFolder(body: unknown, db: D1Database, options: CharacterReque
 }
 
 async function postFolderImage(folderId: string, body: BodyInit, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/folders/${folderId}/image`,
         {
             method: 'POST',
@@ -483,7 +490,7 @@ async function postFolderImage(folderId: string, body: BodyInit, db: D1Database,
 }
 
 async function deleteFolderImage(folderId: string, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/folders/${folderId}/image`,
         {
             method: 'DELETE',
@@ -495,7 +502,7 @@ async function deleteFolderImage(folderId: string, db: D1Database, options: Char
 }
 
 async function postFolderTree(body: unknown, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         'https://example.com/characters/folders/tree',
         {
             method: 'POST',
@@ -508,7 +515,7 @@ async function postFolderTree(body: unknown, db: D1Database, options: CharacterR
 }
 
 async function postCharacterOrder(body: unknown, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         'https://example.com/characters/order',
         {
             method: 'POST',
@@ -526,7 +533,7 @@ async function putFolderPlacements(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/folders/${folderId}/placements`,
         {
             method: 'PUT',
@@ -544,7 +551,7 @@ async function initChunkedMedia(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/chunked/init`,
         {
             method: 'POST',
@@ -568,7 +575,7 @@ async function putChunkedMediaPart(
     options: CharacterRequestOptions = {},
     contentType = 'image/png',
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/chunked/${mediaId}/${rating}/${encodeURIComponent(uploadId)}/${partNumber}?imageKey=${encodeURIComponent(imageKey)}&contentType=${encodeURIComponent(contentType)}`,
         {
             method: 'PUT',
@@ -590,7 +597,7 @@ async function deleteChunkedMediaUpload(
     options: CharacterRequestOptions = {},
     contentType = 'image/png',
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/chunked/${mediaId}/${rating}/${encodeURIComponent(uploadId)}?imageKey=${encodeURIComponent(imageKey)}&contentType=${encodeURIComponent(contentType)}`,
         {
             method: 'DELETE',
@@ -609,7 +616,7 @@ async function completeChunkedMedia(
 ): Promise<Response> {
     const previewContainer = previewContainerForRequest(body, options.previewContainer)
 
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/chunked/complete`,
         {
             method: 'POST',
@@ -666,7 +673,7 @@ async function initExistingChunkedMedia(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/${mediaId}/chunked/init`,
         {
             method: 'POST',
@@ -685,7 +692,7 @@ async function completeExistingChunkedMedia(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/${mediaId}/chunked/complete`,
         {
             method: 'POST',
@@ -698,7 +705,7 @@ async function completeExistingChunkedMedia(
 }
 
 async function deleteCharacterMedia(characterId: string, mediaId: string, db: D1Database, options: CharacterRequestOptions = {}) {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/media/${mediaId}`,
         {
             method: 'DELETE',
@@ -715,7 +722,7 @@ async function completeToyhouseImportItem(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/toyhouse-import-items/${itemId}/complete`,
         {
             method: 'POST',
@@ -733,7 +740,7 @@ async function failToyhouseImportItem(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/toyhouse-import-items/${itemId}/fail`,
         {
             method: 'POST',
@@ -751,7 +758,7 @@ async function postProfileImage(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/profile-image`,
         {
             method: 'POST',
@@ -769,7 +776,7 @@ async function putHeightChart(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/height-chart`,
         {
             method: 'PUT',
@@ -787,7 +794,7 @@ async function postHeightChartUploadInit(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/height-chart/chunked/init`,
         {
             method: 'POST',
@@ -818,7 +825,7 @@ async function putHeightChartUploadPart(
                 ? body.byteLength
                 : null
 
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/height-chart/chunked/${imageKey}/${uploadId}/${partNumber}?contentType=${encodeURIComponent(contentType)}`,
         {
             method: 'PUT',
@@ -842,7 +849,7 @@ async function deleteHeightChartUpload(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/height-chart/chunked/${imageKey}/${uploadId}?contentType=${encodeURIComponent(contentType)}`,
         {
             method: 'DELETE',
@@ -854,7 +861,7 @@ async function deleteHeightChartUpload(
 }
 
 async function patchFolder(folderId: string, body: unknown, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/folders/${folderId}`,
         {
             method: 'PATCH',
@@ -872,7 +879,7 @@ async function patchCharacter(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}`,
         {
             method: 'PATCH',
@@ -885,7 +892,7 @@ async function patchCharacter(
 }
 
 async function putGallery(characterId: string, body: unknown, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}/gallery`,
         {
             method: 'PUT',
@@ -903,7 +910,7 @@ async function deleteCharacter(
     db: D1Database,
     options: CharacterRequestOptions = {},
 ): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/${characterId}`,
         {
             method: 'DELETE',
@@ -916,7 +923,7 @@ async function deleteCharacter(
 }
 
 async function deleteFolder(folderId: string, db: D1Database, options: CharacterRequestOptions = {}): Promise<Response> {
-    return apiRoutes.request(
+    return testApi.request(
         `https://example.com/characters/folders/${folderId}`,
         {
             method: 'DELETE',
@@ -4013,7 +4020,7 @@ describe('POST /characters/:id/height-chart/chunked', () => {
         await seedCurrentUser(sessionToken)
         await seedCharacterRecord(character)
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/characters/${character.id}/height-chart/chunked/init`,
             {
                 method: 'POST',
@@ -4939,14 +4946,14 @@ describe('character media uploads', () => {
             IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
         }
         const headers = {cookie: `myoc_session=${sessionToken}`, 'x-csrf-token': csrfToken}
-        const initResponse = await apiRoutes.request(
+        const initResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/init`,
             {method: 'POST', body: JSON.stringify({ratings: ['sfw']}), headers: {...headers, 'content-type': 'application/json'}},
             routeEnv,
             testExecutionContext,
         )
         const init = (await initResponse.json()) as ChunkedSfwInitBody
-        const partResponse = await apiRoutes.request(
+        const partResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/${init.mediaId}/sfw/${encodeURIComponent(init.uploads.sfw.uploadId)}/1?imageKey=${init.uploads.sfw.imageKey}&contentType=image%2Fpng`,
             {method: 'PUT', body: createPngFile(800, 600), headers},
             routeEnv,
@@ -4958,7 +4965,7 @@ describe('character media uploads', () => {
             sfwUpload: {...init.uploads.sfw, parts: [part]},
         }
 
-        const missingKeyResponse = await apiRoutes.request(
+        const missingKeyResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/complete`,
             {method: 'POST', body: JSON.stringify(completeBody), headers: {...headers, 'content-type': 'application/json'}},
             routeEnv,
@@ -4966,7 +4973,7 @@ describe('character media uploads', () => {
         )
         expect(missingKeyResponse.status).toBe(400)
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/complete`,
             {
                 method: 'POST',
@@ -5035,14 +5042,14 @@ describe('character media uploads', () => {
             IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
         }
         const headers = {cookie: `myoc_session=${sessionToken}`, 'x-csrf-token': csrfToken}
-        const initResponse = await apiRoutes.request(
+        const initResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/init`,
             {method: 'POST', body: JSON.stringify({ratings: ['sfw']}), headers: {...headers, 'content-type': 'application/json'}},
             routeEnv,
             testExecutionContext,
         )
         const init = (await initResponse.json()) as ChunkedSfwInitBody
-        const partResponse = await apiRoutes.request(
+        const partResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/${init.mediaId}/sfw/${encodeURIComponent(init.uploads.sfw.uploadId)}/1?imageKey=${init.uploads.sfw.imageKey}&contentType=image%2Fpng`,
             {method: 'PUT', body: createPngFile(800, 600), headers},
             routeEnv,
@@ -5050,7 +5057,7 @@ describe('character media uploads', () => {
         )
         const part = (await partResponse.json()) as R2UploadedPart
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/complete`,
             {
                 method: 'POST',
@@ -5073,7 +5080,7 @@ describe('character media uploads', () => {
         await seedCurrentUser(sessionToken)
         await seedCharacterRecord(character)
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/media-id/sfw/upload-id?imageKey=image-key&contentType=image%2Fpng`,
             {
                 method: 'DELETE',
@@ -5102,7 +5109,7 @@ describe('character media uploads', () => {
         await seedCharacterRecord(character)
         const csrfToken = await createCsrfToken(sessionToken)
         const mediaBucket = createMockR2Bucket()
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/complete`,
             {
                 method: 'POST',
@@ -5371,7 +5378,7 @@ describe('character media uploads', () => {
         await seedCurrentUser(sessionToken)
         await seedCharacterRecord(character)
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/media-id/sfw/upload-id/1?imageKey=image-key&contentType=image%2Fpng`,
             {
                 method: 'PUT',
@@ -7771,6 +7778,432 @@ describe('character media uploads', () => {
         ).toEqual({sfw_image_key: media.sfw_image_key, nsfw_image_key: null})
     })
 
+    describe('GET /characters/:id/portrait', () => {
+        it('returns the current portrait key to the owner', async () => {
+            const sessionToken = 'session-token'
+            const character = createCharacterRecord({profile_image_key: 'profile-key-1'})
+            await seedCurrentUser(sessionToken)
+            await seedCharacterRecord(character)
+
+            const response = await testApi.request(
+                `https://example.com/characters/${character.id}/portrait`,
+                {headers: createRequestHeaders(undefined, {sessionToken}, false)},
+                requestEnv(db),
+                testExecutionContext,
+            )
+
+            expect(response.status).toBe(200)
+            expect(response.headers.get('cache-control')).toBe('private, no-store')
+            expect(await response.json()).toEqual({key: 'profile-key-1'})
+        })
+
+        it('requires a session and an owned character', async () => {
+            const sessionToken = 'session-token'
+            const character = createCharacterRecord()
+            await seedCurrentUser(sessionToken)
+            await seedCharacterRecord(character)
+
+            const anonymous = await testApi.request(
+                `https://example.com/characters/${character.id}/portrait`,
+                {},
+                requestEnv(db),
+                testExecutionContext,
+            )
+            expect(anonymous.status).toBe(401)
+
+            const missing = await testApi.request(
+                'https://example.com/characters/missing-character/portrait',
+                {headers: createRequestHeaders(undefined, {sessionToken}, false)},
+                requestEnv(db),
+                testExecutionContext,
+            )
+            expect(missing.status).toBe(404)
+        })
+    })
+
+    describe('GET /characters/:id/media/:mediaId/revision', () => {
+        it('returns the current media revision tuple to the owner', async () => {
+            const sessionToken = 'session-token'
+            const character = createCharacterRecord()
+            const media = createMediaRecord({character_id: character.id})
+            await seedCurrentUser(sessionToken)
+            await seedCharacterRecord(character)
+            await seedMediaRecord(media)
+
+            const response = await testApi.request(
+                `https://example.com/characters/${character.id}/media/${media.id}/revision`,
+                {headers: createRequestHeaders(undefined, {sessionToken}, false)},
+                requestEnv(db),
+                testExecutionContext,
+            )
+
+            expect(response.status).toBe(200)
+            expect(response.headers.get('cache-control')).toBe('private, no-store')
+            expect(await response.json()).toEqual({
+                revision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]),
+            })
+        })
+
+        it('requires a session and an owned media row', async () => {
+            const sessionToken = 'session-token'
+            const character = createCharacterRecord()
+            const media = createMediaRecord({character_id: character.id})
+            await seedCurrentUser(sessionToken)
+            await seedCharacterRecord(character)
+            await seedMediaRecord(media)
+
+            const anonymous = await testApi.request(
+                `https://example.com/characters/${character.id}/media/${media.id}/revision`,
+                {},
+                requestEnv(db),
+                testExecutionContext,
+            )
+            expect(anonymous.status).toBe(401)
+
+            const missing = await testApi.request(
+                `https://example.com/characters/${character.id}/media/missing-media/revision`,
+                {headers: createRequestHeaders(undefined, {sessionToken}, false)},
+                requestEnv(db),
+                testExecutionContext,
+            )
+            expect(missing.status).toBe(404)
+        })
+    })
+
+    it('rejects a replacement completion initiated against a superseded media revision', async () => {
+        const sessionToken = 'session-token'
+        const csrfToken = await createCsrfToken(sessionToken)
+        const mediaBucket = createMockR2Bucket()
+        const character = createCharacterRecord()
+        const media = createMediaRecord({character_id: character.id, updated_at: '2026-06-11 12:00:00'})
+        await seedCurrentUser(sessionToken)
+        await seedCharacterRecord(character)
+        await seedMediaRecord(media)
+
+        // A newer replacement save lands within the same wall-clock second, so only
+        // the variant keys reveal that the session was superseded.
+        await db.batch([
+            db
+                .prepare('UPDATE character_media SET sfw_image_key = ?, updated_at = ? WHERE id = ?')
+                .bind('newer-image-key', '2026-06-11 12:00:00', media.id),
+        ])
+
+        const staleResponse = await completeExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                sfwArtist: 'Stale Artist',
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]),
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        expect(staleResponse.status).toBe(409)
+        expect(await staleResponse.json()).toEqual({
+            error: 'The image changed while you were uploading. Reload and try again.',
+        })
+        expect(
+            await queryOne<{sfw_artist: string; sfw_image_key: string}>(
+                'SELECT sfw_artist, sfw_image_key FROM character_media WHERE id = ?',
+                [media.id],
+                db,
+            ),
+        ).toEqual({sfw_artist: media.sfw_artist, sfw_image_key: 'newer-image-key'})
+        expect(mediaBucket.delete).not.toHaveBeenCalled()
+
+        const invalidResponse = await completeExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                sfwArtist: 'Stale Artist',
+                expectedMediaRevision: 42,
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        expect(invalidResponse.status).toBe(400)
+        expect(await invalidResponse.json()).toEqual({error: 'expectedMediaRevision is invalid'})
+        expect(await queryOne<{sfw_artist: string}>('SELECT sfw_artist FROM character_media WHERE id = ?', [media.id], db)).toEqual({
+            sfw_artist: media.sfw_artist,
+        })
+    })
+
+    it('rejects a replacement whose media changed between the completion check and its commit', async () => {
+        const sessionToken = 'session-token'
+        const mediaBucket = createMockR2Bucket()
+        const character = createCharacterRecord()
+        const media = createMediaRecord({character_id: character.id})
+        await seedCurrentUser(sessionToken)
+        await seedCharacterRecord(character)
+        await seedMediaRecord(media)
+        const csrfToken = await createCsrfToken(sessionToken)
+
+        const initResponse = await initExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                uploads: [{rating: 'sfw', contentType: 'image/png'}],
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        const initBody = (await initResponse.json()) as ChunkedSfwInitBody
+        const pngFile = createPngFile(640, 480)
+        const partResponse = await putChunkedMediaPart(
+            character.id,
+            media.id,
+            'sfw',
+            initBody.uploads.sfw.uploadId,
+            1,
+            initBody.uploads.sfw.imageKey,
+            pngFile,
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        const uploadedPart = (await partResponse.json()) as R2UploadedPart
+
+        // A concurrent completion commits newer variant keys after this session's
+        // initial check; the conditional commit must turn this one into a no-op.
+        const putMock = (mediaBucket as unknown as {put: ReturnType<typeof vi.fn>}).put
+        const originalPut = putMock.getMockImplementation() as (...args: unknown[]) => Promise<unknown>
+        let intervened = false
+        putMock.mockImplementation(async (...args: unknown[]) => {
+            if (!intervened) {
+                intervened = true
+                await db.batch([db.prepare('UPDATE character_media SET sfw_image_key = ? WHERE id = ?').bind('intervening-key', media.id)])
+            }
+            return originalPut(...args)
+        })
+
+        const response = await completeExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                sfwArtist: 'Too Late Artist',
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]),
+                sfwUpload: {
+                    uploadId: initBody.uploads.sfw.uploadId,
+                    imageKey: initBody.uploads.sfw.imageKey,
+                    contentType: 'image/png',
+                    parts: [uploadedPart],
+                },
+                sfwPreview: createPreviewPayload(640, 480),
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        expect(intervened).toBe(true)
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({
+            error: 'The image changed while you were uploading. Reload and try again.',
+        })
+        expect(
+            await queryOne<{sfw_image_key: string; sfw_artist: string}>(
+                'SELECT sfw_image_key, sfw_artist FROM character_media WHERE id = ?',
+                [media.id],
+                db,
+            ),
+        ).toEqual({sfw_image_key: 'intervening-key', sfw_artist: media.sfw_artist})
+        // The staged objects are released, and the keys the winner now owns are not deleted.
+        expect(mediaBucket.delete).toHaveBeenCalled()
+        expect(mediaBucket.delete).not.toHaveBeenCalledWith('characters/current-user/character-id/media/media-id/sfw/sfw-image-key.png')
+        expect(mediaBucket.delete).not.toHaveBeenCalledWith(
+            'characters/current-user/character-id/media/media-id/sfw/preview/sfw-preview-key.webp',
+        )
+    })
+
+    it('rejects a replacement whose credits changed between the completion check and its commit', async () => {
+        const sessionToken = 'session-token'
+        const mediaBucket = createMockR2Bucket()
+        const character = createCharacterRecord()
+        const media = createMediaRecord({character_id: character.id})
+        await seedCurrentUser(sessionToken)
+        await seedCharacterRecord(character)
+        await seedMediaRecord(media)
+        const csrfToken = await createCsrfToken(sessionToken)
+
+        const initResponse = await initExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                uploads: [{rating: 'sfw', contentType: 'image/png'}],
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        const initBody = (await initResponse.json()) as ChunkedSfwInitBody
+        const pngFile = createPngFile(640, 480)
+        const partResponse = await putChunkedMediaPart(
+            character.id,
+            media.id,
+            'sfw',
+            initBody.uploads.sfw.uploadId,
+            1,
+            initBody.uploads.sfw.imageKey,
+            pngFile,
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        const uploadedPart = (await partResponse.json()) as R2UploadedPart
+
+        // A newer credits-only save commits after this session's initial check.
+        // The variant keys never change, so only the credited artist in the
+        // commit condition can detect that the session was superseded.
+        const putMock = (mediaBucket as unknown as {put: ReturnType<typeof vi.fn>}).put
+        const originalPut = putMock.getMockImplementation() as (...args: unknown[]) => Promise<unknown>
+        let intervened = false
+        putMock.mockImplementation(async (...args: unknown[]) => {
+            if (!intervened) {
+                intervened = true
+                await db.batch([db.prepare('UPDATE character_media SET sfw_artist = ? WHERE id = ?').bind('Winner Artist', media.id)])
+            }
+            return originalPut(...args)
+        })
+
+        const response = await completeExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                sfwArtist: 'Too Late Artist',
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]),
+                sfwUpload: {
+                    uploadId: initBody.uploads.sfw.uploadId,
+                    imageKey: initBody.uploads.sfw.imageKey,
+                    contentType: 'image/png',
+                    parts: [uploadedPart],
+                },
+                sfwPreview: createPreviewPayload(640, 480),
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        expect(intervened).toBe(true)
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({
+            error: 'The image changed while you were uploading. Reload and try again.',
+        })
+        expect(
+            await queryOne<{sfw_image_key: string; sfw_artist: string}>(
+                'SELECT sfw_image_key, sfw_artist FROM character_media WHERE id = ?',
+                [media.id],
+                db,
+            ),
+        ).toEqual({sfw_image_key: media.sfw_image_key, sfw_artist: 'Winner Artist'})
+        expect(mediaBucket.delete).toHaveBeenCalled()
+        expect(mediaBucket.delete).not.toHaveBeenCalledWith('characters/current-user/character-id/media/media-id/sfw/sfw-image-key.png')
+    })
+
+    it('reports a storage failure while replacing media and keeps the stored record', async () => {
+        const sessionToken = 'session-token'
+        const mediaBucket = createMockR2Bucket()
+        const character = createCharacterRecord()
+        const media = createMediaRecord({character_id: character.id})
+        await seedCurrentUser(sessionToken)
+        await seedCharacterRecord(character)
+        await seedMediaRecord(media)
+        const csrfToken = await createCsrfToken(sessionToken)
+
+        const initResponse = await initExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                uploads: [{rating: 'sfw', contentType: 'image/png'}],
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        const initBody = (await initResponse.json()) as ChunkedSfwInitBody
+        const pngFile = createPngFile(640, 480)
+        const partResponse = await putChunkedMediaPart(
+            character.id,
+            media.id,
+            'sfw',
+            initBody.uploads.sfw.uploadId,
+            1,
+            initBody.uploads.sfw.imageKey,
+            pngFile,
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+        const uploadedPart = (await partResponse.json()) as R2UploadedPart
+
+        ;(mediaBucket as unknown as {put: ReturnType<typeof vi.fn>}).put = vi.fn(async () => {
+            throw new Error('Object storage unavailable')
+        })
+
+        const response = await completeExistingChunkedMedia(
+            character.id,
+            media.id,
+            {
+                sfwArtist: 'New SFW Artist',
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]),
+                sfwUpload: {
+                    uploadId: initBody.uploads.sfw.uploadId,
+                    imageKey: initBody.uploads.sfw.imageKey,
+                    contentType: 'image/png',
+                    parts: [uploadedPart],
+                },
+                sfwPreview: createPreviewPayload(640, 480),
+            },
+            db,
+            {
+                mediaBucket,
+                sessionToken,
+                csrfToken,
+            },
+        )
+
+        expect(response.status).toBe(500)
+        expect(((await response.json()) as {error: string}).error).toMatch(
+            /^Media upload could not be completed\. Try again, or contact support with reference /,
+        )
+        expect(await queryOne<{sfw_image_key: string}>('SELECT sfw_image_key FROM character_media WHERE id = ?', [media.id], db)).toEqual({
+            sfw_image_key: media.sfw_image_key,
+        })
+    })
+
     it('updates an artist without reopening an approved image review', async () => {
         const sessionToken = 'session-token'
         const character = createCharacterRecord()
@@ -8026,6 +8459,7 @@ describe('character media uploads', () => {
             media.id,
             {
                 sfwArtist: 'New SFW Artist',
+                expectedMediaRevision: JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]),
                 sfwUpload: {
                     uploadId: initBody.uploads.sfw.uploadId,
                     imageKey: initBody.uploads.sfw.imageKey,
@@ -8934,7 +9368,7 @@ describe('DELETE /characters/:id', () => {
         const sessionToken = 'session-token'
         await seedCurrentUser(sessionToken)
 
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             'https://example.com/characters/character-id',
             {
                 method: 'DELETE',
@@ -8958,7 +9392,7 @@ describe('DELETE /characters/:id', () => {
         const body = new FormData()
         body.set('confirmName', 'Wrong name')
         body.set('permanent', 'true')
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             'https://example.com/characters/character-id',
             {
                 method: 'DELETE',
@@ -8980,7 +9414,7 @@ describe('DELETE /characters/:id', () => {
         const sessionToken = 'session-token'
         await seedCurrentUser(sessionToken)
         const body = new URLSearchParams({confirmName: 'Vyn', padding: 'x'.repeat(STANDARD_JSON_REQUEST_MAX_BYTES), permanent: 'true'})
-        const response = await apiRoutes.request(
+        const response = await testApi.request(
             'https://example.com/characters/character-id',
             {
                 method: 'DELETE',
@@ -9250,7 +9684,7 @@ describe('remaining character route edge coverage', () => {
         ]
 
         for (const [path, init] of requests) {
-            const response = await apiRoutes.request(`https://example.com${path}`, init, requestEnv(db), testExecutionContext)
+            const response = await testApi.request(`https://example.com${path}`, init, requestEnv(db), testExecutionContext)
             expect(response.status, path).toBe(401)
             expect(await response.json(), path).toEqual({error: 'Authentication required'})
         }
@@ -9291,7 +9725,7 @@ describe('remaining character route edge coverage', () => {
         expect(deleteUploadInvalidRating.status).toBe(400)
         expect(await deleteUploadInvalidRating.json()).toEqual({error: 'Media rating must be sfw or nsfw'})
 
-        const failImportBadJson = await apiRoutes.request(
+        const failImportBadJson = await testApi.request(
             'https://example.com/characters/toyhouse-import-items/item-id/fail',
             {
                 method: 'POST',
@@ -9307,7 +9741,7 @@ describe('remaining character route edge coverage', () => {
         expect(failImportInvalidId.status).toBe(400)
         expect(await failImportInvalidId.json()).toEqual({error: 'Import item id is invalid'})
 
-        const completeImportInvalidBody = await apiRoutes.request(
+        const completeImportInvalidBody = await testApi.request(
             'https://example.com/characters/toyhouse-import-items/item-id/complete',
             {
                 method: 'POST',
@@ -9438,7 +9872,7 @@ describe('remaining character route edge coverage', () => {
         await seedCharacterRecord(character)
         await seedMediaRecord(media)
 
-        const invalidCreateBodyResponse = await apiRoutes.request(
+        const invalidCreateBodyResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/chunked/complete`,
             {
                 method: 'POST',
@@ -9472,7 +9906,7 @@ describe('remaining character route edge coverage', () => {
         expect(existingInitResponse.status).toBe(400)
         expect(await existingInitResponse.json()).toEqual({error: 'Invalid JSON body'})
 
-        const existingCompleteResponse = await apiRoutes.request(
+        const existingCompleteResponse = await testApi.request(
             `https://example.com/characters/${character.id}/media/${media.id}/chunked/complete`,
             {
                 method: 'POST',
@@ -9492,7 +9926,7 @@ describe('remaining character route edge coverage', () => {
         const character = createCharacterRecord()
         await seedCurrentUser(sessionToken)
 
-        const invalidJsonResponse = await apiRoutes.request(
+        const invalidJsonResponse = await testApi.request(
             `https://example.com/characters/${character.id}/gallery`,
             {
                 method: 'PUT',

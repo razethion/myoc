@@ -1,55 +1,8 @@
-import type {Context} from 'hono'
-import {Hono} from 'hono'
-import {z} from 'zod'
-import {createImageReviewQueueStatement} from '../../lib/admin/imageApprovals'
-import {type CurrentUser, getCurrentUser, toSqlTimestamp} from '../../lib/auth/session'
-import {
-    GALLERY_CHUNK_SIZE,
-    GALLERY_IMAGE_MAX_BYTES,
-    GALLERY_MAX_IMAGES_PER_ROW,
-    GALLERY_MAX_MEDIA_PER_CHARACTER,
-    shouldForceGalleryRowFullWidth,
-} from '../../lib/gallery'
-import {jsonResponse} from '../../lib/http/jsonResponse'
-import {readFormDataUpTo, readJsonUpTo, STANDARD_JSON_REQUEST_MAX_BYTES} from '../../lib/http/requestBody'
-import {
-    CharacterFolderSchema,
-    CharacterHeightChartSchema,
-    ChunkedUploadSchema,
-    ErrorResponseSchema,
-    GalleryLayoutResponseSchema,
-    OkResponseSchema,
-    PublicCharacterSchema,
-    PublicMediaSchema,
-    R2UploadedPartSchema,
-    responseSchema,
-} from '../../lib/http/responseSchemas'
-import {REVOCABLE_MEDIA_CACHE_CONTROL} from '../../lib/media/cacheControl'
 import {
     HEIGHT_CHART_MAX_MULTIPART_REQUEST_BYTES,
     type HeightChartJson,
     parseHeightChartJson as parseCharacterHeightChartJson,
-} from '../../lib/media/heightChart'
-import {type GalleryImageMetadata, readGalleryImageMetadata} from '../../lib/media/imageMetadata'
-import {type CompletedGalleryJobSource, createGalleryImageUploadJob, ImageUploadQuotaError} from '../../lib/media/imageUploadJobs'
-import {tagPngWithSrgbFixedLength} from '../../lib/media/pngColorSpace'
-import {
-    GALLERY_NSFW_BLUR_CONTENT_TYPE,
-    type GeneratedGalleryPreview,
-    generateHeightChartImageWithContainer,
-    generateMediaPreviewWithContainer,
-    generateNsfwBlurImage,
-    mediaPreviewContainerIndex,
-    PreviewValidationError,
-} from '../../lib/media/previewGeneration'
-import {
-    isProfileImageDataUrlTooLarge,
-    normalizeProfileImagePayload,
-    PROFILE_IMAGE_MAX_JSON_REQUEST_BYTES,
-    PROFILE_IMAGE_MAX_MULTIPART_REQUEST_BYTES,
-} from '../../lib/media/profileImage'
-import {deleteR2Objects} from '../../lib/media/r2Delete'
-import {retainThumbnailOriginal, thumbnailOriginalObjectKey} from '../../lib/media/thumbnailSources'
+} from '@myoc/server/heightChart'
 import {
     characterFolderImageObjectKey,
     characterFolderImageUrl,
@@ -64,8 +17,56 @@ import {
     characterProfileImageObjectKey,
     characterProfileImageUrl,
     isAnimatedImageContentType,
-} from '../../lib/media/url'
-import type {Bindings} from '../../types/bindings'
+} from '@myoc/server/media'
+import type {Context} from 'hono'
+import {Hono} from 'hono'
+import {z} from 'zod'
+import {type CurrentUser, toSqlTimestamp} from '../session'
+import type {Bindings} from './apiBindings'
+import {getCurrentUser} from './apiSession'
+import {REVOCABLE_MEDIA_CACHE_CONTROL} from './cacheControl'
+import {
+    GALLERY_CHUNK_SIZE,
+    GALLERY_IMAGE_MAX_BYTES,
+    GALLERY_MAX_IMAGES_PER_ROW,
+    GALLERY_MAX_MEDIA_PER_CHARACTER,
+    shouldForceGalleryRowFullWidth,
+} from './gallery'
+import {createImageReviewQueueStatement} from './imageApprovals'
+import {type GalleryImageMetadata, readGalleryImageMetadata} from './imageMetadata'
+import {type CompletedGalleryJobSource, createGalleryImageUploadJob, ImageUploadQuotaError} from './imageUploadJobs'
+import {jsonResponse} from './jsonResponse'
+import {tagPngWithSrgbFixedLength} from './pngColorSpace'
+import {
+    GALLERY_NSFW_BLUR_CONTENT_TYPE,
+    type GeneratedGalleryPreview,
+    generateHeightChartImageWithContainer,
+    generateMediaPreviewWithContainer,
+    generateNsfwBlurImage,
+    mediaPreviewContainerIndex,
+    PreviewValidationError,
+} from './previewGeneration'
+import {
+    isProfileImageDataUrlTooLarge,
+    normalizeProfileImagePayload,
+    PROFILE_IMAGE_MAX_JSON_REQUEST_BYTES,
+    PROFILE_IMAGE_MAX_MULTIPART_REQUEST_BYTES,
+} from './profileImage'
+import {deleteR2Objects} from './r2Delete'
+import {readFormDataUpTo, readJsonUpTo, STANDARD_JSON_REQUEST_MAX_BYTES} from './requestBody'
+import {
+    CharacterFolderSchema,
+    CharacterHeightChartSchema,
+    ChunkedUploadSchema,
+    ErrorResponseSchema,
+    GalleryLayoutResponseSchema,
+    OkResponseSchema,
+    PublicCharacterSchema,
+    PublicMediaSchema,
+    R2UploadedPartSchema,
+    responseSchema,
+} from './responseSchemas'
+import {retainThumbnailOriginal, thumbnailOriginalObjectKey} from './thumbnailSources'
 
 type CharacterRouteContext = Context<{Bindings: Bindings}>
 
@@ -89,6 +90,8 @@ const ChunkedUploadInitResponseSchema = responseSchema({
     }),
 })
 const MediaResponseSchema = responseSchema({media: PublicMediaSchema})
+const MediaRevisionResponseSchema = responseSchema({revision: z.string()})
+const CharacterPortraitResponseSchema = responseSchema({key: z.string().nullable()})
 const QueuedMediaResponseSchema = responseSchema({
     job: z
         .object({
@@ -179,6 +182,7 @@ type ChunkedMediaInitRequest = {
 
 type ChunkedMediaCompleteRequest = {
     mediaId?: unknown
+    expectedMediaRevision?: unknown
     sfwUpload?: unknown
     nsfwUpload?: unknown
     sfwPreview?: unknown
@@ -220,6 +224,7 @@ class ChunkedUploadInitError extends Error {
 
 class GalleryUploadValidationError extends Error {}
 class GalleryMediaCapacityError extends Error {}
+class StaleMediaCompletionError extends Error {}
 
 type JsonProfileImage = {
     data: string
@@ -1967,6 +1972,14 @@ characterRoutes.post('/:id/media/:mediaId/chunked/complete', async (c) => {
         return jsonResponse(c, ErrorResponseSchema, {error: complete.error}, complete.status)
     }
 
+    // A completion must match the media version its session was initiated
+    // against; otherwise a superseded replacement could overwrite and delete
+    // the image a newer save stored.
+    const stale = staleChunkedMediaCompletion(complete.body.expectedMediaRevision, mediaCompletionRevision(media))
+    if (stale) {
+        return jsonResponse(c, ErrorResponseSchema, {error: stale.error}, stale.status)
+    }
+
     const {artists, sfwUpload, nsfwUpload} = complete
     const removeSfw = normalizePermanentConfirmation(complete.body.removeSfw)
     const removeNsfw = normalizePermanentConfirmation(complete.body.removeNsfw)
@@ -2023,10 +2036,13 @@ characterRoutes.post('/:id/media/:mediaId/chunked/complete', async (c) => {
         await updateCharacterMediaRecord(c.env.DB, nextMedia, {
             sfwWasModified,
             nsfwWasModified,
+            // Commit only while the variant keys are still the ones this session
+            // was checked against; a concurrent winner makes this update a no-op.
+            expectedSnapshot: mediaCompletionExpectedSnapshot(complete.body.expectedMediaRevision, media),
         })
     } catch (error) {
         await deleteR2Objects(c.env.MEDIA_BUCKET, uploadedKeys)
-        return mediaCompletionErrorResponse(c, error, referenceId)
+        return mediaCompletionError(c, error, referenceId)
     }
 
     await deleteR2Objects(c.env.MEDIA_BUCKET, deletedKeys)
@@ -2150,6 +2166,40 @@ characterRoutes.put('/:id/gallery', async (c) => {
             tabs: parsed.tabs,
         },
     })
+})
+
+// A media version tuple is content, and content can recur, so a page that
+// cannot order a late job result against its own committed saves asks for the
+// server's current revision: the one witness that tells which commit is
+// authoritative. Ownership checks match the replacement routes'.
+characterRoutes.get('/:id/media/:mediaId/revision', async (c) => {
+    const owned = await requireOwnedCharacterMedia(c)
+
+    if (owned instanceof Response) {
+        return owned
+    }
+
+    // The revision is a freshness witness and per-user data: the reconcile
+    // must see the server's current state, never a cached one.
+    c.header('cache-control', 'private, no-store')
+    return jsonResponse(c, MediaRevisionResponseSchema, {revision: mediaCompletionRevision(owned.media)})
+})
+
+// Portrait commits carry no key check (the jobs Worker writes the processed
+// key unconditionally), so a late portrait notification cannot be ordered by
+// the key the page held when the job started. This is the same witness as the
+// media revision route: the server's current portrait key, which tells the
+// page whether the notification still describes authoritative state.
+characterRoutes.get('/:id/portrait', async (c) => {
+    const owned = await requireOwnedCharacter(c)
+
+    if (owned instanceof Response) {
+        return owned
+    }
+
+    // A freshness witness and per-user data: never a cached answer.
+    c.header('cache-control', 'private, no-store')
+    return jsonResponse(c, CharacterPortraitResponseSchema, {key: owned.character.profile_image_key})
 })
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive cleanup paths. */
@@ -2365,8 +2415,10 @@ async function updateCharacterMediaRecord(
     options: {
         sfwWasModified: boolean
         nsfwWasModified: boolean
+        expectedSnapshot?: [string | null, string | null, string, string]
     },
 ): Promise<void> {
+    const conditionalSnapshot = options.expectedSnapshot
     const updateStatement = db
         .prepare(
             `UPDATE character_media
@@ -2406,7 +2458,11 @@ async function updateCharacterMediaRecord(
              updated_at            = ?
          WHERE id = ?
            AND character_id = ?
-           AND user_id = ?`,
+           AND user_id = ?${
+               conditionalSnapshot
+                   ? '\n           AND sfw_image_key IS ?\n           AND nsfw_image_key IS ?\n           AND sfw_artist IS ?\n           AND nsfw_artist IS ?'
+                   : ''
+           }`,
         )
         .bind(
             media.sfw_image_key,
@@ -2446,6 +2502,7 @@ async function updateCharacterMediaRecord(
             media.id,
             media.character_id,
             media.user_id,
+            ...(conditionalSnapshot ?? []),
         )
     const statements = [updateStatement]
 
@@ -2453,7 +2510,13 @@ async function updateCharacterMediaRecord(
         statements.push(createImageReviewQueueStatement(db, media.id, media.updated_at))
     }
 
-    await db.batch(statements)
+    const results = await db.batch(statements)
+    if (conditionalSnapshot && (results as [D1Result, ...D1Result[]])[0].meta.changes === 0) {
+        // A concurrent write changed the variant keys or artist credits this
+        // session was checked against; this update matched nothing and must
+        // not delete the objects or overwrite the credits its successor owns.
+        throw new StaleMediaCompletionError()
+    }
 }
 
 function toPublicFolder(baseUrl: string, folder: CharacterFolderRecord) {
@@ -2629,6 +2692,53 @@ function parseChunkedUploadPair(
     }
 
     return {sfwUpload, nsfwUpload}
+}
+
+const STALE_MEDIA_COMPLETION_MESSAGE = 'The image changed while you were uploading. Reload and try again.'
+
+/**
+ * When the client bound its completion to a media revision, the commit must
+ * re-check the state the session was validated against — the variant keys and
+ * the artist credits the completion itself writes; a concurrent winner makes
+ * this session's update a no-op instead of a silent overwrite.
+ */
+function mediaCompletionExpectedSnapshot(
+    expectedMediaRevision: unknown,
+    media: CharacterMediaRecord,
+): [string | null, string | null, string, string] | undefined {
+    return typeof expectedMediaRevision === 'string'
+        ? [media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist]
+        : undefined
+}
+
+function mediaCompletionError(c: CharacterRouteContext, error: unknown, referenceId: string): Response {
+    if (error instanceof StaleMediaCompletionError) {
+        return jsonResponse(c, ErrorResponseSchema, {error: STALE_MEDIA_COMPLETION_MESSAGE}, 409)
+    }
+    return mediaCompletionErrorResponse(c, error, referenceId)
+}
+
+function mediaCompletionRevision(media: CharacterMediaRecord): string {
+    return JSON.stringify([media.sfw_image_key, media.nsfw_image_key, media.sfw_artist, media.nsfw_artist])
+}
+
+function staleChunkedMediaCompletion(
+    expectedMediaRevision: unknown,
+    currentRevision: string,
+): {
+    error: string
+    status: 400 | 409
+} | null {
+    if (expectedMediaRevision === undefined) {
+        return null
+    }
+    if (typeof expectedMediaRevision !== 'string') {
+        return {error: 'expectedMediaRevision is invalid', status: 400}
+    }
+    if (expectedMediaRevision !== currentRevision) {
+        return {error: STALE_MEDIA_COMPLETION_MESSAGE, status: 409}
+    }
+    return null
 }
 
 async function parseChunkedMediaCompleteBody(c: CharacterRouteContext): Promise<

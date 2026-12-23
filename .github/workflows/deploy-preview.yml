@@ -676,7 +676,46 @@ jobs:
             compatibility_date: '2026-09-01',
             compatibility_flags: ['nodejs_als'],
             workers_dev: true,
-            vars: { MEDIA_PUBLIC_BASE_URL: process.env.MEDIA_BASE_URL },
+            vars: {
+              MEDIA_PUBLIC_BASE_URL: process.env.MEDIA_BASE_URL,
+              IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
+            },
+            secrets: {
+              required: ['PREVIEW_PROCESSOR_TOKEN'],
+            },
+            r2_buckets: [
+              {
+                binding: 'MEDIA_BUCKET',
+                bucket_name: process.env.MEDIA_BUCKET,
+              },
+            ],
+            queues: {
+              producers: [
+                { binding: 'IMAGE_PROCESSING_QUEUE', queue: process.env.IMAGE_QUEUE },
+                { binding: 'IMAGE_PROCESSING_DLQ', queue: process.env.IMAGE_DLQ },
+              ],
+            },
+            ratelimits: [
+              {
+                name: 'IMAGE_UPLOAD_NETWORK_RATE_LIMITER',
+                namespace_id: `7${process.env.PR_NUMBER}05`,
+                simple: { limit: 30, period: 60 },
+              },
+              {
+                name: 'IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER',
+                namespace_id: `7${process.env.PR_NUMBER}06`,
+                simple: { limit: 20, period: 60 },
+              },
+            ],
+            durable_objects: {
+              bindings: [
+                {
+                  name: 'MYOC_DOCKER_SHARP_CONTAINER',
+                  class_name: 'MyocDockerSharpContainer',
+                  script_name: process.env.BACKEND_WORKER_NAME,
+                },
+              ],
+            },
             d1_databases: backendConfig.d1_databases,
             kv_namespaces: [
               {

@@ -47,7 +47,6 @@ type ProfilePageDbOptions = {
     folders?: unknown[]
     characters?: unknown[]
     placements?: unknown[]
-    characterSettings?: unknown
     characterMedia?: unknown[]
     galleryTabs?: unknown[]
     galleryRows?: unknown[]
@@ -56,7 +55,6 @@ type ProfilePageDbOptions = {
     userCount?: number
     characterCount?: number
     mediaCount?: number
-    uploadedImageCount?: number
     discoverCharacters?: unknown[]
     homeGalleryImages?: unknown[]
     homeHeightChartCharacters?: unknown[]
@@ -333,11 +331,7 @@ async function seedPageDatabase(options: ProfilePageDbOptions = {}): Promise<D1D
         )
     }
 
-    const characterValues = [
-        ...(options.characters ?? []),
-        ...(options.searchCharacters ?? []),
-        ...(options.characterSettings ? [options.characterSettings] : []),
-    ]
+    const characterValues = [...(options.characters ?? []), ...(options.searchCharacters ?? [])]
     for (const value of characterValues) {
         const row = databaseRow(value)
         const userId = String(row.user_id ?? profileUserId)
@@ -347,14 +341,8 @@ async function seedPageDatabase(options: ProfilePageDbOptions = {}): Promise<D1D
         await seedCharacterRow(row, userId)
     }
 
-    const characterId = options.characterSettings
-        ? String(databaseRow(options.characterSettings).id)
-        : options.characters?.[0]
-          ? String(databaseRow(options.characters[0]).id)
-          : 'test-character'
-    const characterOwnerId = options.characterSettings
-        ? String(databaseRow(options.characterSettings).user_id ?? profileUserId)
-        : profileUserId
+    const characterId = options.characters?.[0] ? String(databaseRow(options.characters[0]).id) : 'test-character'
+    const characterOwnerId = profileUserId
 
     if (options.activeToyhouseImportJob) {
         const job = databaseRow(options.activeToyhouseImportJob)
@@ -597,30 +585,6 @@ async function seedPageDatabase(options: ProfilePageDbOptions = {}): Promise<D1D
         await seedTotalMedia(options.mediaCount, countOwnerId, countCharacterId)
     }
 
-    if (options.uploadedImageCount !== undefined && options.currentUser) {
-        const uploadCharacterId =
-            (await queryOne<{id: string}>('SELECT id FROM characters WHERE user_id = ? LIMIT 1', [currentUserId], db))?.id ??
-            (await seedCharacterRow({id: 'upload-character', name: 'Upload Character', user_id: currentUserId}, currentUserId))
-        let remaining = options.uploadedImageCount
-        let index = 0
-        while (remaining > 0) {
-            const hasNsfw = remaining > 1
-            await seedMediaRow(
-                {
-                    id: `upload-media-${index}`,
-                    user_id: currentUserId,
-                    character_id: uploadCharacterId,
-                    sfw_image_key: `upload-sfw-${index}`,
-                    nsfw_image_key: hasNsfw ? `upload-nsfw-${index}` : null,
-                },
-                currentUserId,
-                uploadCharacterId,
-            )
-            remaining -= hasNsfw ? 2 : 1
-            index += 1
-        }
-    }
-
     return db
 }
 
@@ -735,32 +699,6 @@ async function postToyhouseSelection(
     )
 
     return {db, response, html: await response.text()}
-}
-
-function expectPatternAllowsReportedCharacterNames(html: string, inputId: string): void {
-    const idAttribute = `id="${inputId}"`
-    const idIndex = html.indexOf(idAttribute)
-    const inputEndIndex = idIndex >= 0 ? html.indexOf('>', idIndex) : -1
-    const inputHtml = inputEndIndex >= 0 ? html.slice(idIndex, inputEndIndex) : ''
-    const patternAttribute = 'pattern="'
-    const patternStartIndex = inputHtml.indexOf(patternAttribute)
-    const patternValueStartIndex = patternStartIndex >= 0 ? patternStartIndex + patternAttribute.length : -1
-    const patternValueEndIndex = patternValueStartIndex >= 0 ? inputHtml.indexOf('"', patternValueStartIndex) : -1
-    const rawPattern = patternValueEndIndex >= 0 ? inputHtml.slice(patternValueStartIndex, patternValueEndIndex) : ''
-
-    expect(rawPattern).toBeTruthy()
-
-    if (!rawPattern) {
-        throw new Error(`Pattern attribute was not rendered for ${inputId}`)
-    }
-
-    const pattern = rawPattern.replace(/&quot;/g, '"').replace(/&#39;/g, "'")
-    // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- This test intentionally compiles the rendered HTML pattern attribute to verify browser validation behavior.
-    const regex = new RegExp(`^(?:${pattern})$`, 'v')
-
-    expect(regex.test('DRD-5548 "Ivo"')).toBe(true)
-    expect(regex.test('"Ivo"')).toBe(true)
-    expect(regex.test('---')).toBe(false)
 }
 
 function getContentSecurityPolicyDirective(contentSecurityPolicy: string, directiveName: string): string {
@@ -3223,314 +3161,6 @@ describe('GET /api/search', () => {
         expect(await response.json()).toEqual({
             error: 'Search type must be users or characters',
         })
-    })
-})
-
-describe('GET /edit/:characterId', () => {
-    it('renders the character settings page from live character gallery data', async () => {
-        const response = await getAppPath(
-            '/edit/character-1',
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo'),
-                characterSettings: {
-                    id: 'character-1',
-                    user_id: 'current-user',
-                    name: 'RAZETH',
-                    profile_image_key: 'profile-image-key',
-                    description: 'Character description.',
-                },
-                characterMedia: [
-                    {
-                        id: 'media-1',
-                        sfw_image_key: 'sfw-image-key',
-                        nsfw_image_key: null,
-                        sfw_artist: 'Artist',
-                        nsfw_artist: '',
-                        sfw_width: 640,
-                        sfw_height: 480,
-                        nsfw_width: null,
-                        nsfw_height: null,
-                    },
-                    {
-                        id: 'media-2',
-                        sfw_image_key: 'imported-image-key',
-                        nsfw_image_key: null,
-                        sfw_artist: 'Imported Artist',
-                        nsfw_artist: '',
-                        sfw_width: 800,
-                        sfw_height: 600,
-                        nsfw_width: null,
-                        nsfw_height: null,
-                    },
-                ],
-                galleryTabs: [
-                    {
-                        id: 'tab-1',
-                        name: 'default',
-                        sort_order: 0,
-                    },
-                ],
-                galleryRows: [
-                    {
-                        row_id: 'row-1',
-                        tab_id: 'tab-1',
-                        row_sort_order: 0,
-                        force_full_width: 1,
-                        media_id: 'media-1',
-                        media_sort_order: 0,
-                    },
-                ],
-            }),
-            {
-                cookie: 'myoc_session=session-token',
-            },
-        )
-        const html = await response.text()
-
-        expect(response.status).toBe(200)
-        expect(html).toContain('RAZETH Settings | MyOC')
-        expect(html).toContain('data-upload-center')
-        expect(html).toContain('Character description.')
-        expect(html).toContain('href="/u/demo/RAZETH"')
-        expect(html).toContain('https://m.myoc.art/characters/current-user/character-1/profile/profile-image-key.webp')
-        expect(html).toContain('https://m.myoc.art/characters/current-user/character-1/media/media-1/sfw/sfw-image-key.png')
-        expect(html).toContain('"mediaIds":["media-2"]')
-        expect(html).toContain('Gallery Tabs')
-        expect(html).toContain('tabs tabs-border')
-        expect(html).toContain('id="move-active-gallery-tab-left"')
-        expect(html).toContain('.gallery-layout-tab.tab-active')
-        expect(html).toContain('.gallery-layout-tab-action:not(:disabled)')
-        expect(html).toContain('.gallery-layout-tab-action:disabled')
-        expect(html).toContain('id="rename-active-gallery-tab"')
-        expect(html).toContain('btn btn-dash btn-warning btn-sm btn-square')
-        expect(html).toContain('btn btn-error btn-sm btn-square')
-        expect(html).toContain('Force full width')
-        expect(html).toContain('"forceFullWidth":true')
-        expect(html).toContain('Used on ')
-        expect(html).toContain('not used')
-        expect(html).toContain('id="save-character-settings-warning"')
-        expect(html).toContain('Place all media on at least one gallery tab before saving.')
-        expect(html).not.toContain('id="add-gallery-row"')
-        expect(html).toContain('id="gallery-rows"')
-        expect(html).toContain('gallery-row-preview')
-        expect(html).toContain('gallery-drop-marker')
-        expect(html).toContain('data-gallery-draggable')
-        expect(html).not.toContain('id="remove-row-modal"')
-        expect(html).toContain('Chunk upload network failure')
-        expectPatternAllowsReportedCharacterNames(html, 'character-name')
-    })
-
-    it('renders the height chart editor with saved chart data', async () => {
-        const response = await getAppPath(
-            '/edit/character-1/height-chart',
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo'),
-                characterSettings: {
-                    id: 'character-1',
-                    user_id: 'current-user',
-                    name: 'Raz "Lux"',
-                    height_chart_json: JSON.stringify({
-                        version: 1,
-                        height: {
-                            meters: 1.8288,
-                        },
-                        image: {
-                            key: 'height-key',
-                            contentType: 'image/png',
-                            naturalWidth: 320,
-                            naturalHeight: 640,
-                        },
-                        calibration: {
-                            headYPercent: 4.5,
-                            footYPercent: 118,
-                            footIsVirtual: true,
-                            nameTagXPercent: 52,
-                        },
-                    }),
-                },
-            }),
-            {
-                cookie: 'myoc_session=session-token',
-            },
-        )
-        const html = await response.text()
-
-        expect(response.status).toBe(200)
-        expect(html).toContain('Height Chart Editor')
-        expect(html).toContain('Raz &quot;Lux&quot;')
-        expect(html).toContain('href="/edit/character-1"')
-        expect(html).toContain('https://m.myoc.art/characters/current-user/character-1/height-chart/height-key.png')
-        expect(html).toContain('Raz \\"Lux\\"')
-        expect(html).toContain('"footIsVirtual":true')
-    })
-
-    it('renders saved height chart data without an image', async () => {
-        const response = await getAppPath(
-            '/edit/character-1/height-chart',
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo'),
-                characterSettings: {
-                    height_chart_json: JSON.stringify({
-                        calibration: {footIsVirtual: false, footYPercent: 95, headYPercent: 5},
-                        height: {meters: 1.7},
-                        image: null,
-                        version: 1,
-                    }),
-                    id: 'character-1',
-                    name: 'RAZETH',
-                    user_id: 'current-user',
-                },
-            }),
-            {cookie: 'myoc_session=session-token'},
-        )
-        const html = await response.text()
-
-        expect(response.status).toBe(200)
-        expect(html).not.toContain('/height-chart/height-key')
-    })
-
-    it('renders the height chart editor without saved chart data', async () => {
-        const response = await getAppPath(
-            '/edit/character-1/height-chart',
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo'),
-                characterSettings: {
-                    id: 'character-1',
-                    user_id: 'current-user',
-                    name: 'RAZETH',
-                    height_chart_json: null,
-                },
-            }),
-            {
-                cookie: 'myoc_session=session-token',
-            },
-        )
-        const html = await response.text()
-
-        expect(response.status).toBe(200)
-        expect(html).toContain('No height data')
-        // The editor script builds its save URLs from character.id and reads character.heightChart,
-        // so the hydration payload must carry both fields.
-        expect(html).toContain('"id":"character-1"')
-        expect(html).toContain('"heightChart":null')
-    })
-
-    it('redirects logged-out users to login', async () => {
-        const response = await getAppPath('/edit/character-1')
-
-        expect(response.status).toBe(302)
-        expect(response.headers.get('location')).toBe('/login')
-    })
-
-    it('does not expose the character settings page under the old characters path', async () => {
-        const response = await getAppPath(
-            '/characters/5f42998f-e37b-4135-9760-c2768ade86e1',
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo'),
-            }),
-            {
-                cookie: 'myoc_session=session-token',
-            },
-        )
-        const html = await response.text()
-
-        expect(response.status).toBe(404)
-        expect(html).toContain('404')
-    })
-})
-
-describe('GET /characters', () => {
-    it('renders a valid character name pattern for creating characters', async () => {
-        const response = await getAppPath(
-            '/characters',
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo'),
-                uploadedImageCount: 12,
-            }),
-            {
-                cookie: 'myoc_session=session-token',
-            },
-        )
-        const html = await response.text()
-
-        expect(response.status).toBe(200)
-        expect(html).toContain('Character Management | MyOC')
-        expect(html).toContain('data-upload-center')
-        expect(html).toContain('Images Uploaded')
-        expect(html).toContain('12 images')
-        expectPatternAllowsReportedCharacterNames(html, 'new-character-name')
-    })
-
-    it('renders sorted folders, folder images, and sorted characters', async () => {
-        const response = await getAppPath(
-            '/characters',
-            await seedPageDatabase({
-                currentUser: createCurrentUserRecord('demo'),
-                uploadedImageCount: 1,
-                folders: [
-                    {
-                        id: 'folder-beta',
-                        name: 'Beta Folder',
-                        parent_folder_id: null,
-                        folder_image_key: null,
-                        sort_order: 0,
-                    },
-                    {
-                        id: 'folder-alpha',
-                        name: 'Alpha Folder',
-                        parent_folder_id: null,
-                        folder_image_key: 'folder-alpha-image',
-                        sort_order: 0,
-                    },
-                    {
-                        id: 'folder-child',
-                        name: 'Child Folder',
-                        parent_folder_id: 'folder-beta',
-                        folder_image_key: null,
-                        sort_order: 0,
-                    },
-                ],
-                characters: [
-                    {
-                        id: 'character-zed',
-                        name: 'Zed',
-                        profile_image_key: 'zed-profile',
-                        folder_id: null,
-                        sort_order: 0,
-                    },
-                    {
-                        id: 'character-alpha',
-                        name: 'Alpha',
-                        profile_image_key: 'alpha-profile',
-                        folder_id: 'folder-alpha',
-                        sort_order: 0,
-                    },
-                ],
-                placements: [
-                    {
-                        folder_id: 'folder-alpha',
-                        character_id: 'character-alpha',
-                        sort_order: 0,
-                    },
-                ],
-            }),
-            {
-                cookie: 'myoc_session=session-token',
-            },
-        )
-        const html = await response.text()
-
-        expect(response.status).toBe(200)
-        expect(html).toContain('1 image')
-        expect(html).toContain('Alpha Folder')
-        expect(html).toContain('Beta Folder')
-        expect(html).toContain('Alpha')
-        expect(html).toContain('Zed')
-        expect(html).toContain('Child Folder')
-        expect(html).not.toContain('No folders yet.')
-        expect(html).toContain('https://m.myoc.art/characters/current-user/folders/folder-alpha/image/folder-alpha-image.webp')
-        expect(html).toContain('https://m.myoc.art/characters/current-user/character-alpha/profile/alpha-profile.webp')
-        expect(html).toContain('"folderId":"folder-alpha","characterId":"character-alpha","sortOrder":0')
     })
 })
 

@@ -1,0 +1,219 @@
+.media-pool-item {
+    contain: layout paint;
+    touch-action: none;
+    user-select: none;
+}
+.media-pool-item [data-media-thumb-image] {
+    pointer-events: none;
+    user-select: none;
+}
+.media-pool-item[aria-disabled='true'] [data-media-thumb-image] {
+    cursor: not-allowed;
+    filter: grayscale(1);
+    opacity: 0.38;
+}
+.gallery-row-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+}
+.gallery-row-editor {
+    align-items: stretch;
+    display: grid;
+    gap: 0.75rem;
+    grid-template-columns: minmax(0, 1fr);
+}
+.gallery-row-preview {
+    align-items: stretch;
+    background: color-mix(in oklab, var(--color-base-100) 72%, var(--color-base-200));
+    border: 1px solid var(--color-base-300);
+    border-radius: var(--radius-box, 0.5rem);
+    display: flex;
+    gap: 0.5rem;
+    min-height: clamp(6rem, 15vw, 13.5rem);
+    overflow: hidden;
+    padding: 0.4rem;
+    position: relative;
+    width: 100%;
+}
+.gallery-row-preview.drop-active {
+    border-color: white;
+    box-shadow: 0 0 0 2px color-mix(in oklab, white 55%, transparent);
+}
+.gallery-row-media {
+    aspect-ratio: var(--media-width) / var(--media-height);
+    background: var(--color-base-300);
+    border-radius: calc(var(--radius-field, 0.25rem) + 0.1rem);
+    cursor: grab;
+    flex: var(--media-aspect) 1 0;
+    min-width: 0;
+    overflow: hidden;
+    position: relative;
+    touch-action: none;
+    user-select: none;
+}
+.gallery-row-media:active {
+    cursor: grabbing;
+}
+.gallery-row-preview:not(.row-force-full-width) .gallery-row-media:only-child {
+    flex: 0 1 min(100%, 34rem);
+}
+.gallery-row-preview.row-force-full-width .gallery-row-media:only-child {
+    flex: 1 1 100%;
+    max-width: none;
+    width: 100%;
+}
+.gallery-row-image {
+    display: block;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+    user-select: none;
+    width: 100%;
+}
+.gallery-row-remove-image {
+    position: absolute;
+    right: 0.35rem;
+    top: 0.35rem;
+    z-index: 3;
+}
+.gallery-row-empty {
+    align-items: center;
+    border: 1px dashed color-mix(in oklab, var(--color-base-content) 32%, transparent);
+    border-radius: var(--radius-field, 0.25rem);
+    color: color-mix(in oklab, var(--color-base-content) 62%, transparent);
+    display: flex;
+    flex: 1 1 auto;
+    font-size: 0.85rem;
+    font-weight: 700;
+    justify-content: center;
+    min-height: 5rem;
+    text-transform: uppercase;
+}
+.gallery-row-controls {
+    align-content: flex-start;
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+.gallery-row-controls .badge {
+    height: 2rem;
+    min-width: 4rem;
+}
+.gallery-row-controls .btn {
+    min-height: 2rem;
+}
+.gallery-row-force-full-width {
+    min-height: 2rem;
+    width: auto;
+}
+.gallery-drop-marker {
+    align-self: stretch;
+    border-left: 3px solid white;
+    box-shadow: 0 0 0.85rem rgb(255 255 255 / 0.8);
+    flex: 0 0 0;
+    min-height: 5rem;
+    pointer-events: none;
+    z-index: 4;
+}
+.gallery-drag-source {
+    opacity: 0.35;
+}
+.gallery-drag-ghost {
+    border-radius: var(--radius-field, 0.25rem);
+    box-shadow: 0 1rem 2.5rem rgb(0 0 0 / 0.42);
+    left: 0;
+    opacity: 0.9;
+    overflow: hidden;
+    pointer-events: none;
+    position: fixed;
+    top: 0;
+    z-index: 9999;
+}
+.gallery-drag-ghost img {
+    display: block;
+    height: 100%;
+    object-fit: cover;
+    width: 100%;
+}
+.gallery-is-dragging,
+.gallery-is-dragging * {
+    /* biome-ignore lint/complexity/noImportantStyles: the drag cursor must win over every daisyUI button and link cursor. */
+    cursor: grabbing !important;
+}
+@media (min-width: 40rem) {
+    .gallery-row-editor {
+        grid-template-columns: minmax(0, 1fr) 10rem;
+    }
+    .gallery-row-controls {
+        align-items: stretch;
+        flex-direction: column;
+    }
+    .gallery-row-controls .btn,
+    .gallery-row-controls .badge,
+    .gallery-row-force-full-width {
+        width: 100%;
+    }
+}
+.gallery-layout-tabs {
+    border-bottom: 1px solid var(--color-base-300);
+    gap: 0.25rem;
+    scrollbar-width: thin;
+}
+.gallery-layout-tab {
+    background: var(--color-base-300);
+    border: 1px solid color-mix(in oklab, var(--color-base-content) 26%, transparent);
+    border-bottom: 0;
+    border-radius: var(--radius-field, 0.25rem) var(--radius-field, 0.25rem) 0 0;
+    color: color-mix(in oklab, var(--color-base-content) 78%, transparent);
+    font-weight: 800;
+    min-height: 2.5rem;
+    padding-inline: 0.9rem;
+    white-space: nowrap;
+}
+.gallery-layout-tab.tab-active {
+    background: var(--color-base-200);
+    border-color: var(--color-primary);
+    color: var(--color-base-content);
+    box-shadow: inset 0 3px 0 var(--color-primary);
+}
+.gallery-layout-tab-add {
+    min-width: 2.75rem;
+}
+.gallery-layout-tab-action {
+    min-height: 2rem;
+    height: 2rem;
+    width: 2rem;
+}
+.gallery-layout-tab-action:not(:disabled) {
+    border: 1px solid color-mix(in oklab, var(--color-base-content) 34%, transparent);
+    box-shadow: 0 1px 0 color-mix(in oklab, var(--color-base-content) 18%, transparent);
+}
+.gallery-layout-tab-action:disabled {
+    background: var(--color-base-300);
+    border: 1px dashed color-mix(in oklab, var(--color-base-content) 42%, transparent);
+    color: color-mix(in oklab, var(--color-base-content) 62%, transparent);
+    opacity: 1;
+}
+.gallery-layout-panel {
+    border-top-left-radius: 0;
+}
+[data-character-profile-cropper] cropper-canvas {
+    height: min(22rem, 55vh);
+}
+.character-settings-toast-message {
+    animation: character-settings-toast-fade 3400ms ease forwards;
+    pointer-events: auto;
+}
+@keyframes character-settings-toast-fade {
+    0%,
+    82% {
+        opacity: 1;
+        transform: translateY(0);
+    }
+    100% {
+        opacity: 0;
+        transform: translateY(-0.5rem);
+    }
+}
