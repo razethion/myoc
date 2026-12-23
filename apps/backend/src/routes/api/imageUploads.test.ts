@@ -77,6 +77,79 @@ describe('image upload API', () => {
         expect(response.status).toBe(401)
     })
 
+    it('scopes internal queue handoff to authenticated upload messages and failure reports', async () => {
+        const processingQueue = createQueue()
+        const deadLetterQueue = createQueue()
+        const env = createEnv({
+            PREVIEW_PROCESSOR_TOKEN: 'internal-token',
+            IMAGE_PROCESSING_QUEUE: processingQueue,
+            IMAGE_PROCESSING_DLQ: deadLetterQueue as unknown as Bindings['IMAGE_PROCESSING_DLQ'],
+        })
+        const taskId = crypto.randomUUID()
+        const uploadMessage = {version: 1, kind: 'upload', taskId}
+        const headers = {authorization: 'Bearer internal-token', 'content-type': 'application/json'}
+
+        const unauthorized = await apiRoutes.request(
+            'https://example.com/internal/image-queue/upload',
+            {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(uploadMessage)},
+            env,
+        )
+        expect(unauthorized.status).toBe(401)
+
+        const maintenance = await apiRoutes.request(
+            'https://example.com/internal/image-queue/upload',
+            {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({version: 1, kind: 'media-regeneration', taskId: 'task-1', runId: 'run-1'}),
+            },
+            env,
+        )
+        expect(maintenance.status).toBe(400)
+        expect(vi.mocked(processingQueue.send)).not.toHaveBeenCalled()
+
+        const acceptedUpload = await apiRoutes.request(
+            'https://example.com/internal/image-queue/upload',
+            {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+            env,
+        )
+        expect(acceptedUpload.status).toBe(202)
+        expect(vi.mocked(processingQueue.send)).toHaveBeenCalledWith(uploadMessage, {contentType: 'json'})
+
+        const regenerationFailure = {
+            version: 1,
+            kind: 'thumbnail-regeneration',
+            taskId: 'task-1',
+            runId: 'run-1',
+            errorCode: 'task_failed',
+            error: 'failed',
+        }
+        const rejectedFailure = await apiRoutes.request(
+            'https://example.com/internal/image-queue/upload-failure',
+            {method: 'POST', headers, body: JSON.stringify(regenerationFailure)},
+            env,
+        )
+        expect(rejectedFailure.status).toBe(400)
+        expect(vi.mocked(deadLetterQueue.send)).not.toHaveBeenCalled()
+
+        const uploadFailure = {
+            version: 1,
+            kind: 'upload',
+            taskId,
+            failureId: 'failure-1',
+            jobId: crypto.randomUUID(),
+            errorCode: 'invalid_image',
+            error: 'Image could not be processed.',
+        }
+        const acceptedFailure = await apiRoutes.request(
+            'https://example.com/internal/image-queue/upload-failure',
+            {method: 'POST', headers, body: JSON.stringify(uploadFailure)},
+            env,
+        )
+        expect(acceptedFailure.status).toBe(202)
+        expect(vi.mocked(deadLetterQueue.send)).toHaveBeenCalledWith(uploadFailure, {contentType: 'json'})
+    })
+
     it('creates, reads, caches, lists, and cancels an upload job', async () => {
         await seedAuthenticatedUser({id: 'user-1'}, sessionToken)
         const env = createEnv()

@@ -681,7 +681,7 @@ async function dispatchImageUploadOutbox(env: MediaRuntimeBindings, now: Date): 
         const message = {version: 1, kind: 'upload', taskId: row.task_id} satisfies ImageUploadProcessingMessage
 
         try {
-            await env.IMAGE_PROCESSING_QUEUE.send(message, {contentType: 'json'})
+            await sendUploadProcessingMessage(env, message)
             await env.DB.batch([
                 env.DB.prepare(
                     `UPDATE image_queue_outbox
@@ -1932,8 +1932,50 @@ async function failTask(db: D1Database, task: TaskRow, leaseId: string, code: st
     ])
 }
 
+const IMAGE_QUEUE_HANDOFF_BASE_URL = 'https://myoc-backend/api/internal/image-queue'
+
+async function sendUploadProcessingMessage(env: MediaRuntimeBindings, message: ImageUploadProcessingMessage): Promise<void> {
+    if (env.HONO) {
+        await sendImageQueueHandoff(env.HONO, env.PREVIEW_PROCESSOR_TOKEN, '/upload', message)
+        return
+    }
+
+    await env.IMAGE_PROCESSING_QUEUE.send(message, {contentType: 'json'})
+}
+
+async function sendUploadFailureMessage(
+    env: Pick<MediaRuntimeBindings, 'IMAGE_PROCESSING_DLQ' | 'HONO' | 'PREVIEW_PROCESSOR_TOKEN'>,
+    message: ImageProcessingFailureMessage,
+): Promise<void> {
+    if (env.HONO) {
+        await sendImageQueueHandoff(env.HONO, env.PREVIEW_PROCESSOR_TOKEN, '/upload-failure', message)
+        return
+    }
+
+    await env.IMAGE_PROCESSING_DLQ.send(message, {contentType: 'json'})
+}
+
+async function sendImageQueueHandoff(handoff: Fetcher, token: string | undefined, path: string, message: unknown): Promise<void> {
+    if (!token) {
+        throw new Error('Preview processor token binding is not configured.')
+    }
+
+    const response = await handoff.fetch(`${IMAGE_QUEUE_HANDOFF_BASE_URL}${path}`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify(message),
+    })
+
+    if (!response.ok) {
+        throw new Error(`Image queue handoff failed with status ${response.status}`)
+    }
+}
+
 async function reportPendingImageTaskFailures(
-    env: Pick<MediaRuntimeBindings, 'DB' | 'IMAGE_PROCESSING_DLQ'>,
+    env: Pick<MediaRuntimeBindings, 'DB' | 'IMAGE_PROCESSING_DLQ' | 'HONO' | 'PREVIEW_PROCESSOR_TOKEN'>,
     filter: {jobId?: string; taskId?: string} = {},
 ): Promise<void> {
     const conditions = ["state = 'failed'", 'failure_event_id IS NOT NULL', 'failure_reported_at IS NULL']
@@ -1969,18 +2011,16 @@ async function reportPendingImageTaskFailures(
                 errorCode: failure.error_code,
                 errorMessage: failure.error_message,
             })
-            await env.IMAGE_PROCESSING_DLQ.send(
-                {
-                    version: 1,
-                    kind: 'upload',
-                    taskId: failure.id,
-                    failureId: failure.failure_event_id,
-                    jobId: failure.job_id,
-                    errorCode: failure.error_code,
-                    error: failure.error_message.slice(0, 2_000),
-                } satisfies ImageProcessingFailureMessage,
-                {contentType: 'json'},
-            )
+            const failureMessage = {
+                version: 1,
+                kind: 'upload',
+                taskId: failure.id,
+                failureId: failure.failure_event_id,
+                jobId: failure.job_id,
+                errorCode: failure.error_code,
+                error: failure.error_message.slice(0, 2_000),
+            } satisfies ImageProcessingFailureMessage
+            await sendUploadFailureMessage(env, failureMessage)
             await env.DB.prepare(
                 `UPDATE image_processing_tasks
                  SET failure_reported_at = CURRENT_TIMESTAMP

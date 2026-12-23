@@ -29,8 +29,15 @@ const db = useTestDatabase()
 const mediaBaseUrl = 'https://media.test'
 const sessionToken = 'session-token'
 
-function createQueue() {
-    return {send: vi.fn(async () => undefined)} as unknown as Queue
+function createHandoff() {
+    const requests: Array<{url: string; init?: RequestInit}> = []
+    const fetcher = {
+        fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            requests.push({url: String(input), init})
+            return Response.json({ok: true}, {status: 202})
+        }),
+    }
+    return {fetcher, requests}
 }
 
 function createMockPreviewContainer() {
@@ -53,8 +60,7 @@ function testEnv(overrides: Record<string, unknown> = {}) {
         MYOC_DOCKER_SHARP_CONTAINER: createMockPreviewContainer(),
         PREVIEW_PROCESSOR_TOKEN: 'preview-token',
         IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
-        IMAGE_PROCESSING_QUEUE: {send: vi.fn(async () => undefined)},
-        IMAGE_PROCESSING_DLQ: {send: vi.fn(async () => undefined)},
+        HONO: {fetch: vi.fn(async () => Response.json({ok: true}, {status: 202}))},
         IMAGE_UPLOAD_NETWORK_RATE_LIMITER: {limit: vi.fn(async () => ({success: true}))},
         IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER: {limit: vi.fn(async () => ({success: true}))},
         ...overrides,
@@ -301,7 +307,7 @@ describe('SvelteKit character API routes', () => {
     it('creates, reads with ETag, lists, cancels and retries image upload jobs', async () => {
         const csrfToken = await seedOwner()
         await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
-        const queue = createQueue()
+        const handoff = createHandoff()
         const form = new FormData()
         form.set('kind', 'character-profile')
         form.set('targetId', 'char-1')
@@ -318,13 +324,23 @@ describe('SvelteKit character API routes', () => {
                 sessionToken,
                 csrfToken,
             },
-            {IMAGE_PROCESSING_QUEUE: queue},
+            {HONO: handoff.fetcher},
         )
         expect(created.status).toBe(202)
         const createdBody = (await created.json()) as {job: {id: string; state: string; kind: string}; statusUrl: string}
         expect(createdBody.job.state).toBe('waiting')
         expect(createdBody.job.kind).toBe('character-profile')
-        expect(vi.mocked(queue.send)).toHaveBeenCalledWith(expect.objectContaining({version: 1, kind: 'upload'}), {contentType: 'json'})
+        expect(handoff.requests).toHaveLength(1)
+        expect(handoff.requests[0]?.url).toBe('https://myoc-backend/api/internal/image-queue/upload')
+        expect(handoff.requests[0]?.init).toMatchObject({
+            method: 'POST',
+            headers: {authorization: 'Bearer preview-token', 'content-type': 'application/json'},
+        })
+        expect(JSON.parse(String(handoff.requests[0]?.init?.body))).toMatchObject({
+            version: 1,
+            kind: 'upload',
+            taskId: expect.any(String),
+        })
 
         const status = await call(getImageUpload, {
             path: createdBody.statusUrl,

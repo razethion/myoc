@@ -549,6 +549,8 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
                 if (els.saveButton) els.saveButton.textContent = 'Uploading ' + Math.round((offset / file.size) * 100) + '%'
             }
         } catch (error) {
+            const cleanupController = new AbortController()
+            const cleanupTimer = window.setTimeout(() => cleanupController.abort(), 5_000)
             try {
                 await fetch(
                     basePath +
@@ -563,10 +565,13 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
                         headers: {
                             'x-csrf-token': csrfToken,
                         },
-                        signal: listeners.signal,
+                        signal: cleanupController.signal,
                     },
                 )
-            } catch {}
+            } catch {
+            } finally {
+                window.clearTimeout(cleanupTimer)
+            }
             throw error
         }
         return {

@@ -4,6 +4,7 @@ export type MediaRuntimeBindings = {
     MEDIA_PUBLIC_BASE_URL: string
     MYOC_DOCKER_SHARP_CONTAINER?: DurableObjectNamespace
     PREVIEW_PROCESSOR_TOKEN?: string
+    HONO?: Fetcher
     IMAGE_PROCESSING_QUEUE: Queue
     IMAGE_PROCESSING_DLQ: Queue
     IMAGE_UPLOAD_ASYNC_ENABLED?: string

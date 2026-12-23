@@ -688,9 +688,6 @@ jobs:
               },
             ],
             r2_buckets: backendConfig.r2_buckets,
-            queues: {
-              producers: backendConfig.queues.producers,
-            },
             ratelimits: backendConfig.ratelimits.filter((limit) =>
               limit.name.startsWith('IMAGE_UPLOAD_'),
             ),
