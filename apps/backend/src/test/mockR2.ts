@@ -26,7 +26,7 @@ export function createMockR2Bucket(): R2Bucket {
             bytes: vi.fn(async () => bytes),
             text: vi.fn(async () => new TextDecoder().decode(bytes)),
             json: vi.fn(async () => JSON.parse(new TextDecoder().decode(bytes))),
-            blob: vi.fn(async () => new Blob([bytes])),
+            blob: vi.fn(async () => new Blob([bytes as unknown as string])),
         }) as unknown as R2ObjectBody
 
     const bucket = {

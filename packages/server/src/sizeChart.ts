@@ -1,5 +1,5 @@
 import {type HeightChartJson, parseHeightChartJson} from './heightChart'
-import {characterHeightChartImageUrl, characterProfileImageUrl} from './media'
+import {characterHeightChartImageUrl, characterProfileImageUrl} from './media/url'
 import {normalizeSearchQuery} from './search'
 
 export type SizeChartCharacterSearchResult = {

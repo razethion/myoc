@@ -26,6 +26,7 @@
     "directory": ".svelte-kit/cloudflare"
   },
   "vars": {
+    "IMAGE_UPLOAD_ASYNC_ENABLED": "true",
     "MEDIA_PUBLIC_BASE_URL": "https://m.myoc.art"
   },
   "kv_namespaces": [
@@ -41,6 +42,56 @@
       "database_id": "909ada8f-fc57-47ad-83e1-18ffe863debb"
     }
   ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      "bucket_name": "myoc",
+      "preview_bucket_name": "myoc-dev",
+      "remote": true
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "IMAGE_PROCESSING_QUEUE",
+        "queue": "myoc-image-processing"
+      },
+      {
+        "binding": "IMAGE_PROCESSING_DLQ",
+        "queue": "myoc-image-processing-dlq"
+      }
+    ]
+  },
+  "ratelimits": [
+    {
+      "name": "IMAGE_UPLOAD_NETWORK_RATE_LIMITER",
+      "namespace_id": "539139905",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    },
+    {
+      "name": "IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER",
+      "namespace_id": "539139906",
+      "simple": {
+        "limit": 20,
+        "period": 60
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "MYOC_DOCKER_SHARP_CONTAINER",
+        "class_name": "MyocDockerSharpContainer",
+        "script_name": "myoc-backend"
+      }
+    ]
+  },
+  "secrets": {
+    "required": ["PREVIEW_PROCESSOR_TOKEN", "RECENT_FEED_CURSOR_SECRET"]
+  },
   "services": [
     {
       "binding": "HONO",

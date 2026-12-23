@@ -1,0 +1,5 @@
+import {handleSaveFolderPlacements} from '@myoc/server/api/characters'
+import {handleApi} from '../../../../../../lib/server/apiRoute'
+import type {RequestHandler} from './$types'
+
+export const PUT: RequestHandler = handleApi(handleSaveFolderPlacements)

@@ -5,7 +5,7 @@ import {
     characterProfileImageUrl,
     isAnimatedImageContentType,
     profilePhotoUrl,
-} from './media'
+} from './media/url'
 
 export const RECENT_MEDIA_PAGE_SIZE = 24
 export const RECENT_MEDIA_MAX_PAGE_SIZE = 30
