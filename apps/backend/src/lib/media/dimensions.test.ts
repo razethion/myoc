@@ -1,7 +1,7 @@
+import {getPngDimensions} from '@myoc/server/media/png'
+import {getWebpDimensions} from '@myoc/server/media/webp'
 import {describe, expect, it} from 'vitest'
 import {writeAscii, writeUint16Le, writeUint24Le, writeUint32Be, writeUint32Le} from '../../test/binaryWriters'
-import {getPngDimensions} from './png'
-import {getWebpDimensions} from './webp'
 
 describe('getPngDimensions', () => {
     it('reads dimensions from a PNG IHDR chunk', () => {

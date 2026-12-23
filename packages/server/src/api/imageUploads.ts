@@ -14,6 +14,7 @@ import {
     retryImageUploadJob,
 } from '../media/imageUploadJobs'
 import {enforceImageUploadRateLimits, IMAGE_UPLOAD_RETRY_AFTER_SECONDS} from '../media/imageUploadRateLimit'
+import {NON_HTML_CONTENT_SECURITY_POLICY} from '../securityHeaders'
 import type {ApiContext} from './types'
 
 const IMAGE_UPLOAD_FORM_MAX_BYTES = 3 * 1024 * 1024 + 64 * 1024
@@ -109,7 +110,7 @@ export async function handleGetImageUploadStatus(c: ApiContext): Promise<Respons
     const etag = jobEtag(job.id, job.updatedAt, job.state)
 
     if (c.header('if-none-match') === etag) {
-        return new Response(null, {headers: {etag}, status: 304})
+        return new Response(null, {headers: {etag, 'Content-Security-Policy': NON_HTML_CONTENT_SECURITY_POLICY}, status: 304})
     }
 
     return jsonResponse(ImageUploadResponseSchema, {job, statusUrl: c.url.pathname}, 200, {etag})

@@ -44,7 +44,9 @@
     "./api/characters": "./src/api/characters.ts",
     "./api/imageUploads": "./src/api/imageUploads.ts",
     "./media/imageUploadRateLimit": "./src/media/imageUploadRateLimit.ts",
-    "./characterStudioData": "./src/characterStudioData.ts"
+    "./characterStudioData": "./src/characterStudioData.ts",
+    "./media/png": "./src/media/png.ts",
+    "./media/webp": "./src/media/webp.ts"
   },
   "dependencies": {
     "@myoc/contracts": "*",

@@ -30,5 +30,5 @@ export function jsonError(message: string, status: number, init?: HeadersInit): 
 }
 
 export function noContent(): Response {
-    return new Response(null, {status: 204})
+    return new Response(null, {headers: {'Content-Security-Policy': NON_HTML_CONTENT_SECURITY_POLICY}, status: 204})
 }

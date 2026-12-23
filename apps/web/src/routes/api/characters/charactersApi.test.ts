@@ -34,7 +34,9 @@ function createQueue() {
 }
 
 function createMockPreviewContainer() {
-    const fetch = vi.fn(async () => new Response(createAvifBytes(512, 512) as unknown as BodyInit, {headers: {'content-type': 'image/avif'}}))
+    const fetch = vi.fn(
+        async () => new Response(createAvifBytes(512, 512) as unknown as BodyInit, {headers: {'content-type': 'image/avif'}}),
+    )
     const namespace = {
         idFromName: () => 'preview-container-id',
         get: () => ({fetch}),
