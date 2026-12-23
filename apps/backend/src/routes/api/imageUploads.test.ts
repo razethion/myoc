@@ -148,6 +148,22 @@ describe('image upload API', () => {
         )
         expect(acceptedFailure.status).toBe(202)
         expect(vi.mocked(deadLetterQueue.send)).toHaveBeenCalledWith(uploadFailure, {contentType: 'json'})
+
+        const unavailableEnv = createEnv({
+            PREVIEW_PROCESSOR_TOKEN: 'internal-token',
+            IMAGE_PROCESSING_QUEUE: {
+                send: vi.fn(async () => {
+                    throw new Error('queue unavailable')
+                }),
+            } as unknown as Bindings['IMAGE_PROCESSING_QUEUE'],
+        })
+        const unavailable = await apiRoutes.request(
+            'https://example.com/internal/image-queue/upload',
+            {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+            unavailableEnv,
+        )
+        expect(unavailable.status).toBe(503)
+        await expect(unavailable.json()).resolves.toEqual({error: 'Image processing queue is unavailable'})
     })
 
     it('creates, reads, caches, lists, and cancels an upload job', async () => {
