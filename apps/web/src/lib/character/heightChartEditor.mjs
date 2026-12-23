@@ -467,7 +467,7 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
         }
 
         if (state.objectUrl) URL.revokeObjectURL(state.objectUrl)
-        state.objectUrl = URL.createObjectURL(file)
+        state.objectUrl = encodeURI(URL.createObjectURL(file))
 
         const dimensions = await new Promise((resolve, reject) => {
             const image = new Image()

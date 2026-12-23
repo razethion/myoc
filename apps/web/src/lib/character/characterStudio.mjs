@@ -877,7 +877,7 @@ export function initCharacterStudio({
         if (typeof Cropper === 'undefined') throw new Error('Profile image editor could not load. Refresh and try again.')
         if (characterProfileCropperInstance) characterProfileCropperInstance.destroy()
         if (characterProfileObjectUrl) URL.revokeObjectURL(characterProfileObjectUrl)
-        characterProfileObjectUrl = URL.createObjectURL(file)
+        characterProfileObjectUrl = encodeURI(URL.createObjectURL(file))
         characterProfileCropImage.src = characterProfileObjectUrl
         characterProfileCropper.classList.remove('hidden')
         characterProfileCropperInstance = createProfileCropper(characterProfileCropImage)
@@ -929,7 +929,7 @@ export function initCharacterStudio({
         if (typeof Cropper === 'undefined') throw new Error('Folder image editor could not load. Refresh and try again.')
         const context = folderImageCropContext(kind)
         resetFolderImageCropper(kind, false)
-        context.state.objectUrl = URL.createObjectURL(file)
+        context.state.objectUrl = encodeURI(URL.createObjectURL(file))
         context.image.src = context.state.objectUrl
         context.panel.classList.remove('hidden')
         context.state.cropper = createProfileCropper(context.image)

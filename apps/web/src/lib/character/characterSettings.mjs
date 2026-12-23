@@ -330,7 +330,7 @@ export function initCharacterSettings({
         if (typeof Cropper === 'undefined') throw new Error('Profile image editor could not load. Refresh and try again.')
         if (characterProfileCropperInstance) characterProfileCropperInstance.destroy()
         if (characterProfileObjectUrl) URL.revokeObjectURL(characterProfileObjectUrl)
-        characterProfileObjectUrl = URL.createObjectURL(file)
+        characterProfileObjectUrl = encodeURI(URL.createObjectURL(file))
         characterProfileCropImage.src = characterProfileObjectUrl
         characterProfileCropper.classList.remove('hidden')
         characterProfileCropperInstance = createProfileCropper(characterProfileCropImage)
@@ -781,13 +781,13 @@ export function initCharacterSettings({
         image.alt = emptyText
         image.className = 'h-full w-full object-cover'
         image.loading = 'lazy'
-        image.src = src
+        image.src = encodeURI(src)
         preview.append(image)
     }
 
     function renderFilePreview(input, preview, emptyText) {
         const file = input.files[0]
-        renderImagePreview(preview, file && file.type.startsWith('image/') ? URL.createObjectURL(file) : '', emptyText)
+        renderImagePreview(preview, file && file.type.startsWith('image/') ? encodeURI(URL.createObjectURL(file)) : '', emptyText)
     }
 
     const allowedGalleryImageTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']
@@ -1423,7 +1423,7 @@ export function initCharacterSettings({
             preview.alt = file.name
             preview.className = 'h-16 w-16 rounded object-cover'
             preview.loading = 'lazy'
-            preview.src = URL.createObjectURL(file)
+            preview.src = encodeURI(URL.createObjectURL(file))
             const input = document.createElement('input')
             input.className = 'input input-bordered w-full'
             input.dataset.bulkArtistInput = String(index)

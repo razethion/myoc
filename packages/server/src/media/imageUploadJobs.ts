@@ -2117,7 +2117,17 @@ function errorMessage(error: unknown): string {
     return (error instanceof Error && error.message ? error.message : String(error)).slice(0, 2_000)
 }
 
+function trimTrailingSlashes(value: string): string {
+    let end = value.length
+
+    while (end > 0 && value[end - 1] === '/') {
+        end -= 1
+    }
+
+    return value.slice(0, end)
+}
+
 function mediaObjectUrl(baseUrl: string, key: string): string {
     const encodedKey = key.split('/').map(encodeURIComponent).join('/')
-    return `${baseUrl.replace(/\/+$/, '')}/${encodedKey}`
+    return `${trimTrailingSlashes(baseUrl)}/${encodedKey}`
 }
