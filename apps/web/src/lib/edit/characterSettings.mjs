@@ -108,7 +108,13 @@ function mediaRevisionJson(media) {
  */
 
 /**
- * @typedef {{characterId: string, key: string, url: string, basedOn: string | null, retry?: boolean, attempts?: number}} LateProfileImageEntry
+ * @typedef {{characterId: string,
+    key: string,
+    url: string,
+    basedOn: string | null,
+    retry?: boolean,
+    attempts?: number,
+    announce?: boolean}} LateProfileImageEntry
  */
 
 /**
@@ -1468,6 +1474,11 @@ export function initCharacterSettings(initialData) {
                 result = null
             }
             if (disposed) {
+                // A live notification keeps its retry eligibility across the
+                // handoff: the successor processes it with live cleared, so
+                // without the flag its own failed check would drop a commit
+                // that the Upload Center did report.
+                if (live) profile.retry = true
                 // The page revalidated while this check was in flight: pass the
                 // notification on so the new controller runs its own freshness
                 // check against its own snapshot, instead of losing the commit.
@@ -1497,6 +1508,11 @@ export function initCharacterSettings(initialData) {
                     characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
                     showAlert('Profile image updated.', true)
                 } else if ((live || profile.retry) && (profile.attempts || 0) < portraitCheckMaxRetries) {
+                    // The retry runs through the bridge with live cleared; keep
+                    // the user's alert intent so a confirmed retry still reports
+                    // the update. The flag is read only on a server-confirmed
+                    // apply, never by the unverified fallback.
+                    profile.announce = profile.announce === true || live
                     schedulePortraitCheckRetry(profile)
                 }
                 return
@@ -1504,7 +1520,7 @@ export function initCharacterSettings(initialData) {
             if (result.key === profile.key) {
                 character.profileImageKey = profile.key
                 characterProfileImagePreview.src = profile.url + '?v=' + Date.now()
-                if (live) showAlert('Profile image updated.', true)
+                if (live || profile.announce === true) showAlert('Profile image updated.', true)
             }
         } catch {
             // Containment only; the chain must never reject.

@@ -2823,6 +2823,49 @@ describe('character settings save', () => {
         const src = (query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src
         expect(src).toContain('https://cdn.test/b.png?v=')
         expect(src).not.toContain('a.png')
+        // The user waited on both uploads: the live apply and the confirmed
+        // retry each report the update.
+        expect(toastTexts(harness).filter((text) => text === 'Profile image updated.')).toHaveLength(2)
+    })
+
+    it('keeps a handed-over live portrait notification retryable for the successor', async () => {
+        const harness = start()
+        const settleUpload = await startPendingProfileUpload(harness)
+        onFetch(harness, 'PATCH', '/api/characters/c1', () => jsonResponse({character: {name: 'Raz', description: ''}}))
+        onFetch(harness, 'PUT', '/api/characters/c1/gallery', () => jsonResponse({}))
+        settleUpload(jsonResponse({jobId: 'j1'}))
+        await flush()
+        const options = required(harness.trackOptions, 'track options')
+
+        // The live check goes in flight, and the page revalidates before its
+        // answer lands: the disposed controller hands the notification to the
+        // successor, and the notification must keep its bounded retries.
+        let resolveFirst: ((value: unknown) => void) | undefined
+        let recheckCalls = 0
+        onFetch(harness, 'GET', '/api/characters/c1/portrait', () => {
+            recheckCalls += 1
+            if (recheckCalls === 1) {
+                return new Promise((resolve) => {
+                    resolveFirst = resolve
+                })
+            }
+            if (recheckCalls === 2) return jsonResponse({error: 'boom'}, {ok: false, status: 500})
+            return jsonResponse({key: 'profile-1'})
+        })
+        options.onReady({url: 'https://cdn.test/a.png', key: 'profile-1'})
+        await flush()
+        dispose?.()
+        dispose = null
+        dispose = initCharacterSettings(baseOptions())
+        resolveFirst?.(jsonResponse({error: 'boom'}, {ok: false, status: 500}))
+        await settle(harness)
+
+        // The successor's own check failed too; the handed-over live
+        // notification was re-checked, the witness confirmed it, and the page
+        // shows the committed portrait.
+        expect((query(harness, '[data-character-profile-image-preview]') as unknown as {src: string}).src).toContain(
+            'https://cdn.test/a.png?v=',
+        )
     })
 
     it('stops re-checking a portrait notification after its retries run out', async () => {
