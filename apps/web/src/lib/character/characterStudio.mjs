@@ -1,3 +1,4 @@
+import {loadCropper} from './loadCropper.mjs'
 import {createProfileCropCanvas, createProfileCropper, initializeProfileCropper} from './profileCropper.mjs'
 
 export function initCharacterStudio({
@@ -32,7 +33,7 @@ export function initCharacterStudio({
     let currentCharacterSortKey = ''
     let pointerDragCandidate = null
     let pointerDragState = null
-    const disposed = false
+    let disposed = false
     const folderDropMarker = document.createElement('div')
     folderDropMarker.className = 'folder-drop-marker'
     const characterDropMarker = document.createElement('div')
@@ -736,6 +737,7 @@ export function initCharacterStudio({
             moveFolder(draggedFolderId, parentFolderId, beforeFolderId)
             selectedFolderId = draggedFolderId
             await persistFolderTree()
+            if (disposed) return
             clearDragState()
             renderAll()
             showToast(placement.type === 'nest' ? 'Folder nested.' : 'Folder order saved.')
@@ -760,6 +762,7 @@ export function initCharacterStudio({
             try {
                 moveCharacterInProfile(draggedCharacterId, placement.insertIndex)
                 await persistCharacterOrder()
+                if (disposed) return
                 clearDragState()
                 renderAll()
                 showToast('Profile order saved.')
@@ -778,6 +781,7 @@ export function initCharacterStudio({
             try {
                 upsertFolderPlacement(folderId, draggedCharacterId, placement.insertIndex)
                 await persistFolderPlacements(folderId)
+                if (disposed) return
                 selectedFolderId = folderId
                 clearDragState()
                 renderAll()
@@ -868,6 +872,8 @@ export function initCharacterStudio({
 
     async function loadCharacterProfileForCropping(file) {
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
+        await loadCropper()
+        if (disposed) return
         if (typeof Cropper === 'undefined') throw new Error('Profile image editor could not load. Refresh and try again.')
         if (characterProfileCropperInstance) characterProfileCropperInstance.destroy()
         if (characterProfileObjectUrl) URL.revokeObjectURL(characterProfileObjectUrl)
@@ -918,6 +924,8 @@ export function initCharacterStudio({
     async function loadFolderImageForCropping(kind, file) {
         if (kind === 'edit' && (!editTargetFolderId || !folderById(editTargetFolderId))) throw new Error('Select a folder first.')
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
+        await loadCropper()
+        if (disposed) return
         if (typeof Cropper === 'undefined') throw new Error('Folder image editor could not load. Refresh and try again.')
         const context = folderImageCropContext(kind)
         resetFolderImageCropper(kind, false)
@@ -1151,6 +1159,7 @@ export function initCharacterStudio({
                 method: 'POST',
                 body: JSON.stringify({name, folderId, profileImageData}),
             })
+            if (disposed) return
             const character = {
                 ...result.character,
                 profileImageKey: result.character.profileImageKey || '',
@@ -1188,6 +1197,7 @@ export function initCharacterStudio({
                 method: 'POST',
                 body: JSON.stringify({name, parentFolderId, folderImageData}),
             })
+            if (disposed) return
             const nextSiblings = folderChildren(parentFolderId)
             const folder = {...result.folder, parentFolderId, sortOrder: nextSiblings.length}
             folders.push(folder)
@@ -1241,6 +1251,7 @@ export function initCharacterStudio({
                     insertIndex += 1
                 }
                 await persistFolderPlacements(selectedFolderId)
+                if (disposed) return
                 renderAll()
                 showToast(pluralize(selectedCharacterIds.length, 'character') + ' added to folder.')
             } catch (error) {
@@ -1301,6 +1312,7 @@ export function initCharacterStudio({
                     permanent: document.getElementById('delete-confirm-permanent').checked,
                 }),
             })
+            if (disposed) return
             characters = characters.filter((character) => character.id !== deleteTargetCharacterId)
             placements = placements.filter((placement) => placement.characterId !== deleteTargetCharacterId)
             deleteCharacterModal.close()
@@ -1324,6 +1336,7 @@ export function initCharacterStudio({
         const previousPlacements = placements.slice()
         try {
             await apiJson('/api/characters/folders/' + encodeURIComponent(deleteTargetFolderId), {method: 'DELETE'})
+            if (disposed) return
             folders = folders.filter((item) => item.id !== deleteTargetFolderId)
             folders.forEach((item) => {
                 if (item.parentFolderId === deleteTargetFolderId) item.parentFolderId = null
@@ -1460,6 +1473,7 @@ export function initCharacterStudio({
 
     renderAll()
     return () => {
+        disposed = true
         listeners.abort()
         resetCharacterProfileCropper()
         resetFolderImageCropper('new')

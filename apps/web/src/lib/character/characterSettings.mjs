@@ -97,7 +97,7 @@ export function initCharacterSettings({
     let editRemoveNsfw = false
     let characterProfileCropperInstance = null
     let characterProfileObjectUrl = null
-    const disposed = false
+    let disposed = false
 
     function displayGalleryTabName(name) {
         return name === 'default' ? 'Default' : name
@@ -1759,6 +1759,7 @@ export function initCharacterSettings({
     renderGallery()
     updateDeleteButtonState()
     return () => {
+        disposed = true
         listeners.abort()
         resetCharacterProfileCropper()
         if (characterProfileObjectUrl) {
