@@ -32,6 +32,7 @@ export function initCharacterStudio({
     let currentCharacterSortKey = ''
     let pointerDragCandidate = null
     let pointerDragState = null
+    const disposed = false
     const folderDropMarker = document.createElement('div')
     folderDropMarker.className = 'folder-drop-marker'
     const characterDropMarker = document.createElement('div')

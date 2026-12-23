@@ -2,7 +2,6 @@
 import {characterProfileImageUrl} from '@myoc/server/media'
 import {onMount} from 'svelte'
 import {initCharacterSettings} from '#lib/character/characterSettings.mjs'
-import {loadCropper} from '#lib/character/loadCropper.mjs'
 import UploadCenter from '#lib/character/UploadCenter.svelte'
 import '#lib/character/characterSettings.css'
 import type {PageData} from './$types'
@@ -22,23 +21,16 @@ const characterProfileBaseUrl = $derived(`/u/${encodeURIComponent(data.username)
 const characterViewUrl = $derived(`${characterProfileBaseUrl}${encodeURIComponent(data.character.name)}`)
 
 onMount(() => {
-    let disposeSettings: (() => void) | undefined
-    let disposed = false
-
-    void loadCropper().then(() => {
-        if (disposed) return
-        disposeSettings = initCharacterSettings({
-            character: data.character,
-            media: data.media,
-            galleryTabs: data.galleryTabs,
-            csrfToken: data.csrfToken,
-            characterProfileBaseUrl,
-        })
+    const disposeSettings = initCharacterSettings({
+        character: data.character,
+        media: data.media,
+        galleryTabs: data.galleryTabs,
+        csrfToken: data.csrfToken,
+        characterProfileBaseUrl,
     })
 
     return () => {
-        disposed = true
-        disposeSettings?.()
+        disposeSettings()
     }
 })
 </script>

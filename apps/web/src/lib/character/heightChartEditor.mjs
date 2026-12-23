@@ -211,7 +211,7 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
     }
 
     function showToast(message, isSuccess) {
-        if (!els.toastRegion) return
+        if (disposed || !els.toastRegion) return
         const toast = document.createElement('div')
         toast.className = 'alert shadow-lg ' + (isSuccess ? 'alert-success' : 'alert-error')
         toast.textContent = message || 'Request failed.'
@@ -220,7 +220,7 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
     }
 
     function setLoading(isLoading) {
-        if (!els.saveButton) return
+        if (disposed || !els.saveButton) return
         els.saveButton.disabled = isLoading
         els.saveButton.classList.toggle('loading', isLoading)
         els.saveButton.textContent = isLoading ? 'Saving...' : 'Save Height Data'
@@ -284,7 +284,7 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
     }
 
     function renderChart() {
-        if (!els.chartPlot) return
+        if (disposed || !els.chartPlot) return
 
         if (!state.image || !state.previewSrc) {
             els.chartPlot.innerHTML = '<div class="height-chart-empty">No height data</div>'
@@ -340,7 +340,7 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
     }
 
     function renderCalibration() {
-        if (!state.image || !state.previewSrc || !els.calibrationFrame) return
+        if (disposed || !state.image || !state.previewSrc || !els.calibrationFrame) return
 
         const space = calibrationSpace()
         const imageHeight = 10000 / space
@@ -391,7 +391,7 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
     }
 
     function updateCalibrationUi() {
-        if (!state.image || !els.calibrationFrame) return
+        if (disposed || !state.image || !els.calibrationFrame) return
 
         const space = calibrationSpace()
         const imageHeight = 10000 / space
@@ -748,6 +748,7 @@ export function initHeightChartEditor({character: initialCharacter, csrfToken: i
         try {
             setLoading(true)
             const result = await apiSave()
+            if (disposed) return
             if (state.pendingFile !== savedPendingFile || state.objectUrl !== savedObjectUrl) {
                 if (state.image === null && state.pendingFile === null) {
                     showToast('Height data saved. Your image removal is not saved yet. Save again to apply it.', true)

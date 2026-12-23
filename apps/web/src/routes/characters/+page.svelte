@@ -1,7 +1,6 @@
 <script lang="ts">
 import {onMount} from 'svelte'
 import {initCharacterStudio} from '#lib/character/characterStudio.mjs'
-import {loadCropper} from '#lib/character/loadCropper.mjs'
 import UploadCenter from '#lib/character/UploadCenter.svelte'
 import '#lib/character/characterStudio.css'
 import type {PageData} from './$types'
@@ -34,23 +33,16 @@ function formatCount(count: number, singular: string, plural = `${singular}s`): 
 const folderTree = $derived(buildFolderTree(data.folders))
 
 onMount(() => {
-    let disposeStudio: (() => void) | undefined
-    let disposed = false
-
-    void loadCropper().then(() => {
-        if (disposed) return
-        disposeStudio = initCharacterStudio({
-            folders: data.folders,
-            characters: data.characters,
-            placements: data.placements,
-            csrfToken: data.csrfToken,
-            initialSelectedFolderId: data.folders[0]?.id ?? null,
-        })
+    const disposeStudio = initCharacterStudio({
+        folders: data.folders,
+        characters: data.characters,
+        placements: data.placements,
+        csrfToken: data.csrfToken,
+        initialSelectedFolderId: data.folders[0]?.id ?? null,
     })
 
     return () => {
-        disposed = true
-        disposeStudio?.()
+        disposeStudio()
     }
 })
 </script>

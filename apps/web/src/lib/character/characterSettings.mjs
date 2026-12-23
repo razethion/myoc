@@ -1,4 +1,5 @@
 import {GALLERY_CHUNK_SIZE, GALLERY_MAX_IMAGES_PER_ROW} from '@myoc/server/gallery'
+import {loadCropper} from './loadCropper.mjs'
 import {createProfileCropCanvas, createProfileCropper, initializeProfileCropper} from './profileCropper.mjs'
 
 export function initCharacterSettings({
@@ -96,6 +97,7 @@ export function initCharacterSettings({
     let editRemoveNsfw = false
     let characterProfileCropperInstance = null
     let characterProfileObjectUrl = null
+    const disposed = false
 
     function displayGalleryTabName(name) {
         return name === 'default' ? 'Default' : name
@@ -147,7 +149,7 @@ export function initCharacterSettings({
     }
 
     function showAlert(message, isSuccess) {
-        if (!settingsToastRegion) return
+        if (disposed || !settingsToastRegion) return
         const toast = document.createElement('div')
         toast.className = 'character-settings-toast-message alert shadow-lg ' + (isSuccess ? 'alert-success' : 'alert-error')
         toast.setAttribute('role', 'status')
@@ -280,7 +282,7 @@ export function initCharacterSettings({
     }
 
     function setLoading(button, isLoading, text) {
-        if (!button) return
+        if (disposed || !button) return
         button.disabled = isLoading
         button.classList.toggle('loading', isLoading)
         if (text) {
@@ -323,6 +325,8 @@ export function initCharacterSettings({
 
     async function loadCharacterProfileForCropping(file) {
         if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image file.')
+        await loadCropper()
+        if (disposed) return
         if (typeof Cropper === 'undefined') throw new Error('Profile image editor could not load. Refresh and try again.')
         if (characterProfileCropperInstance) characterProfileCropperInstance.destroy()
         if (characterProfileObjectUrl) URL.revokeObjectURL(characterProfileObjectUrl)
