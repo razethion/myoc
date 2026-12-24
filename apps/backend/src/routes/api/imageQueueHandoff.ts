@@ -1,4 +1,5 @@
 import {Hono} from 'hono'
+import {z} from 'zod'
 import {toSqlTimestamp} from '../../lib/auth/session'
 import {checkInternalRateLimit, isInternalServiceRequest} from '../../lib/http/internalService'
 import {jsonResponse} from '../../lib/http/jsonResponse'
@@ -9,6 +10,12 @@ import type {Bindings} from '../../types/bindings'
 import {ImageProcessingMessageSchema} from '../../types/imageProcessing'
 
 const HANDOFF_JSON_MAX_BYTES = 64 * 1024
+const UploadHandoffRequestSchema = z
+    .object({
+        outboxId: z.string().min(1).max(200),
+        message: ImageProcessingMessageSchema,
+    })
+    .strict()
 
 export const imageQueueHandoffRoutes = new Hono<{Bindings: Bindings}>()
 
@@ -33,33 +40,25 @@ imageQueueHandoffRoutes.post('/upload', async (c) => {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Invalid JSON body'}, 400)
     }
 
-    const parsed = ImageProcessingMessageSchema.safeParse(body)
-    if (!parsed.success || parsed.data.kind !== 'upload') {
+    const parsed = UploadHandoffRequestSchema.safeParse(body)
+    if (!parsed.success || parsed.data.message.kind !== 'upload') {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Invalid upload processing message'}, 400)
     }
 
+    const {outboxId, message} = parsed.data
     const nowDate = new Date()
     const now = toSqlTimestamp(nowDate)
-    const pendingOutbox = await c.env.DB.prepare(
-        `SELECT id
-         FROM image_queue_outbox
-         WHERE task_id = ? AND state = 'pending' AND next_attempt_at <= ?
-         LIMIT 1`,
-    )
-        .bind(parsed.data.taskId, now)
-        .first<{id: string}>()
-
-    if (!pendingOutbox) {
-        return jsonResponse(c, ErrorResponseSchema, {error: 'No pending upload outbox item'}, 409)
-    }
-
     const claimExpiresAt = toSqlTimestamp(new Date(nowDate.getTime() + IMAGE_OUTBOX_CLAIM_MS))
     const claim = await c.env.DB.prepare(
         `UPDATE image_queue_outbox
-         SET state = 'sent', sent_at = NULL, next_attempt_at = ?
-         WHERE id = ? AND state = 'pending' AND next_attempt_at <= ?`,
+         SET sent_at = ?
+         WHERE id = ?
+           AND task_id = ?
+           AND state = 'pending'
+           AND next_attempt_at <= ?
+           AND (sent_at IS NULL OR sent_at <= ?)`,
     )
-        .bind(claimExpiresAt, pendingOutbox.id, now)
+        .bind(claimExpiresAt, outboxId, message.taskId, now, now)
         .run()
 
     if (claim.meta.changes === 0) {
@@ -67,28 +66,35 @@ imageQueueHandoffRoutes.post('/upload', async (c) => {
     }
 
     try {
-        await c.env.IMAGE_PROCESSING_QUEUE.send(parsed.data, {contentType: 'json'})
+        await c.env.IMAGE_PROCESSING_QUEUE.send(message, {contentType: 'json'})
         await c.env.DB.batch([
             c.env.DB.prepare(
                 `UPDATE image_queue_outbox
-                 SET send_attempts = send_attempts + 1, sent_at = ?
-                 WHERE id = ? AND state = 'sent' AND sent_at IS NULL`,
-            ).bind(now, pendingOutbox.id),
+                 SET state = 'sent', send_attempts = send_attempts + 1, sent_at = ?
+                 WHERE id = ? AND task_id = ? AND state = 'pending' AND sent_at = ?`,
+            ).bind(now, outboxId, message.taskId, claimExpiresAt),
             c.env.DB.prepare(
                 `UPDATE image_processing_tasks
                  SET last_enqueued_at = ?, updated_at = ?
                  WHERE id = ? AND state = 'queued'`,
-            ).bind(now, now, parsed.data.taskId),
+            ).bind(now, now, message.taskId),
         ])
     } catch (error) {
+        const nextAttempt = toSqlTimestamp(new Date(nowDate.getTime() + 5_000))
         await c.env.DB.prepare(
             `UPDATE image_queue_outbox
-             SET state = 'pending', sent_at = NULL
-             WHERE id = ? AND state = 'sent' AND sent_at IS NULL`,
+             SET sent_at = NULL, send_attempts = send_attempts + 1, next_attempt_at = ?
+             WHERE id = ? AND task_id = ? AND state = 'pending' AND sent_at = ?`,
         )
-            .bind(pendingOutbox.id)
+            .bind(nextAttempt, outboxId, message.taskId, claimExpiresAt)
             .run()
+        const task = await c.env.DB.prepare('SELECT job_id FROM image_processing_tasks WHERE id = ?')
+            .bind(message.taskId)
+            .first<{job_id: string}>()
         console.error('Image upload queue handoff failed', {
+            outboxId,
+            jobId: task?.job_id ?? null,
+            taskId: message.taskId,
             error: error instanceof Error ? error.message : String(error),
         })
         return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing queue is unavailable'}, 503)

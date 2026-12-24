@@ -800,9 +800,12 @@ describe('SvelteKit character API routes', () => {
             headers: {'content-type': 'application/json'},
         })
         expect(JSON.parse(String(handoff.requests[0]?.init?.body))).toMatchObject({
-            version: 1,
-            kind: 'upload',
-            taskId: expect.any(String),
+            outboxId: expect.any(String),
+            message: {
+                version: 1,
+                kind: 'upload',
+                taskId: expect.any(String),
+            },
         })
 
         const status = await call(getImageUpload, {

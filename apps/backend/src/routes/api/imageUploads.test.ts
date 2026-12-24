@@ -94,7 +94,7 @@ describe('image upload API', () => {
 
         const noOutbox = await apiRoutes.request(
             'https://myoc-backend/internal/image-queue/upload',
-            {method: 'POST', headers, body: JSON.stringify(unknownMessage)},
+            {method: 'POST', headers, body: JSON.stringify({outboxId: crypto.randomUUID(), message: unknownMessage})},
             env,
         )
         expect(noOutbox.status).toBe(409)
@@ -106,7 +106,10 @@ describe('image upload API', () => {
         const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [created.job.id], db)
         if (!task) throw new Error('Expected an image processing task')
         const taskId = task.id
+        const outbox = await queryOne<{id: string}>('SELECT id FROM image_queue_outbox WHERE task_id = ?', [taskId], db)
+        if (!outbox) throw new Error('Expected an image queue outbox row')
         const uploadMessage = {version: 1, kind: 'upload', taskId}
+        const handoffBody = JSON.stringify({outboxId: outbox.id, message: uploadMessage})
         await db
             .prepare("UPDATE image_queue_outbox SET state = 'pending', next_attempt_at = '2000-01-01 00:00:00' WHERE task_id = ?")
             .bind(taskId)
@@ -126,7 +129,7 @@ describe('image upload API', () => {
 
         const acceptedUpload = await apiRoutes.request(
             'https://myoc-backend/internal/image-queue/upload',
-            {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+            {method: 'POST', headers, body: handoffBody},
             env,
         )
         expect(acceptedUpload.status).toBe(202)
@@ -137,7 +140,7 @@ describe('image upload API', () => {
 
         const duplicate = await apiRoutes.request(
             'https://myoc-backend/internal/image-queue/upload',
-            {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+            {method: 'POST', headers, body: handoffBody},
             env,
         )
         expect(duplicate.status).toBe(409)
@@ -151,7 +154,7 @@ describe('image upload API', () => {
         vi.mocked(processingQueue.send).mockClear()
         const notDue = await apiRoutes.request(
             'https://myoc-backend/internal/image-queue/upload',
-            {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+            {method: 'POST', headers, body: handoffBody},
             env,
         )
         expect(notDue.status).toBe(409)
@@ -172,7 +175,7 @@ describe('image upload API', () => {
         })
         const unavailable = await apiRoutes.request(
             'https://myoc-backend/internal/image-queue/upload',
-            {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+            {method: 'POST', headers, body: handoffBody},
             unavailableEnv,
         )
         expect(unavailable.status).toBe(503)
@@ -188,7 +191,7 @@ describe('image upload API', () => {
         })
         const limited = await apiRoutes.request(
             'https://myoc-backend/internal/image-queue/upload',
-            {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+            {method: 'POST', headers, body: handoffBody},
             limitedEnv,
         )
         expect(limited.status).toBe(429)
@@ -207,33 +210,28 @@ describe('image upload API', () => {
             )
             .bind(task.id)
             .run()
+        const outboxRow = await queryOne<{id: string}>('SELECT id FROM image_queue_outbox WHERE task_id = ?', [task.id], db)
+        if (!outboxRow) throw new Error('Expected an image queue outbox row')
         const processingQueue = createQueue()
         const env = createEnv({IMAGE_PROCESSING_QUEUE: processingQueue})
         const uploadMessage = {version: 1, kind: 'upload', taskId: task.id}
+        const handoffBody = JSON.stringify({outboxId: outboxRow.id, message: uploadMessage})
         const headers = {'content-type': 'application/json'}
 
         const responses = await Promise.all([
-            apiRoutes.request(
-                'https://myoc-backend/internal/image-queue/upload',
-                {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
-                env,
-            ),
-            apiRoutes.request(
-                'https://myoc-backend/internal/image-queue/upload',
-                {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
-                env,
-            ),
+            apiRoutes.request('https://myoc-backend/internal/image-queue/upload', {method: 'POST', headers, body: handoffBody}, env),
+            apiRoutes.request('https://myoc-backend/internal/image-queue/upload', {method: 'POST', headers, body: handoffBody}, env),
         ])
 
         expect(responses.map((response) => response.status).sort()).toEqual([202, 409])
         expect(vi.mocked(processingQueue.send)).toHaveBeenCalledOnce()
-        const outbox = await queryOne<{state: string; sent_at: string | null}>(
+        const outboxState = await queryOne<{state: string; sent_at: string | null}>(
             'SELECT state, sent_at FROM image_queue_outbox WHERE task_id = ?',
             [task.id],
             db,
         )
-        expect(outbox?.state).toBe('sent')
-        expect(outbox?.sent_at).not.toBeNull()
+        expect(outboxState?.state).toBe('sent')
+        expect(outboxState?.sent_at).not.toBeNull()
     })
 
     it('creates, reads, caches, lists, and cancels an upload job', async () => {

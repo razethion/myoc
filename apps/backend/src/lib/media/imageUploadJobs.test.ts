@@ -1580,7 +1580,7 @@ describe('image upload jobs', () => {
         if (!task) throw new Error('Expected an image processing task')
         await db
             .prepare(
-                "UPDATE image_queue_outbox SET state = 'sent', sent_at = NULL, next_attempt_at = '2000-01-01 00:00:00' WHERE task_id = ?",
+                "UPDATE image_queue_outbox SET state = 'pending', sent_at = '2000-01-01 00:00:00', next_attempt_at = '2000-01-01 00:00:00' WHERE task_id = ?",
             )
             .bind(task.id)
             .run()
@@ -1627,6 +1627,35 @@ describe('image upload jobs', () => {
         ).toMatchObject({
             state: 'sent',
         })
+    })
+
+    it('does not create another pending outbox row for a stale task that already has pending work', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        const job = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'outbox-no-duplicate',
+            bytes: await pngBytes(),
+            now,
+        })
+        const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [job.id], db)
+        if (!task) throw new Error('Expected an image processing task')
+        await db
+            .prepare(
+                "UPDATE image_queue_outbox SET state = 'pending', sent_at = NULL, next_attempt_at = '2999-01-01 00:00:00' WHERE task_id = ?",
+            )
+            .bind(task.id)
+            .run()
+        await db
+            .prepare("UPDATE image_processing_tasks SET state = 'queued', last_enqueued_at = '2000-01-01 00:00:00' WHERE id = ?")
+            .bind(task.id)
+            .run()
+
+        await reconcileImageUploads(setup.env, now)
+
+        expect(await queryAll('SELECT id FROM image_queue_outbox WHERE task_id = ?', [task.id], db)).toHaveLength(1)
     })
 
     it('reconciles a deadline and due cleanup work', async () => {

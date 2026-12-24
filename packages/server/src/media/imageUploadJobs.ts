@@ -662,18 +662,11 @@ export async function consumeImageUploadProcessingMessage(
 }
 
 type ImageUploadDispatchResult = {sent: number; deferred: number}
+type OutboxDispatchRow = {id: string; task_id: string; job_id: string | null}
+type OutboxDispatchOutcome = 'sent' | 'deferred' | 'skipped'
 
 async function dispatchImageUploadOutbox(env: MediaRuntimeBindings, now: Date): Promise<ImageUploadDispatchResult> {
     const nowText = toSqlTimestamp(now)
-    const claimExpiresAt = toSqlTimestamp(new Date(now.getTime() + IMAGE_OUTBOX_CLAIM_MS))
-    await env.DB.prepare(
-        `UPDATE image_queue_outbox
-         SET state = 'pending', sent_at = NULL, next_attempt_at = ?
-         WHERE state = 'sent' AND sent_at IS NULL AND next_attempt_at <= ?`,
-    )
-        .bind(nowText, nowText)
-        .run()
-
     const rows = await env.DB.prepare(
         `SELECT outbox.id, outbox.task_id, tasks.job_id
          FROM image_queue_outbox AS outbox
@@ -684,70 +677,106 @@ async function dispatchImageUploadOutbox(env: MediaRuntimeBindings, now: Date): 
          LIMIT ?`,
     )
         .bind(nowText, IMAGE_UPLOAD_RECONCILE_LIMIT)
-        .all<{id: string; task_id: string; job_id: string | null}>()
+        .all<OutboxDispatchRow>()
     let sent = 0
     let deferred = 0
 
     for (const row of rows.results) {
-        if (!env.HONO) {
-            const claim = await env.DB.prepare(
-                `UPDATE image_queue_outbox
-                 SET state = 'sent', sent_at = NULL, next_attempt_at = ?
-                 WHERE id = ? AND state = 'pending' AND next_attempt_at <= ?`,
-            )
-                .bind(claimExpiresAt, row.id, nowText)
-                .run()
-
-            if (claim.meta.changes === 0) continue
-        }
-
-        const message = {version: 1, kind: 'upload', taskId: row.task_id} satisfies ImageUploadProcessingMessage
-
-        try {
-            await sendUploadProcessingMessage(env, message)
-            await env.DB.batch([
-                env.DB.prepare(
-                    `UPDATE image_queue_outbox
-                     SET send_attempts = send_attempts + 1, sent_at = ?
-                     WHERE id = ? AND state = 'sent' AND sent_at IS NULL`,
-                ).bind(nowText, row.id),
-                env.DB.prepare(
-                    `UPDATE image_processing_tasks
-                     SET last_enqueued_at = ?, updated_at = ?
-                     WHERE id = ? AND state = 'queued'`,
-                ).bind(nowText, nowText, row.task_id),
-            ])
-            sent += 1
-        } catch (error) {
-            if (error instanceof ImageQueueHandoffConflictError) {
-                continue
-            }
-
-            const nextAttempt = toSqlTimestamp(new Date(now.getTime() + 5_000))
-            const failed = await env.DB.prepare(
-                `UPDATE image_queue_outbox
-                 SET state = 'pending', sent_at = NULL, send_attempts = send_attempts + 1, next_attempt_at = ?
-                 WHERE id = ? AND (state = 'pending' OR (state = 'sent' AND sent_at IS NULL))`,
-            )
-                .bind(nextAttempt, row.id)
-                .run()
-
-            if (failed.meta.changes === 0) continue
-
-            deferred += 1
-            console.error(
-                JSON.stringify({
-                    event: 'image_outbox_send_failed',
-                    outboxId: row.id,
-                    jobId: row.job_id,
-                    taskId: row.task_id,
-                    error: errorMessage(error),
-                }),
-            )
-        }
+        const outcome = env.HONO ? await dispatchHandoffOutboxRow(env, row, now) : await dispatchDirectOutboxRow(env, row, now)
+        if (outcome === 'sent') sent += 1
+        if (outcome === 'deferred') deferred += 1
     }
 
     return {sent, deferred}
+}
+
+async function dispatchDirectOutboxRow(env: MediaRuntimeBindings, row: OutboxDispatchRow, now: Date): Promise<OutboxDispatchOutcome> {
+    const nowText = toSqlTimestamp(now)
+    const message = {version: 1, kind: 'upload', taskId: row.task_id} satisfies ImageUploadProcessingMessage
+    const claimExpiresAt = toSqlTimestamp(new Date(Date.now() + IMAGE_OUTBOX_CLAIM_MS))
+    const claim = await env.DB.prepare(
+        `UPDATE image_queue_outbox
+         SET sent_at = ?
+         WHERE id = ? AND state = 'pending' AND next_attempt_at <= ?
+           AND (sent_at IS NULL OR sent_at <= ?)`,
+    )
+        .bind(claimExpiresAt, row.id, nowText, nowText)
+        .run()
+
+    if (claim.meta.changes === 0) return 'skipped'
+
+    try {
+        await sendUploadProcessingMessage(env, message, row.id)
+        await env.DB.batch([
+            env.DB.prepare(
+                `UPDATE image_queue_outbox
+                 SET state = 'sent', send_attempts = send_attempts + 1, sent_at = ?
+                 WHERE id = ? AND state = 'pending' AND sent_at = ?`,
+            ).bind(nowText, row.id, claimExpiresAt),
+            env.DB.prepare(
+                `UPDATE image_processing_tasks
+                 SET last_enqueued_at = ?, updated_at = ?
+                 WHERE id = ? AND state = 'queued'`,
+            ).bind(nowText, nowText, row.task_id),
+        ])
+        return 'sent'
+    } catch (error) {
+        const nextAttempt = toSqlTimestamp(new Date(now.getTime() + 5_000))
+        const failed = await env.DB.prepare(
+            `UPDATE image_queue_outbox
+             SET sent_at = NULL, send_attempts = send_attempts + 1, next_attempt_at = ?
+             WHERE id = ? AND state = 'pending' AND sent_at = ?`,
+        )
+            .bind(nextAttempt, row.id, claimExpiresAt)
+            .run()
+
+        if (failed.meta.changes === 0) return 'skipped'
+
+        logOutboxSendFailure(row, error)
+        return 'deferred'
+    }
+}
+
+async function dispatchHandoffOutboxRow(env: MediaRuntimeBindings, row: OutboxDispatchRow, now: Date): Promise<OutboxDispatchOutcome> {
+    const nowText = toSqlTimestamp(now)
+    const message = {version: 1, kind: 'upload', taskId: row.task_id} satisfies ImageUploadProcessingMessage
+
+    try {
+        await sendUploadProcessingMessage(env, message, row.id)
+        return 'sent'
+    } catch (error) {
+        if (error instanceof ImageQueueHandoffConflictError) return 'skipped'
+
+        const nextAttempt = toSqlTimestamp(new Date(now.getTime() + 5_000))
+        const scheduled = await env.DB.prepare(
+            `UPDATE image_queue_outbox
+             SET sent_at = NULL, send_attempts = send_attempts + 1, next_attempt_at = ?
+             WHERE id = ? AND state = 'pending' AND next_attempt_at <= ?
+               AND (sent_at IS NULL OR sent_at <= ?)`,
+        )
+            .bind(nextAttempt, row.id, nowText, nowText)
+            .run()
+
+        if (scheduled.meta.changes > 0) {
+            logOutboxSendFailure(row, error)
+            return 'deferred'
+        }
+
+        const current = await env.DB.prepare(`SELECT state FROM image_queue_outbox WHERE id = ?`).bind(row.id).first<{state: string}>()
+        return current?.state === 'pending' ? 'deferred' : 'skipped'
+    }
+}
+
+function logOutboxSendFailure(row: OutboxDispatchRow, error: unknown): void {
+    console.error(
+        JSON.stringify({
+            event: 'image_outbox_send_failed',
+            outboxId: row.id,
+            jobId: row.job_id,
+            taskId: row.task_id,
+            error: errorMessage(error),
+        }),
+    )
 }
 
 function logDeferredImageDispatch(result: ImageUploadDispatchResult): void {
@@ -798,8 +827,11 @@ export async function reconcileImageUploads(env: MediaRuntimeBindings, now = new
             ).bind(nowText, task.id),
             env.DB.prepare(
                 `INSERT INTO image_queue_outbox (id, task_id, container_slot, state, next_attempt_at, created_at)
-                 VALUES (?, ?, ?, 'pending', ?, ?)`,
-            ).bind(outboxId, task.id, task.container_slot, nowText, nowText),
+                 SELECT ?, ?, ?, 'pending', ?, ?
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM image_queue_outbox WHERE task_id = ? AND state = 'pending'
+                 )`,
+            ).bind(outboxId, task.id, task.container_slot, nowText, nowText, task.id),
         ])
     }
 
@@ -1985,9 +2017,13 @@ async function failTask(db: D1Database, task: TaskRow, leaseId: string, code: st
 
 const IMAGE_QUEUE_HANDOFF_BASE_URL = 'https://myoc-backend/api/internal/image-queue'
 
-async function sendUploadProcessingMessage(env: MediaRuntimeBindings, message: ImageUploadProcessingMessage): Promise<void> {
+async function sendUploadProcessingMessage(
+    env: MediaRuntimeBindings,
+    message: ImageUploadProcessingMessage,
+    outboxId: string,
+): Promise<void> {
     if (env.HONO) {
-        await sendImageQueueHandoff(env.HONO, '/upload', message)
+        await sendImageQueueHandoff(env.HONO, '/upload', {outboxId, message})
         return
     }
 
@@ -2011,13 +2047,13 @@ async function sendUploadFailureMessage(
 
 class ImageQueueHandoffConflictError extends Error {}
 
-async function sendImageQueueHandoff(handoff: Fetcher, path: string, message: unknown): Promise<void> {
+async function sendImageQueueHandoff(handoff: Fetcher, path: string, payload: {outboxId: string; message: unknown}): Promise<void> {
     const response = await handoff.fetch(`${IMAGE_QUEUE_HANDOFF_BASE_URL}${path}`, {
         method: 'POST',
         headers: {
             'content-type': 'application/json',
         },
-        body: JSON.stringify(message),
+        body: JSON.stringify(payload),
     })
     await response.body?.cancel().catch(() => undefined)
 
