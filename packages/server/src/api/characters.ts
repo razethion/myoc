@@ -63,7 +63,7 @@ import {
     isAnimatedImageContentType,
 } from '../media/url'
 import {type CurrentUser, toSqlTimestamp} from '../session'
-import {fallbackToLegacyBackendForImageProcessing} from './legacyBackend'
+import {acquireImageProcessingAdmission, fallbackToLegacyBackendForImageProcessing} from './legacyBackend'
 import type {ApiBindings, ApiContext} from './types'
 
 type CharacterRouteContext = ApiContext
@@ -370,12 +370,43 @@ type CompletedMediaVariant = {
     nsfwBlurContentType: 'image/avif' | null
 }
 
+type MediaVariantAdmission = {
+    preview?: string
+    blur?: string
+}
+
 type MediaCompletionContext = {
     env: ApiBindings
     userId: string
     characterId: string
     mediaId: string
     completedKeys: string[]
+    admissions?: Partial<Record<MediaRating, MediaVariantAdmission>>
+}
+
+async function acquireMediaVariantAdmissions(
+    c: CharacterRouteContext,
+    ratings: MediaRating[],
+    fallbackRequest: Request = c.request,
+): Promise<Partial<Record<MediaRating, MediaVariantAdmission>> | Response> {
+    const admissions: Partial<Record<MediaRating, MediaVariantAdmission>> = {}
+
+    for (const rating of ratings) {
+        const admission: MediaVariantAdmission = {}
+        const preview = await acquireImageProcessingAdmission(c, 'preview', fallbackRequest)
+        if (preview.kind === 'response') return preview.response
+        if (preview.kind === 'token') admission.preview = preview.token
+
+        if (rating === 'nsfw') {
+            const blur = await acquireImageProcessingAdmission(c, 'blur', fallbackRequest)
+            if (blur.kind === 'response') return blur.response
+            if (blur.kind === 'token') admission.blur = blur.token
+        }
+
+        admissions[rating] = admission
+    }
+
+    return admissions
 }
 
 export async function handleFolderTree(c: CharacterRouteContext): Promise<Response> {
@@ -1104,12 +1135,31 @@ export async function handleUpdateCharacterProfileImage(c: CharacterRouteContext
 }
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive DB cleanup paths. */
-export async function handleSaveHeightChart(c: CharacterRouteContext): Promise<Response> {
+async function prepareHeightChartImageSave(c: CharacterRouteContext): Promise<{response?: Response; admissionToken?: string}> {
     const legacyResponse = await fallbackToLegacyBackendForImageProcessing(c)
 
     if (legacyResponse) {
-        return legacyResponse
+        return {response: legacyResponse}
     }
+
+    if (!(await c.getCurrentUser())) {
+        return {response: jsonResponse(ErrorResponseSchema, {error: 'Authentication required'}, 401)}
+    }
+
+    const admission = await acquireImageProcessingAdmission(c, 'height-chart')
+    if (admission.kind === 'response') {
+        return {response: admission.response}
+    }
+
+    return {admissionToken: admission.kind === 'token' ? admission.token : undefined}
+}
+
+export async function handleSaveHeightChart(c: CharacterRouteContext): Promise<Response> {
+    const prepared = await prepareHeightChartImageSave(c)
+    if (prepared.response) {
+        return prepared.response
+    }
+    const heightChartAdmissionToken = prepared.admissionToken
 
     const owned = await requireOwnedCharacterMultipartForm(c, HEIGHT_CHART_MAX_MULTIPART_REQUEST_BYTES, 'Height chart image')
 
@@ -1131,7 +1181,7 @@ export async function handleSaveHeightChart(c: CharacterRouteContext): Promise<R
         return jsonResponse(ErrorResponseSchema, {error: preliminaryHeightChart.error}, 400)
     }
 
-    const upload = await resolveHeightChartImageUpload(c, form, currentUser.id, character.id)
+    const upload = await resolveHeightChartImageUpload(c, form, currentUser.id, character.id, heightChartAdmissionToken)
 
     if (upload instanceof Response) {
         return upload
@@ -1507,6 +1557,12 @@ export async function handleFailToyhouseImportItem(c: CharacterRouteContext): Pr
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive import failure paths. */
 export async function handleCompleteToyhouseImportItem(c: CharacterRouteContext): Promise<Response> {
+    const legacyResponse = await fallbackToLegacyBackendForImageProcessing(c)
+
+    if (legacyResponse) {
+        return legacyResponse
+    }
+
     const currentUser = await c.getCurrentUser()
 
     if (!currentUser) {
@@ -1519,13 +1575,24 @@ export async function handleCompleteToyhouseImportItem(c: CharacterRouteContext)
         return jsonResponse(ErrorResponseSchema, {error: itemId.error}, 400)
     }
 
+    const fallbackRequest = c.env.HONO ? (c.request.clone() as typeof c.request) : c.request
     const complete = await parseChunkedMediaCompleteBody(c)
 
     if ('error' in complete) {
         return jsonResponse(ErrorResponseSchema, {error: complete.error}, complete.status)
     }
 
-    const item = await getToyhouseImportItem(c.env.DB, currentUser.id, itemId.value)
+    return await finishToyhouseImportItemCompletion(c, currentUser, itemId.value, complete, fallbackRequest)
+}
+
+async function finishToyhouseImportItemCompletion(
+    c: CharacterRouteContext,
+    currentUser: CurrentUser,
+    itemId: string,
+    complete: ParsedChunkedMediaComplete,
+    fallbackRequest: Request,
+): Promise<Response> {
+    const item = await getToyhouseImportItem(c.env.DB, currentUser.id, itemId)
 
     if (!item) {
         return jsonResponse(ErrorResponseSchema, {error: 'Import item not found'}, 404)
@@ -1567,12 +1634,17 @@ export async function handleCompleteToyhouseImportItem(c: CharacterRouteContext)
         )
     }
 
+    const admissions = await acquireMediaVariantAdmissions(c, [item.rating], fallbackRequest)
+    if (admissions instanceof Response) {
+        return admissions
+    }
+
     const completedKeys: string[] = []
     const referenceId = crypto.randomUUID()
     let media: CharacterMediaRecord
 
     try {
-        media = await completeToyhouseImportItem(c.env, currentUser.id, item, mediaId.value, upload, completedKeys)
+        media = await completeToyhouseImportItem(c.env, currentUser.id, item, mediaId.value, upload, completedKeys, admissions)
     } catch (error) {
         await deleteR2Objects(c.env.MEDIA_BUCKET, completedKeys)
         const failure = mediaCompletionFailure(error, referenceId)
@@ -1589,6 +1661,12 @@ export async function handleCompleteToyhouseImportItem(c: CharacterRouteContext)
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive upload failure paths. */
 export async function handleCompleteGalleryChunkedUpload(c: CharacterRouteContext): Promise<Response> {
+    const legacyResponse = await fallbackToLegacyBackendForImageProcessing(c)
+
+    if (legacyResponse) {
+        return legacyResponse
+    }
+
     const owned = await requireOwnedCharacter(c)
 
     if (owned instanceof Response) {
@@ -1597,6 +1675,7 @@ export async function handleCompleteGalleryChunkedUpload(c: CharacterRouteContex
 
     const {currentUser, character} = owned
 
+    const fallbackRequest = c.env.HONO ? (c.request.clone() as typeof c.request) : c.request
     const complete = await parseChunkedMediaCompleteBody(c)
 
     if ('error' in complete) {
@@ -1627,6 +1706,14 @@ export async function handleCompleteGalleryChunkedUpload(c: CharacterRouteContex
         return await completeQueuedGalleryUpload(c, currentUser, character.id, mediaId.value, complete)
     }
 
+    const ratings: MediaRating[] = []
+    if (sfwUpload) ratings.push('sfw')
+    if (nsfwUpload) ratings.push('nsfw')
+    const admissions = await acquireMediaVariantAdmissions(c, ratings, fallbackRequest)
+    if (admissions instanceof Response) {
+        return admissions
+    }
+
     const completedKeys: string[] = []
     const referenceId = crypto.randomUUID()
     let media: CharacterMediaRecord
@@ -1636,6 +1723,7 @@ export async function handleCompleteGalleryChunkedUpload(c: CharacterRouteContex
             sfw: sfwUpload,
             nsfw: nsfwUpload,
             completedKeys,
+            admissions,
         })
     } catch (error) {
         await deleteR2Objects(c.env.MEDIA_BUCKET, completedKeys)
@@ -1683,6 +1771,7 @@ async function uploadHeightChartImage(
     userId: string,
     characterId: string,
     file: File,
+    admissionToken?: string,
 ): Promise<{image: CompletedGalleryUpload; objectKey: string} | {error: string; status: 400}> {
     const source = await validateGalleryImage(file, 'Height chart image')
 
@@ -1704,6 +1793,7 @@ async function uploadHeightChartImage(
                 displayHeight: source.displayHeight,
             },
             imageKey,
+            {priority: 'interactive', admissionToken},
         )
     } catch (error) {
         if (error instanceof PreviewValidationError) {
@@ -1740,6 +1830,7 @@ async function resolveHeightChartImageUpload(
     form: FormData,
     userId: string,
     characterId: string,
+    admissionToken?: string,
 ): Promise<{image: CompletedGalleryUpload; objectKey: string} | {error: string; status: 400} | null | Response> {
     const imageFileValue = form.get('heightChartImage')
     const imageFile = imageFileValue instanceof File && imageFileValue.size > 0 ? imageFileValue : null
@@ -1754,11 +1845,11 @@ async function resolveHeightChartImageUpload(
             return jsonResponse(ErrorResponseSchema, {error: 'Provide a height chart image or a staged upload, not both'}, 400)
         }
 
-        return completeStagedHeightChartImage(c.env, userId, characterId, stagedUpload)
+        return completeStagedHeightChartImage(c.env, userId, characterId, stagedUpload, admissionToken)
     }
 
     if (imageFile) {
-        return uploadHeightChartImage(c.env, userId, characterId, imageFile)
+        return uploadHeightChartImage(c.env, userId, characterId, imageFile, admissionToken)
     }
 
     return null
@@ -1799,6 +1890,7 @@ async function completeStagedHeightChartImage(
     userId: string,
     characterId: string,
     upload: CompletedChunkedUpload,
+    admissionToken?: string,
 ): Promise<{image: CompletedGalleryUpload; objectKey: string} | {error: string; status: 400}> {
     const stagingKey = galleryUploadObjectKey(
         characterHeightChartImageObjectKey(userId, characterId, upload.imageKey, upload.contentType),
@@ -1864,6 +1956,7 @@ async function completeStagedHeightChartImage(
                     displayHeight: metadata.displayHeight,
                 },
                 imageKey,
+                {priority: 'interactive', admissionToken},
             )
         } catch (error) {
             if (error instanceof PreviewValidationError) {
@@ -1972,6 +2065,12 @@ export async function handleInitGalleryReplacementChunkedUpload(c: CharacterRout
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive replacement failure paths. */
 export async function handleCompleteGalleryReplacementChunkedUpload(c: CharacterRouteContext): Promise<Response> {
+    const legacyResponse = await fallbackToLegacyBackendForImageProcessing(c)
+
+    if (legacyResponse) {
+        return legacyResponse
+    }
+
     const owned = await requireOwnedCharacterMedia(c)
 
     if (owned instanceof Response) {
@@ -1980,12 +2079,24 @@ export async function handleCompleteGalleryReplacementChunkedUpload(c: Character
 
     const {currentUser, character, media} = owned
 
+    const fallbackRequest = c.env.HONO ? (c.request.clone() as typeof c.request) : c.request
     const complete = await parseChunkedMediaCompleteBody(c)
 
     if ('error' in complete) {
         return jsonResponse(ErrorResponseSchema, {error: complete.error}, complete.status)
     }
 
+    return await finishGalleryReplacementCompletion(c, currentUser, character, media, complete, fallbackRequest)
+}
+
+async function finishGalleryReplacementCompletion(
+    c: CharacterRouteContext,
+    currentUser: CurrentUser,
+    character: CharacterRecord,
+    media: CharacterMediaRecord,
+    complete: ParsedChunkedMediaComplete,
+    fallbackRequest: Request,
+): Promise<Response> {
     const {artists, sfwUpload, nsfwUpload} = complete
     const removeSfw = normalizePermanentConfirmation(complete.body.removeSfw)
     const removeNsfw = normalizePermanentConfirmation(complete.body.removeNsfw)
@@ -1994,6 +2105,14 @@ export async function handleCompleteGalleryReplacementChunkedUpload(c: Character
 
     if (!finalHasSfw && !finalHasNsfw) {
         return jsonResponse(ErrorResponseSchema, {error: 'At least one image must remain on media'}, 400)
+    }
+
+    const ratings: MediaRating[] = []
+    if (sfwUpload) ratings.push('sfw')
+    if (nsfwUpload) ratings.push('nsfw')
+    const admissions = await acquireMediaVariantAdmissions(c, ratings, fallbackRequest)
+    if (admissions instanceof Response) {
+        return admissions
     }
 
     const uploadedKeys: string[] = []
@@ -2022,6 +2141,7 @@ export async function handleCompleteGalleryReplacementChunkedUpload(c: Character
                 'sfw',
                 uploadedKeys,
                 deletedKeys,
+                admissions.sfw,
             )
         }
 
@@ -2036,6 +2156,7 @@ export async function handleCompleteGalleryReplacementChunkedUpload(c: Character
                 'nsfw',
                 uploadedKeys,
                 deletedKeys,
+                admissions.nsfw,
             )
         }
 
@@ -2650,7 +2771,10 @@ function parseChunkedUploadPair(
     return {sfwUpload, nsfwUpload}
 }
 
-async function parseChunkedMediaCompleteBody(c: CharacterRouteContext): Promise<
+async function parseChunkedMediaCompleteBody(
+    c: CharacterRouteContext,
+    request: Request = c.request,
+): Promise<
     | ParsedChunkedMediaComplete
     | {
           error: string
@@ -2660,7 +2784,7 @@ async function parseChunkedMediaCompleteBody(c: CharacterRouteContext): Promise<
     let body: ChunkedMediaCompleteRequest
 
     try {
-        const result = await readJsonUpTo<ChunkedMediaCompleteRequest>(c.request, STANDARD_JSON_REQUEST_MAX_BYTES)
+        const result = await readJsonUpTo<ChunkedMediaCompleteRequest>(request, STANDARD_JSON_REQUEST_MAX_BYTES)
 
         if (result.tooLarge) {
             return {error: 'Request body is too large', status: 413}
@@ -3039,6 +3163,7 @@ async function completeMediaVariant(
     staged = false,
 ): Promise<CompletedMediaVariant> {
     const containerIndex = mediaPreviewContainerIndex(`${context.userId}:${context.characterId}:${context.mediaId}:${rating}`)
+    const admission = context.admissions?.[rating]
     const publishedObjectKey = characterMediaImageObjectKey(
         context.userId,
         context.characterId,
@@ -3100,6 +3225,7 @@ async function completeMediaVariant(
         rating,
         context.completedKeys,
         containerIndex,
+        admission?.preview,
     )
     const nsfwBlurImageKey =
         rating === 'nsfw'
@@ -3112,6 +3238,7 @@ async function completeMediaVariant(
                   preview.preview,
                   context.completedKeys,
                   containerIndex,
+                  admission?.blur,
               )
             : null
 
@@ -3192,9 +3319,17 @@ async function createAndPersistCharacterMedia(
         sfw: CompletedChunkedUpload | null
         nsfw: CompletedChunkedUpload | null
         completedKeys: string[]
+        admissions?: Partial<Record<MediaRating, MediaVariantAdmission>>
     },
 ): Promise<CharacterMediaRecord> {
-    const context = {env, userId, characterId, mediaId, completedKeys: input.completedKeys}
+    const context = {
+        env,
+        userId,
+        characterId,
+        mediaId,
+        completedKeys: input.completedKeys,
+        admissions: input.admissions,
+    }
     const variants: CompletedMediaVariant[] = []
 
     if (input.sfw) {
@@ -3226,11 +3361,12 @@ async function completeToyhouseImportItem(
     mediaId: string,
     upload: CompletedChunkedUpload,
     completedKeys: string[],
+    admissions?: Partial<Record<MediaRating, MediaVariantAdmission>>,
 ): Promise<CharacterMediaRecord> {
     const now = toSqlTimestamp(new Date())
     await markToyhouseImportItemUploading(env.DB, userId, item.id, now)
     const variant = await completeMediaVariant(
-        {env, userId, characterId: item.character_id, mediaId, completedKeys},
+        {env, userId, characterId: item.character_id, mediaId, completedKeys, admissions},
         upload,
         item.rating,
         'Toyhou.se image',
@@ -3368,6 +3504,7 @@ async function replaceMediaVariantWithChunkedUpload(
     rating: MediaRating,
     uploadedKeys: string[],
     deletedKeys: string[],
+    admission?: MediaVariantAdmission,
 ): Promise<void> {
     queueExistingMediaVariantDelete(userId, characterId, media, rating, deletedKeys)
     const label = rating === 'sfw' ? 'SFW image' : 'NSFW image'
@@ -3378,6 +3515,7 @@ async function replaceMediaVariantWithChunkedUpload(
             characterId,
             mediaId: media.id,
             completedKeys: uploadedKeys,
+            admissions: admission ? {[rating]: admission} : undefined,
         },
         upload,
         rating,
@@ -3429,8 +3567,19 @@ async function generateAndPutMediaPreviewImage(
     rating: MediaRating,
     uploadedKeys: string[],
     containerIndex: number,
+    admissionToken?: string,
 ): Promise<CompletedGalleryPreview & {preview: ParsedPreviewImage}> {
-    const preview = await generateMediaPreviewImage(env, mediaPublicBaseUrl, userId, characterId, mediaId, image, rating, containerIndex)
+    const preview = await generateMediaPreviewImage(
+        env,
+        mediaPublicBaseUrl,
+        userId,
+        characterId,
+        mediaId,
+        image,
+        rating,
+        containerIndex,
+        admissionToken,
+    )
     const stored = await putMediaPreviewImage(bucket, userId, characterId, mediaId, preview, rating, uploadedKeys)
 
     return {
@@ -3448,9 +3597,10 @@ async function generateMediaPreviewImage(
     image: CompletedGalleryUpload,
     rating: MediaRating,
     containerIndex: number,
+    admissionToken?: string,
 ): Promise<ParsedPreviewImage> {
     const sourceUrl = characterMediaImageUrl(mediaPublicBaseUrl, userId, characterId, mediaId, image.imageKey, rating, image.contentType)
-    return await generateMediaPreviewWithContainer(env, sourceUrl, image, {containerIndex})
+    return await generateMediaPreviewWithContainer(env, sourceUrl, image, {containerIndex, admissionToken})
 }
 
 /* istanbul ignore next -- blur generation is route-tested; remaining branch is a defensive content-type fallback. */
@@ -3463,10 +3613,11 @@ async function putNsfwBlurImage(
     preview: ParsedPreviewImage,
     uploadedKeys: string[],
     containerIndex: number,
+    admissionToken?: string,
 ): Promise<string> {
     const imageKey = crypto.randomUUID()
     const objectKey = characterMediaNsfwBlurImageObjectKey(userId, characterId, mediaId, imageKey, GALLERY_NSFW_BLUR_CONTENT_TYPE)
-    const blur = await generateNsfwBlurImage(env, preview, {containerIndex})
+    const blur = await generateNsfwBlurImage(env, preview, {containerIndex, admissionToken})
 
     await bucket.put(objectKey, blur.bytes, {
         httpMetadata: {

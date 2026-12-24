@@ -663,6 +663,11 @@ jobs:
                 namespace_id: `6${process.env.PR_NUMBER}07`,
                 simple: { limit: 120, period: 60 },
               },
+              {
+                name: 'IMAGE_PROCESSING_ADMISSION_RATE_LIMITER',
+                namespace_id: `6${process.env.PR_NUMBER}08`,
+                simple: { limit: 4, period: 60 },
+              },
             ],
             r2_buckets: [
               {

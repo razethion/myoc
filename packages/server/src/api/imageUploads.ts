@@ -7,8 +7,6 @@ import {
     createSquareImageUploadJob,
     getImageUploadBatchStatus,
     getImageUploadStatus,
-    hasUnreportedImageTaskFailures,
-    IMAGE_UPLOAD_FAILURE_REPORT_PENDING_ERROR,
     ImageUploadConflictError,
     ImageUploadKindSchema,
     ImageUploadQuotaError,
@@ -127,7 +125,7 @@ export async function handleRetryImageUpload(c: ApiContext): Promise<Response> {
 
     const backend = c.env.HONO
 
-    if (backend && (await hasUnreportedImageTaskFailures(c.env.DB, c.param('jobId')))) {
+    if (backend) {
         return await delegateRetryToBackend(c, backend, currentUser.csrfToken)
     }
 
@@ -152,10 +150,6 @@ export async function handleRetryImageUpload(c: ApiContext): Promise<Response> {
 
         return jsonResponse(ImageUploadResponseSchema, {job, statusUrl: c.url.pathname.replace(/\/retry$/, '')}, 202)
     } catch (error) {
-        if (backend && error instanceof ImageUploadConflictError && error.message === IMAGE_UPLOAD_FAILURE_REPORT_PENDING_ERROR) {
-            return await delegateRetryToBackend(c, backend, currentUser.csrfToken)
-        }
-
         const mapped = imageUploadErrorResponse(c, error)
 
         if (mapped) {
@@ -174,10 +168,17 @@ async function delegateRetryToBackend(c: ApiContext, backend: Fetcher, csrfToken
     headers.delete('transfer-encoding')
     headers.set('x-csrf-token', csrfToken)
 
-    return await backend.fetch(retryUrl.toString(), {
-        headers,
-        method: 'POST',
-    })
+    try {
+        return await backend.fetch(retryUrl.toString(), {
+            headers,
+            method: 'POST',
+        })
+    } catch (error) {
+        console.error('Image upload retry backend delegation failed', {
+            error: error instanceof Error ? error.message : String(error),
+        })
+        return jsonError('Image upload retry service is unavailable', 503)
+    }
 }
 
 export async function handleCancelImageUpload(c: ApiContext): Promise<Response> {

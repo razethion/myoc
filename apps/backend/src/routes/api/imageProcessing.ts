@@ -1,11 +1,15 @@
-import {Hono} from 'hono'
-import {checkInternalRateLimit, isInternalServiceRequest} from '../../lib/http/internalService'
+import {type Context, Hono} from 'hono'
+import {createImageAdmissionToken, verifyImageAdmissionToken} from '../../lib/http/imageAdmission'
+import {checkInternalRateLimit, checkRateLimit, isInternalServiceRequest} from '../../lib/http/internalService'
 import {jsonResponse} from '../../lib/http/jsonResponse'
-import {ErrorResponseSchema, OkResponseSchema} from '../../lib/http/responseSchemas'
+import {readJsonUpTo} from '../../lib/http/requestBody'
+import {ErrorResponseSchema, ImageAdmissionResponseSchema, OkResponseSchema} from '../../lib/http/responseSchemas'
 import {WEB_IMAGE_PROCESSING_CONTAINER_COUNT} from '../../lib/media/previewGeneration'
 import type {Bindings} from '../../types/bindings'
 
 const ALLOWED_IMAGE_OPERATIONS = new Set(['preview', 'blur', 'square', 'height-chart'])
+const ADMISSION_JSON_MAX_BYTES = 1024
+const ADMISSION_RATE_LIMIT_KEY = 'image-processing-proxy'
 
 export const imageProcessingRoutes = new Hono<{Bindings: Bindings}>()
 
@@ -17,12 +21,19 @@ imageProcessingRoutes.get('/', (c) => {
     return jsonResponse(c, OkResponseSchema, {ok: true})
 })
 
-imageProcessingRoutes.post('/:containerIndex/images/:operation', async (c) => {
+imageProcessingRoutes.post('/admit', async (c) => {
     if (!isInternalServiceRequest(c.req.raw)) {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Not found'}, 404)
     }
 
-    const rateLimit = await checkInternalRateLimit(c.env, 'image-processing-proxy')
+    const body = await readJsonUpTo<{operation?: unknown}>(c.req.raw, ADMISSION_JSON_MAX_BYTES).catch(() => null)
+    const operation = body && !body.tooLarge && typeof body.value === 'object' && body.value !== null ? body.value.operation : null
+
+    if (typeof operation !== 'string' || !ALLOWED_IMAGE_OPERATIONS.has(operation)) {
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Invalid image processing request'}, 400)
+    }
+
+    const rateLimit = await checkRateLimit(c.env.IMAGE_PROCESSING_INTERNAL_RATE_LIMITER, ADMISSION_RATE_LIMIT_KEY)
 
     if (rateLimit === 'unavailable') {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service is unavailable'}, 503)
@@ -31,6 +42,26 @@ imageProcessingRoutes.post('/:containerIndex/images/:operation', async (c) => {
     if (rateLimit === 'limited') {
         c.header('Retry-After', '60')
         return jsonResponse(c, ErrorResponseSchema, {error: 'Too many image processing requests'}, 429)
+    }
+
+    const token = c.env.PREVIEW_PROCESSOR_TOKEN
+    if (!token) {
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service is unavailable'}, 503)
+    }
+
+    let admissionToken: string
+    try {
+        admissionToken = await createImageAdmissionToken(token, operation)
+    } catch {
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service is unavailable'}, 503)
+    }
+
+    return jsonResponse(c, ImageAdmissionResponseSchema, {token: admissionToken})
+})
+
+imageProcessingRoutes.post('/:containerIndex/images/:operation', async (c) => {
+    if (!isInternalServiceRequest(c.req.raw)) {
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Not found'}, 404)
     }
 
     const containerIndex = Number(c.req.param('containerIndex'))
@@ -45,11 +76,16 @@ imageProcessingRoutes.post('/:containerIndex/images/:operation', async (c) => {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Invalid image processing request'}, 400)
     }
 
-    const containerNamespace = c.env.MYOC_DOCKER_SHARP_CONTAINER
     const token = c.env.PREVIEW_PROCESSOR_TOKEN
+    const containerNamespace = c.env.MYOC_DOCKER_SHARP_CONTAINER
 
     if (!containerNamespace || !token) {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service is unavailable'}, 503)
+    }
+
+    const limitResponse = await checkProxyRequestAdmission(c, token, operation)
+    if (limitResponse) {
+        return limitResponse
     }
 
     const container = containerNamespace.get(containerNamespace.idFromName(`myoc-docker-sharp-${containerIndex}`))
@@ -86,3 +122,36 @@ imageProcessingRoutes.post('/:containerIndex/images/:operation', async (c) => {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service failed'}, 502)
     }
 })
+
+async function checkProxyRequestAdmission(c: Context<{Bindings: Bindings}>, token: string, operation: string): Promise<Response | null> {
+    const admissionToken = c.req.header('x-image-admission')
+
+    if (admissionToken) {
+        const admission = await verifyImageAdmissionToken(token, admissionToken, operation)
+
+        if (admission) {
+            const admissionLimit = await checkRateLimit(c.env.IMAGE_PROCESSING_ADMISSION_RATE_LIMITER, `admission:${admission.nonce}`)
+
+            if (admissionLimit === 'unavailable') {
+                return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service is unavailable'}, 503)
+            }
+
+            if (admissionLimit === 'ok') {
+                return null
+            }
+        }
+    }
+
+    const rateLimit = await checkInternalRateLimit(c.env, ADMISSION_RATE_LIMIT_KEY)
+
+    if (rateLimit === 'unavailable') {
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service is unavailable'}, 503)
+    }
+
+    if (rateLimit === 'limited') {
+        c.header('Retry-After', '60')
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Too many image processing requests'}, 429)
+    }
+
+    return null
+}

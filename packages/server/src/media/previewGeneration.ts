@@ -31,7 +31,7 @@ function assertPreviewContainerConfigured(env: PreviewGeneratorEnv, message = 'P
     }
 }
 
-function previewContainerClient(env: PreviewGeneratorEnv, containerIndex: number): PreviewContainerClient {
+function previewContainerClient(env: PreviewGeneratorEnv, containerIndex: number, admissionToken?: string): PreviewContainerClient {
     const backend = env.HONO
 
     if (backend) {
@@ -41,6 +41,9 @@ function previewContainerClient(env: PreviewGeneratorEnv, containerIndex: number
                 const path = requestUrl.pathname + requestUrl.search
                 const headers = new Headers(init.headers)
                 headers.delete('authorization')
+                if (admissionToken) {
+                    headers.set('x-image-admission', admissionToken)
+                }
                 const proxiedInit: RequestInit & {duplex?: 'half'} = {...init, headers, method: init.method ?? 'POST'}
 
                 if (init.body instanceof ReadableStream) {
@@ -110,6 +113,7 @@ export type PreviewContainerRequestOptions = {
     maxAttempts?: number
     priority?: 'background' | 'interactive'
     sourceContentType?: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/avif'
+    admissionToken?: string
 }
 
 export async function generateMediaPreviewWithContainer(
@@ -374,6 +378,7 @@ async function withPreviewContainerRetry<T>(
     const containerCount = env.HONO ? WEB_IMAGE_PROCESSING_CONTAINER_COUNT : MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT
     const maxAttempts = options.maxAttempts ?? GALLERY_PREVIEW_CONTAINER_MAX_ATTEMPTS
     const firstContainerIndex = options.containerIndex ?? mediaPreviewContainerIndex(routingKey)
+    // Web admission tokens permit one attempt per Web-processing container slot.
     const containerIndices = Array.from({length: Math.max(containerCount, maxAttempts)}, (_, offset) =>
         normalizeContainerIndex(firstContainerIndex + offset, containerCount),
     )
@@ -381,7 +386,7 @@ async function withPreviewContainerRetry<T>(
     let lastError: unknown = new Error('No preview container was selected.')
 
     for (const containerIndex of containerIndices) {
-        const container = previewContainerClient(env, containerIndex)
+        const container = previewContainerClient(env, containerIndex, options.admissionToken)
         const result = await requestPreviewContainer(container, request)
 
         if (result.status === 'success') {

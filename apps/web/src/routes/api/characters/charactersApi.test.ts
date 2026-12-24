@@ -42,6 +42,10 @@ function createBackendService(options: {previewWidth?: number; previewHeight?: n
                 return Response.json({ok: true})
             }
 
+            if (url.pathname === '/api/internal/image-processing/admit') {
+                return Response.json({token: 'admission-token'})
+            }
+
             if (url.pathname.startsWith('/api/internal/image-queue/')) {
                 return Response.json({ok: true}, {status: 202})
             }
@@ -250,6 +254,7 @@ describe('SvelteKit character API routes', () => {
         expect(imageRequests).toHaveLength(1)
         expect(imageRequests[0]?.url).toMatch(/^https:\/\/myoc-backend\/api\/internal\/image-processing\/[0-3]\/images\/height-chart$/)
         expect(new Headers(imageRequests[0]?.init?.headers).get('authorization')).toBeNull()
+        expect(new Headers(imageRequests[0]?.init?.headers).get('x-image-admission')).toBe('admission-token')
         expect(imageRequests[0]?.init?.body).toBeInstanceOf(ReadableStream)
         expect(imageRequests[0]?.init).toMatchObject({duplex: 'half'})
         expect(vi.mocked(mediaBucket.put)).toHaveBeenCalledWith(
@@ -315,6 +320,143 @@ describe('SvelteKit character API routes', () => {
 
         expect(response.status).toBe(200)
         expect(fallbackFetch).toHaveBeenCalledTimes(2)
+    })
+
+    it('falls back to the previous backend height-chart handler before consuming uploads when admission is unavailable', async () => {
+        const csrfToken = await seedOwner()
+        await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
+        const form = new FormData()
+        form.set('heightChartJson', JSON.stringify({version: 1}))
+        form.set(
+            'heightChartImageUpload',
+            JSON.stringify({uploadId: 'upload-1', imageKey: 'image-key', contentType: 'image/png', parts: []}),
+        )
+        const fallbackFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(String(input))
+            if (url.pathname === '/api/internal/image-processing') {
+                return Response.json({ok: true})
+            }
+            if (url.pathname === '/api/internal/image-processing/admit') {
+                return Response.json({error: 'Too many image processing requests'}, {status: 429})
+            }
+            expect(url.pathname).toBe('/api/characters/char-1/height-chart')
+            expect(init?.method).toBe('PUT')
+            const headers = new Headers(init?.headers)
+            expect(headers.get('cookie')).toBe(`myoc_session=${sessionToken}`)
+            expect(headers.get('x-csrf-token')).toBe(csrfToken)
+            const forwardedForm = await new Response(init?.body as BodyInit, {headers}).formData()
+            expect(forwardedForm.get('heightChartImageUpload')).toContain('upload-1')
+            return Response.json({heightChart: {version: 1}}, {status: 200})
+        })
+
+        const response = await call(
+            (await import('./[id]/height-chart/+server')).PUT,
+            {
+                method: 'PUT',
+                path: '/api/characters/char-1/height-chart',
+                params: {id: 'char-1'},
+                body: form,
+                sessionToken,
+                csrfToken,
+            },
+            {HONO: {fetch: fallbackFetch}},
+        )
+
+        expect(response.status).toBe(200)
+        expect(fallbackFetch).toHaveBeenCalledTimes(3)
+    })
+
+    it('falls back to the previous backend gallery replacement handler before consuming uploads', async () => {
+        const csrfToken = await seedOwner()
+        const payload = JSON.stringify({
+            sfwArtist: '',
+            nsfwArtist: '',
+            removal: false,
+            sfwUpload: {
+                uploadId: 'upload-1',
+                imageKey: 'image-key',
+                contentType: 'image/png',
+                parts: [{partNumber: 1, etag: 'etag-1'}],
+            },
+        })
+        const fallbackFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(String(input))
+            if (url.pathname === '/api/internal/image-processing') {
+                return new Response(null, {status: 404})
+            }
+            expect(url.pathname).toBe('/api/characters/char-1/media/media-1/chunked/complete')
+            expect(init?.method).toBe('POST')
+            const headers = new Headers(init?.headers)
+            expect(headers.get('x-csrf-token')).toBe(csrfToken)
+            await expect(new Response(init?.body as BodyInit).text()).resolves.toBe(payload)
+            return Response.json({media: {id: 'media-1'}}, {status: 200})
+        })
+
+        const response = await call(
+            (await import('./[id]/media/[mediaId]/chunked/complete/+server')).POST,
+            {
+                method: 'POST',
+                path: '/api/characters/char-1/media/media-1/chunked/complete',
+                params: {id: 'char-1', mediaId: 'media-1'},
+                body: payload,
+                headers: {'content-type': 'application/json'},
+                sessionToken,
+                csrfToken,
+            },
+            {HONO: {fetch: fallbackFetch}},
+        )
+
+        expect(response.status).toBe(200)
+        expect(fallbackFetch).toHaveBeenCalledTimes(2)
+    })
+
+    it('falls back to the previous backend gallery replacement handler when conversion admission is unavailable', async () => {
+        const csrfToken = await seedOwner()
+        await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
+        await seedMedia({id: 'media-1', userId: 'owner', characterId: 'char-1', sfwImageKey: 'sfw'})
+        const payload = JSON.stringify({
+            sfwArtist: '',
+            nsfwArtist: '',
+            sfwUpload: {
+                uploadId: 'upload-1',
+                imageKey: 'image-key',
+                contentType: 'image/png',
+                parts: [{partNumber: 1, etag: 'etag-1'}],
+            },
+        })
+        const fallbackFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(String(input))
+            if (url.pathname === '/api/internal/image-processing') {
+                return Response.json({ok: true})
+            }
+            if (url.pathname === '/api/internal/image-processing/admit') {
+                return Response.json({error: 'Too many image processing requests'}, {status: 429})
+            }
+            expect(url.pathname).toBe('/api/characters/char-1/media/media-1/chunked/complete')
+            expect(init?.method).toBe('POST')
+            const headers = new Headers(init?.headers)
+            expect(headers.get('cookie')).toBe(`myoc_session=${sessionToken}`)
+            expect(headers.get('x-csrf-token')).toBe(csrfToken)
+            await expect(new Response(init?.body as BodyInit).text()).resolves.toBe(payload)
+            return Response.json({media: {id: 'media-1'}}, {status: 200})
+        })
+
+        const response = await call(
+            (await import('./[id]/media/[mediaId]/chunked/complete/+server')).POST,
+            {
+                method: 'POST',
+                path: '/api/characters/char-1/media/media-1/chunked/complete',
+                params: {id: 'char-1', mediaId: 'media-1'},
+                body: payload,
+                headers: {'content-type': 'application/json'},
+                sessionToken,
+                csrfToken,
+            },
+            {HONO: {fetch: fallbackFetch}},
+        )
+
+        expect(response.status).toBe(200)
+        expect(fallbackFetch).toHaveBeenCalledTimes(3)
     })
 
     it('falls back to the previous backend folder handler when internal image processing is unavailable', async () => {
@@ -669,19 +811,19 @@ describe('SvelteKit character API routes', () => {
         await expect(retried.json()).resolves.toMatchObject({job: {id: createdBody.job.id, state: 'waiting'}})
     })
 
-    it('delegates retry to the backend when an unreported failure appears during the local retry', async () => {
+    it('delegates retries to the backend before charging the Web upload rate limiter', async () => {
         const csrfToken = await seedOwner()
         await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
         const form = new FormData()
         form.set('kind', 'character-profile')
         form.set('targetId', 'char-1')
-        form.set('batchId', 'batch-race')
+        form.set('batchId', 'batch-delegate')
         form.set('source', createPngFile(512, 512))
         const created = await call(createImageUpload, {
             method: 'POST',
             path: '/api/image-uploads',
             body: form,
-            headers: {'idempotency-key': 'upload-key-race'},
+            headers: {'idempotency-key': 'upload-key-delegate'},
             sessionToken,
             csrfToken,
         })
@@ -693,37 +835,9 @@ describe('SvelteKit character API routes', () => {
             )
             .bind(createdBody.job.id)
             .run()
-        await db
-            .prepare(
-                `UPDATE image_processing_tasks
-                 SET state = 'failed', failure_event_id = run_id, error_code = 'processor_failed',
-                     error_message = 'Failed', failure_reported_at = NULL
-                 WHERE job_id = ?`,
-            )
-            .bind(createdBody.job.id)
-            .run()
 
-        let skipFirstPendingCheck = true
-        const raceDb = {
-            prepare(sql: string) {
-                if (
-                    skipFirstPendingCheck &&
-                    sql.includes('FROM image_processing_tasks') &&
-                    sql.includes('failure_reported_at IS NULL') &&
-                    sql.includes('LIMIT 1')
-                ) {
-                    skipFirstPendingCheck = false
-                    return {
-                        bind: () => ({
-                            first: async () => null,
-                        }),
-                    }
-                }
-                return db.prepare(sql)
-            },
-            batch: db.batch.bind(db),
-        } as unknown as D1Database
-
+        const networkLimiter = {limit: vi.fn(async () => ({success: false}))}
+        const accountLimiter = {limit: vi.fn(async () => ({success: false}))}
         const backendFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
             expect(String(input)).toBe(`https://example.test/api/image-uploads/${createdBody.job.id}/retry`)
             expect(init?.method).toBe('POST')
@@ -738,16 +852,71 @@ describe('SvelteKit character API routes', () => {
                 method: 'POST',
                 path: `/api/image-uploads/${createdBody.job.id}/retry`,
                 params: {jobId: createdBody.job.id},
-                headers: {'idempotency-key': 'retry-race-key'},
+                headers: {'idempotency-key': 'retry-delegate-key'},
                 sessionToken,
                 csrfToken,
             },
-            {DB: raceDb, HONO: {fetch: backendFetch}, IMAGE_PROCESSING_DLQ: undefined},
+            {
+                HONO: {fetch: backendFetch},
+                IMAGE_UPLOAD_NETWORK_RATE_LIMITER: networkLimiter,
+                IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER: accountLimiter,
+            },
         )
 
         expect(retried.status).toBe(202)
         expect(backendFetch).toHaveBeenCalledOnce()
-        expect(skipFirstPendingCheck).toBe(false)
+        expect(networkLimiter.limit).not.toHaveBeenCalled()
+        expect(accountLimiter.limit).not.toHaveBeenCalled()
+    })
+
+    it('retries a failed image upload locally when no backend binding is available', async () => {
+        const csrfToken = await seedOwner()
+        await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
+        const form = new FormData()
+        form.set('kind', 'character-profile')
+        form.set('targetId', 'char-1')
+        form.set('batchId', 'batch-local')
+        form.set('source', createPngFile(512, 512))
+        const created = await call(createImageUpload, {
+            method: 'POST',
+            path: '/api/image-uploads',
+            body: form,
+            headers: {'idempotency-key': 'upload-key-local'},
+            sessionToken,
+            csrfToken,
+        })
+        expect(created.status).toBe(202)
+        const createdBody = (await created.json()) as {job: {id: string}}
+        await db
+            .prepare(
+                "UPDATE image_upload_jobs SET state = 'failed', error_code = 'processor_failed', error_message = 'Failed' WHERE id = ?",
+            )
+            .bind(createdBody.job.id)
+            .run()
+        await db
+            .prepare(
+                `UPDATE image_processing_tasks
+                 SET state = 'failed', failure_event_id = run_id, failure_reported_at = CURRENT_TIMESTAMP
+                 WHERE job_id = ?`,
+            )
+            .bind(createdBody.job.id)
+            .run()
+
+        const retried = await call(
+            retryImageUpload,
+            {
+                method: 'POST',
+                path: `/api/image-uploads/${createdBody.job.id}/retry`,
+                params: {jobId: createdBody.job.id},
+                headers: {'idempotency-key': 'retry-local-key'},
+                sessionToken,
+                csrfToken,
+            },
+            {HONO: undefined, IMAGE_PROCESSING_DLQ: undefined},
+        )
+
+        expect(retried.status).toBe(202)
+        await expect(retried.json()).resolves.toMatchObject({job: {id: createdBody.job.id, state: 'waiting'}})
     })
 
     it('protects image upload jobs from other users', async () => {

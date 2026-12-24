@@ -158,7 +158,7 @@ type CreateGalleryJobInput = {
 
 export class ImageUploadConflictError extends Error {}
 
-export const IMAGE_UPLOAD_FAILURE_REPORT_PENDING_ERROR = 'The image upload failure report is pending. Try again later.'
+const IMAGE_UPLOAD_FAILURE_REPORT_PENDING_ERROR = 'The image upload failure report is pending. Try again later.'
 export class ImageUploadValidationError extends Error {}
 export class ImageUploadQuotaError extends Error {}
 

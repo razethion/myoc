@@ -19,6 +19,12 @@ export const OkResponseSchema = z
     })
     .strict()
 
+export const ImageAdmissionResponseSchema = z
+    .object({
+        token: z.string().min(1),
+    })
+    .strict()
+
 export const StepUpRequiredResponseSchema = z
     .object({
         error: z.string(),

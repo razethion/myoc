@@ -14,6 +14,7 @@ function createContainer(response: () => Response = () => new Response('processe
 function createEnv(overrides: Partial<Bindings> = {}): Bindings {
     return {
         IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(),
+        IMAGE_PROCESSING_ADMISSION_RATE_LIMITER: createMockRateLimit(),
         MYOC_DOCKER_SHARP_CONTAINER: createContainer().namespace,
         PREVIEW_PROCESSOR_TOKEN: 'internal-token',
         ...overrides,
@@ -81,6 +82,111 @@ describe('internal image processing API', () => {
 
         expect(response.status).toBe(400)
         expect(container.fetch).not.toHaveBeenCalled()
+    })
+
+    it('issues signed single-operation admission tokens before upload completion', async () => {
+        const container = createContainer()
+        const env = createEnv({MYOC_DOCKER_SHARP_CONTAINER: container.namespace})
+
+        const external = await apiRoutes.request(
+            'https://example.com/internal/image-processing/admit',
+            {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({operation: 'height-chart'})},
+            env,
+        )
+        expect(external.status).toBe(404)
+
+        const invalid = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/admit',
+            {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({operation: 'gallery'})},
+            env,
+        )
+        expect(invalid.status).toBe(400)
+
+        const issued = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/admit',
+            {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({operation: 'height-chart'})},
+            env,
+        )
+        expect(issued.status).toBe(200)
+        const body = (await issued.json()) as {token: string}
+        expect(body.token).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/)
+
+        const limitedEnv = createEnv({
+            MYOC_DOCKER_SHARP_CONTAINER: container.namespace,
+            IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(false),
+        })
+        const limited = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/admit',
+            {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({operation: 'height-chart'})},
+            limitedEnv,
+        )
+        expect(limited.status).toBe(429)
+        expect(limited.headers.get('retry-after')).toBe('60')
+    })
+
+    it('accepts admitted conversion requests without charging the global proxy budget again', async () => {
+        const container = createContainer()
+        const admitEnv = createEnv({MYOC_DOCKER_SHARP_CONTAINER: container.namespace})
+        const issued = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/admit',
+            {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({operation: 'preview'})},
+            admitEnv,
+        )
+        const {token} = (await issued.json()) as {token: string}
+
+        const conversionEnv = createEnv({
+            MYOC_DOCKER_SHARP_CONTAINER: container.namespace,
+            IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(false),
+        })
+        const admitted = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/3/images/preview',
+            {
+                method: 'POST',
+                headers: {'content-type': 'image/avif', 'x-image-admission': token},
+                body: 'image-bytes',
+            },
+            conversionEnv,
+        )
+        expect(admitted.status).toBe(200)
+        expect(container.fetch).toHaveBeenCalledOnce()
+
+        const wrongOperation = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/3/images/blur',
+            {
+                method: 'POST',
+                headers: {'content-type': 'image/avif', 'x-image-admission': token},
+                body: 'image-bytes',
+            },
+            conversionEnv,
+        )
+        expect(wrongOperation.status).toBe(429)
+
+        const tampered = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/3/images/preview',
+            {
+                method: 'POST',
+                headers: {'content-type': 'image/avif', 'x-image-admission': `${token}x`},
+                body: 'image-bytes',
+            },
+            conversionEnv,
+        )
+        expect(tampered.status).toBe(429)
+
+        const replayLimitedEnv = createEnv({
+            MYOC_DOCKER_SHARP_CONTAINER: container.namespace,
+            IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(false),
+            IMAGE_PROCESSING_ADMISSION_RATE_LIMITER: createMockRateLimit(false),
+        })
+        const replayLimited = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/3/images/preview',
+            {
+                method: 'POST',
+                headers: {'content-type': 'image/avif', 'x-image-admission': token},
+                body: 'image-bytes',
+            },
+            replayLimitedEnv,
+        )
+        expect(replayLimited.status).toBe(429)
     })
 
     it('rate limits Web-originated processing requests and reserves remaining Sharp slots for backend work', async () => {
