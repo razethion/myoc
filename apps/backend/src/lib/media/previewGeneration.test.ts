@@ -478,6 +478,7 @@ describe('generateMediaPreviewWithContainer', () => {
 
         await expect(generation).resolves.toMatchObject({width: 100, height: 80})
         expect(refreshAdmissionToken).toHaveBeenCalledOnce()
+        expect(requests.filter((request) => request.headers.get('x-image-admission') === 'fresh-admission-token')).toHaveLength(1)
         expect(requests.filter((request) => request.url.includes('/overflow/')).map((request) => new URL(request.url).pathname)).toEqual([
             '/api/internal/image-processing/overflow/4/images/preview',
             '/api/internal/image-processing/overflow/5/images/preview',
@@ -520,9 +521,49 @@ describe('generateMediaPreviewWithContainer', () => {
 
         await expectation
         expect(refreshAdmissionToken).toHaveBeenCalledTimes(2)
+        expect(requests.filter((request) => request.headers.get('x-image-admission') === 'fresh-admission-token')).toHaveLength(2)
         expect(requests.filter((request) => request.url.includes('/overflow/')).map((request) => new URL(request.url).pathname)).toEqual([
             '/api/internal/image-processing/overflow/4/images/preview',
             '/api/internal/image-processing/overflow/5/images/preview',
+        ])
+    })
+
+    it('keeps validation errors final during overflow recovery', async () => {
+        const requests: Array<{url: string; headers: Headers}> = []
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+
+                if (url.pathname.includes('/overflow/')) {
+                    return Response.json({error: 'Invalid image overflow admission'}, {status: 403})
+                }
+
+                if (headers.get('x-image-admission') === 'fresh-admission-token') {
+                    return new Response(null, {status: 400})
+                }
+
+                return new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token-old'}})
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        const refreshAdmissionToken = vi.fn(async () => 'fresh-admission-token')
+
+        await expect(
+            generateMediaPreviewWithContainer(
+                env,
+                sourceUrl,
+                {width: 100, height: 80},
+                {admissionToken: 'old-admission-token', refreshAdmissionToken},
+            ),
+        ).rejects.toThrow('Container preview failed with 400')
+
+        expect(refreshAdmissionToken).toHaveBeenCalledOnce()
+        expect(requests.filter((request) => request.url.includes('/overflow/')).map((request) => new URL(request.url).pathname)).toEqual([
+            '/api/internal/image-processing/overflow/4/images/preview',
         ])
     })
 

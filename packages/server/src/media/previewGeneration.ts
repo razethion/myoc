@@ -640,7 +640,7 @@ async function renewOverflowAdmission<T>(
         return {status: 'retry'}
     }
 
-    if (recovered.error instanceof PreviewAdmissionError) {
+    if (recovered.error instanceof PreviewAdmissionError || recovered.error instanceof PreviewValidationError) {
         throw recovered.error
     }
 
@@ -663,29 +663,29 @@ async function recoverOverflowAccess<T>(
         }
     }
 
-    let lastError: unknown = new PreviewAdmissionError('Image processing admission could not be renewed')
+    const containerIndex = buildContainerIndices(env, routingKey, options)[0]
 
-    for (const containerIndex of buildContainerIndices(env, routingKey, options)) {
-        let capturedOverflowToken: string | undefined
-        const container = previewContainerClient(env, containerIndex, refreshedAdmission, undefined, (token) => {
-            capturedOverflowToken = token
-        })
-
-        try {
-            const result = await requestPreviewContainer(container, request)
-            if (result.status === 'success') {
-                return {status: 'success', value: result.value}
-            }
-            if (capturedOverflowToken) {
-                return {status: 'token', token: capturedOverflowToken}
-            }
-            lastError = result.error
-        } catch (error) {
-            return {status: 'failed', error}
-        }
+    if (containerIndex === undefined) {
+        return {status: 'failed', error: new PreviewAdmissionError('Image processing admission could not be renewed')}
     }
 
-    return {status: 'failed', error: lastError}
+    let capturedOverflowToken: string | undefined
+    const container = previewContainerClient(env, containerIndex, refreshedAdmission, undefined, (token) => {
+        capturedOverflowToken = token
+    })
+
+    try {
+        const result = await requestPreviewContainer(container, request)
+        if (result.status === 'success') {
+            return {status: 'success', value: result.value}
+        }
+        if (capturedOverflowToken) {
+            return {status: 'token', token: capturedOverflowToken}
+        }
+        return {status: 'failed', error: result.error}
+    } catch (error) {
+        return {status: 'failed', error}
+    }
 }
 
 async function requestPreviewContainer<T>(

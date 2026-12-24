@@ -25,6 +25,7 @@ function createEnv(overrides: Partial<Bindings> = {}): Bindings {
         MEDIA_PUBLIC_BASE_URL: mediaBaseUrl,
         IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(),
         IMAGE_PROCESSING_ADMISSION_RATE_LIMITER: createMockRateLimit(),
+        IMAGE_PROCESSING_ADMISSION_CALLER_RATE_LIMITER: createMockRateLimit(),
         MYOC_DOCKER_SHARP_CONTAINER: createContainer().namespace,
         PREVIEW_PROCESSOR_TOKEN: 'internal-token',
         ...overrides,
@@ -124,6 +125,28 @@ describe('internal image processing API', () => {
         expect(limited.headers.get('retry-after')).toBe('60')
     })
 
+    it('keeps the aggregate admission limit and isolates the caller budget', async () => {
+        await seedProcessingFixture()
+        const aggregateLimiter = createMockRateLimit()
+        const callerLimiter = createMockRateLimit()
+        const env = createEnv({
+            IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: aggregateLimiter,
+            IMAGE_PROCESSING_ADMISSION_CALLER_RATE_LIMITER: callerLimiter,
+        })
+
+        const issued = await requestAdmission(env, {operation: 'square', subject: 'character:char-1'})
+        expect(issued.status).toBe(200)
+        expect(vi.mocked(aggregateLimiter.limit)).toHaveBeenCalledWith({key: 'image-processing-proxy'})
+        expect(vi.mocked(callerLimiter.limit)).toHaveBeenCalledWith({key: 'image-processing-proxy:caller:owner'})
+
+        const callerLimited = await requestAdmission(
+            createEnv({IMAGE_PROCESSING_ADMISSION_CALLER_RATE_LIMITER: createMockRateLimit(false)}),
+            {operation: 'square', subject: 'character:char-1'},
+        )
+        expect(callerLimited.status).toBe(429)
+        expect(callerLimited.headers.get('retry-after')).toBe('60')
+    })
+
     it('binds preview admission tokens to an owned source URL', async () => {
         await seedProcessingFixture()
         const env = createEnv()
@@ -155,6 +178,16 @@ describe('internal image processing API', () => {
         const characterToken = await admissionToken(env, 'preview', 'character:char-1', previewSourceUrl)
         const mediaToken = await admissionToken(env, 'preview', 'media:media-1', previewSourceUrl)
         expect(mediaToken).not.toBe(characterToken)
+
+        const longSourcePrefix = 'https://media.example.test/characters/owner/char-1/media/media-1/sfw/'
+        const longSourceUrl = `${longSourcePrefix}${'a'.repeat(2048 - longSourcePrefix.length - 4)}.png`
+        expect(longSourceUrl).toHaveLength(2048)
+        const longSourceIssued = await requestAdmission(env, {
+            operation: 'preview',
+            subject: 'character:char-1',
+            sourceUrl: longSourceUrl,
+        })
+        expect(longSourceIssued.status).toBe(200)
 
         const container = createContainer()
         const conversionEnv = createEnv({MYOC_DOCKER_SHARP_CONTAINER: container.namespace})

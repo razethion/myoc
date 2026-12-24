@@ -16,10 +16,11 @@ import {MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT, WEB_IMAGE_PROCESSING_CONTAINER_COUN
 import type {Bindings} from '../../types/bindings'
 
 const ALLOWED_IMAGE_OPERATIONS = new Set(['preview', 'blur', 'square', 'height-chart'])
-const ADMISSION_JSON_MAX_BYTES = 1024
+const ADMISSION_JSON_MAX_BYTES = 16 * 1024
 const PREVIEW_BODY_MAX_BYTES = 4096
 const IMAGE_SOURCE_URL_MAX_LENGTH = 2048
-const ADMISSION_RATE_LIMIT_KEY = 'image-processing-proxy'
+const ADMISSION_AGGREGATE_RATE_LIMIT_KEY = 'image-processing-proxy'
+const ADMISSION_CALLER_RATE_LIMIT_PREFIX = 'image-processing-proxy:caller'
 const SUBJECT_ID_MAX_LENGTH = 200
 const BACKEND_IMAGE_PROCESSING_START_INDEX = WEB_IMAGE_PROCESSING_CONTAINER_COUNT
 const BACKEND_IMAGE_PROCESSING_CONTAINER_COUNT = MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT - WEB_IMAGE_PROCESSING_CONTAINER_COUNT
@@ -86,7 +87,7 @@ imageProcessingRoutes.post('/admit', async (c) => {
         return await renewAdmissionToken(c, renewalToken, token, request, sourceContext.sourceHash)
     }
 
-    return await issueAdmissionToken(c, token, request, sourceContext.sourceHash)
+    return await issueAdmissionToken(c, token, request, currentUser.id, sourceContext.sourceHash)
 })
 
 imageProcessingRoutes.post('/:containerIndex/images/:operation', async (c) => {
@@ -220,13 +221,26 @@ async function issueAdmissionToken(
     c: Context<{Bindings: Bindings}>,
     token: string,
     request: AdmissionRequest,
+    userId: string,
     sourceHash?: string,
 ): Promise<Response> {
-    const rateLimit = await checkRateLimit(c.env.IMAGE_PROCESSING_INTERNAL_RATE_LIMITER, ADMISSION_RATE_LIMIT_KEY)
-    if (rateLimit === 'unavailable') {
+    const aggregateRateLimit = await checkRateLimit(c.env.IMAGE_PROCESSING_INTERNAL_RATE_LIMITER, ADMISSION_AGGREGATE_RATE_LIMIT_KEY)
+    if (aggregateRateLimit === 'unavailable') {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service is unavailable'}, 503)
     }
-    if (rateLimit === 'limited') {
+    if (aggregateRateLimit === 'limited') {
+        c.header('Retry-After', '60')
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Too many image processing requests'}, 429)
+    }
+
+    const callerRateLimit = await checkRateLimit(
+        c.env.IMAGE_PROCESSING_ADMISSION_CALLER_RATE_LIMITER,
+        `${ADMISSION_CALLER_RATE_LIMIT_PREFIX}:${userId}`,
+    )
+    if (callerRateLimit === 'unavailable') {
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service is unavailable'}, 503)
+    }
+    if (callerRateLimit === 'limited') {
         c.header('Retry-After', '60')
         return jsonResponse(c, ErrorResponseSchema, {error: 'Too many image processing requests'}, 429)
     }
