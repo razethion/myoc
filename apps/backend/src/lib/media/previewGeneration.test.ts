@@ -24,6 +24,11 @@ function expectedBackendSequence(options: {containerIndex?: number; maxAttempts?
     return [...primary, ...web]
 }
 
+function expectedWebContainerIndices(): number[] {
+    const normalizedFirst = mediaPreviewContainerIndex(sourceUrl) % 4
+    return Array.from({length: 4}, (_, offset) => (normalizedFirst + offset) % 4)
+}
+
 afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
@@ -225,9 +230,12 @@ describe('generateMediaPreviewWithContainer', () => {
         ).resolves.toMatchObject({width: 100, height: 80})
 
         const webRequests = requests.filter((request) => !request.url.includes('/overflow/'))
-        expect(webRequests).toHaveLength(4)
+        expect(webRequests.map((request) => request.url)).toEqual(
+            expectedWebContainerIndices().map(
+                (containerIndex) => `https://myoc-backend/api/internal/image-processing/${containerIndex}/images/preview`,
+            ),
+        )
         expect(webRequests.every((request) => request.headers.get('x-image-admission') === 'admission-token')).toBe(true)
-        expect(webRequests.every((request) => /\/[0-3]\/images\/preview$/.test(new URL(request.url).pathname))).toBe(true)
         const overflowRequest = requests.find((request) => request.url.includes('/overflow/'))
         expect(overflowRequest?.url).toMatch(/\/overflow\/[4-7]\/images\/preview$/)
         expect(overflowRequest?.headers.get('x-image-overflow')).toBe('overflow-token')
@@ -373,6 +381,149 @@ describe('generateMediaPreviewWithContainer', () => {
                 {admissionToken: 'expired-admission-token', refreshAdmissionToken},
             ),
         ).rejects.toMatchObject({status: 429, retryAfter: '60'})
+    })
+
+    it('renews admission again when a later conversion attempt expires', async () => {
+        vi.useFakeTimers()
+        const requests: Array<{url: string; headers: Headers}> = []
+        let tokenOneRequests = 0
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+                const admission = headers.get('x-image-admission')
+
+                if (admission === 'admission-token-0') {
+                    return Response.json({error: 'Invalid image processing admission'}, {status: 403})
+                }
+
+                if (admission === 'admission-token-1') {
+                    tokenOneRequests += 1
+                    if (tokenOneRequests === 1) {
+                        return new Response(null, {status: 503})
+                    }
+                    return Response.json({error: 'Invalid image processing admission'}, {status: 403})
+                }
+
+                if (admission === 'admission-token-2') {
+                    return avifResponse(100, 80)
+                }
+
+                return Response.json({error: 'Invalid image processing admission'}, {status: 403})
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        let refreshCount = 0
+        const refreshAdmissionToken = vi.fn(async () => {
+            refreshCount += 1
+            return `admission-token-${refreshCount}`
+        })
+        const generation = generateMediaPreviewWithContainer(
+            env,
+            sourceUrl,
+            {width: 100, height: 80},
+            {admissionToken: 'admission-token-0', refreshAdmissionToken},
+        )
+
+        await vi.runAllTimersAsync()
+
+        await expect(generation).resolves.toMatchObject({width: 100, height: 80})
+        expect(refreshAdmissionToken).toHaveBeenCalledTimes(2)
+        expect(requests.map((request) => request.headers.get('x-image-admission'))).toEqual([
+            'admission-token-0',
+            'admission-token-1',
+            'admission-token-1',
+            'admission-token-2',
+        ])
+    })
+
+    it('counts overflow recovery processing failures and tries the next backend slot', async () => {
+        vi.useFakeTimers()
+        const requests: Array<{url: string; headers: Headers}> = []
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+
+                if (url.pathname.includes('/overflow/')) {
+                    if (url.pathname.includes('/overflow/5/')) {
+                        return avifResponse(100, 80)
+                    }
+                    return Response.json({error: 'Invalid image overflow admission'}, {status: 403})
+                }
+
+                if (headers.get('x-image-admission') === 'fresh-admission-token') {
+                    return new Response(null, {status: 500})
+                }
+
+                return new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token-old'}})
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        const refreshAdmissionToken = vi.fn(async () => 'fresh-admission-token')
+        const generation = generateMediaPreviewWithContainer(
+            env,
+            sourceUrl,
+            {width: 100, height: 80},
+            {admissionToken: 'old-admission-token', refreshAdmissionToken},
+        )
+
+        await vi.runAllTimersAsync()
+
+        await expect(generation).resolves.toMatchObject({width: 100, height: 80})
+        expect(refreshAdmissionToken).toHaveBeenCalledOnce()
+        expect(requests.filter((request) => request.url.includes('/overflow/')).map((request) => new URL(request.url).pathname)).toEqual([
+            '/api/internal/image-processing/overflow/4/images/preview',
+            '/api/internal/image-processing/overflow/5/images/preview',
+        ])
+    })
+
+    it('respects the retry budget after overflow recovery processing failures', async () => {
+        vi.useFakeTimers()
+        const requests: Array<{url: string; headers: Headers}> = []
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+
+                if (url.pathname.includes('/overflow/')) {
+                    return Response.json({error: 'Invalid image overflow admission'}, {status: 403})
+                }
+
+                if (headers.get('x-image-admission') === 'fresh-admission-token') {
+                    return new Response(null, {status: 500})
+                }
+
+                return new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token-old'}})
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        const refreshAdmissionToken = vi.fn(async () => 'fresh-admission-token')
+        const generation = generateMediaPreviewWithContainer(
+            env,
+            sourceUrl,
+            {width: 100, height: 80},
+            {maxAttempts: 2, admissionToken: 'old-admission-token', refreshAdmissionToken},
+        )
+        const expectation = expect(generation).rejects.toThrow('Container preview failed with 500')
+
+        await vi.runAllTimersAsync()
+
+        await expectation
+        expect(refreshAdmissionToken).toHaveBeenCalledTimes(2)
+        expect(requests.filter((request) => request.url.includes('/overflow/')).map((request) => new URL(request.url).pathname)).toEqual([
+            '/api/internal/image-processing/overflow/4/images/preview',
+            '/api/internal/image-processing/overflow/5/images/preview',
+        ])
     })
 
     it('retries a non-Error container failure', async () => {

@@ -394,9 +394,11 @@ function imageAdmissionRefresher(
     currentUser: CurrentUser,
     operation: ImageAdmissionOperation,
     subject: string,
+    sourceUrl?: string,
+    renewalToken?: string,
 ): () => Promise<string | undefined> {
     return async () => {
-        const admission = await acquireImageProcessingAdmission(c, currentUser, operation, subject)
+        const admission = await acquireImageProcessingAdmission(c, currentUser, operation, subject, sourceUrl, renewalToken)
         if (admission.kind === 'response') {
             const status = admission.response.status
             const retryAfter = admission.response.headers.get('retry-after')
@@ -478,7 +480,7 @@ async function resolveHeightChartImageUploadWithAdmission(
             return admission.response
         }
         admissionToken = admission.token
-        refreshAdmissionToken = imageAdmissionRefresher(c, currentUser, 'height-chart', subject)
+        refreshAdmissionToken = imageAdmissionRefresher(c, currentUser, 'height-chart', subject, undefined, admissionToken)
     }
 
     return await resolveHeightChartImageUpload(c, form, currentUser.id, characterId, admissionToken, refreshAdmissionToken)
@@ -489,22 +491,31 @@ async function acquireMediaVariantAdmissions(
     currentUser: CurrentUser,
     ratings: MediaRating[],
     subject: string,
+    previewSourceUrls: Partial<Record<MediaRating, string>>,
 ): Promise<Partial<Record<MediaRating, MediaVariantAdmission>> | Response> {
     const admissions: Partial<Record<MediaRating, MediaVariantAdmission>> = {}
 
     for (const rating of ratings) {
-        const admission: MediaVariantAdmission = {
-            refreshPreview: imageAdmissionRefresher(c, currentUser, 'preview', subject),
+        const previewSourceUrl = previewSourceUrls[rating]
+        if (!previewSourceUrl) {
+            return jsonResponse(ErrorResponseSchema, {error: 'Preview image source is required'}, 400)
         }
-        const preview = await acquireImageProcessingAdmission(c, currentUser, 'preview', subject)
+
+        const preview = await acquireImageProcessingAdmission(c, currentUser, 'preview', subject, previewSourceUrl)
         if (preview.kind === 'response') return preview.response
-        if (preview.kind === 'token') admission.preview = preview.token
+        const admission: MediaVariantAdmission = {}
+        if (preview.kind === 'token') {
+            admission.preview = preview.token
+            admission.refreshPreview = imageAdmissionRefresher(c, currentUser, 'preview', subject, previewSourceUrl, preview.token)
+        }
 
         if (rating === 'nsfw') {
-            admission.refreshBlur = imageAdmissionRefresher(c, currentUser, 'blur', subject)
             const blur = await acquireImageProcessingAdmission(c, currentUser, 'blur', subject)
             if (blur.kind === 'response') return blur.response
-            if (blur.kind === 'token') admission.blur = blur.token
+            if (blur.kind === 'token') {
+                admission.blur = blur.token
+                admission.refreshBlur = imageAdmissionRefresher(c, currentUser, 'blur', subject, undefined, blur.token)
+            }
         }
 
         admissions[rating] = admission
@@ -1734,7 +1745,18 @@ async function finishToyhouseImportItemCompletion(
         )
     }
 
-    const admissions = await acquireMediaVariantAdmissions(c, currentUser, [item.rating], `character:${item.character_id}`)
+    const previewSourceUrl = characterMediaImageUrl(
+        c.env.MEDIA_PUBLIC_BASE_URL,
+        currentUser.id,
+        item.character_id,
+        mediaId.value,
+        upload.imageKey,
+        item.rating,
+        upload.contentType,
+    )
+    const admissions = await acquireMediaVariantAdmissions(c, currentUser, [item.rating], `character:${item.character_id}`, {
+        [item.rating]: previewSourceUrl,
+    })
     if (admissions instanceof Response) {
         return admissions
     }
@@ -1806,9 +1828,32 @@ export async function handleCompleteGalleryChunkedUpload(c: CharacterRouteContex
     }
 
     const ratings: MediaRating[] = []
-    if (sfwUpload) ratings.push('sfw')
-    if (nsfwUpload) ratings.push('nsfw')
-    const admissions = await acquireMediaVariantAdmissions(c, currentUser, ratings, `character:${character.id}`)
+    const previewSourceUrls: Partial<Record<MediaRating, string>> = {}
+    if (sfwUpload) {
+        ratings.push('sfw')
+        previewSourceUrls.sfw = characterMediaImageUrl(
+            c.env.MEDIA_PUBLIC_BASE_URL,
+            currentUser.id,
+            character.id,
+            mediaId.value,
+            sfwUpload.imageKey,
+            'sfw',
+            sfwUpload.contentType,
+        )
+    }
+    if (nsfwUpload) {
+        ratings.push('nsfw')
+        previewSourceUrls.nsfw = characterMediaImageUrl(
+            c.env.MEDIA_PUBLIC_BASE_URL,
+            currentUser.id,
+            character.id,
+            mediaId.value,
+            nsfwUpload.imageKey,
+            'nsfw',
+            nsfwUpload.contentType,
+        )
+    }
+    const admissions = await acquireMediaVariantAdmissions(c, currentUser, ratings, `character:${character.id}`, previewSourceUrls)
     if (admissions instanceof Response) {
         return admissions
     }
@@ -2216,9 +2261,32 @@ async function finishGalleryReplacementCompletion(
     }
 
     const ratings: MediaRating[] = []
-    if (sfwUpload) ratings.push('sfw')
-    if (nsfwUpload) ratings.push('nsfw')
-    const admissions = await acquireMediaVariantAdmissions(c, currentUser, ratings, `media:${media.id}`)
+    const previewSourceUrls: Partial<Record<MediaRating, string>> = {}
+    if (sfwUpload) {
+        ratings.push('sfw')
+        previewSourceUrls.sfw = characterMediaImageUrl(
+            c.env.MEDIA_PUBLIC_BASE_URL,
+            currentUser.id,
+            character.id,
+            media.id,
+            sfwUpload.imageKey,
+            'sfw',
+            sfwUpload.contentType,
+        )
+    }
+    if (nsfwUpload) {
+        ratings.push('nsfw')
+        previewSourceUrls.nsfw = characterMediaImageUrl(
+            c.env.MEDIA_PUBLIC_BASE_URL,
+            currentUser.id,
+            character.id,
+            media.id,
+            nsfwUpload.imageKey,
+            'nsfw',
+            nsfwUpload.contentType,
+        )
+    }
+    const admissions = await acquireMediaVariantAdmissions(c, currentUser, ratings, `media:${media.id}`, previewSourceUrls)
     if (admissions instanceof Response) {
         return admissions
     }

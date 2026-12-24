@@ -427,7 +427,7 @@ export async function generateHeightChartImageWithContainer(
 
 type ContainerAttemptState = {
     admissionToken?: string
-    refreshedAdmission: boolean
+    renewals: number
     overflowToken?: string
 }
 
@@ -441,12 +441,12 @@ async function withPreviewContainerRetry<T>(
 
     const maxAttempts = options.maxAttempts ?? GALLERY_PREVIEW_CONTAINER_MAX_ATTEMPTS
     const containerIndices = buildContainerIndices(env, routingKey, options)
-    const state: ContainerAttemptState = {admissionToken: options.admissionToken, refreshedAdmission: false}
+    const state: ContainerAttemptState = {admissionToken: options.admissionToken, renewals: 0}
     let processingAttempts = 0
     let lastError: unknown = new Error('No preview container was selected.')
 
     for (const containerIndex of containerIndices) {
-        const result = await attemptContainer(env, containerIndex, state, options, request)
+        const result = await attemptContainer(env, containerIndex, maxAttempts, state, options, request)
 
         if (result.status === 'success') {
             return result.value
@@ -504,6 +504,7 @@ function buildContainerIndices(env: PreviewGeneratorEnv, routingKey: string, opt
 async function attemptContainer<T>(
     env: PreviewGeneratorEnv,
     containerIndex: number,
+    maxAttempts: number,
     state: ContainerAttemptState,
     options: PreviewContainerRequestOptions,
     request: (container: PreviewContainerClient) => Promise<T>,
@@ -519,11 +520,11 @@ async function attemptContainer<T>(
         try {
             return await requestPreviewContainer(container, request)
         } catch (error) {
-            if (error instanceof PreviewAdmissionError && !state.refreshedAdmission && options.refreshAdmissionToken !== undefined) {
+            if (error instanceof PreviewAdmissionError && state.renewals < maxAttempts && options.refreshAdmissionToken !== undefined) {
+                state.renewals += 1
                 const refreshed = await options.refreshAdmissionToken()
                 if (refreshed) {
                     state.admissionToken = refreshed
-                    state.refreshedAdmission = true
                     continue
                 }
             }
@@ -602,21 +603,48 @@ async function attemptOverflowContainer<T>(
         try {
             return await requestPreviewContainer(container, request)
         } catch (error) {
-            if (error instanceof PreviewAdmissionError && state.renewals < maxAttempts && options.refreshAdmissionToken !== undefined) {
-                state.renewals += 1
-                const recovered = await recoverOverflowAccess(env, routingKey, options, request)
-                if (recovered.status === 'success') {
-                    return {status: 'success', value: recovered.value}
-                }
-                if (recovered.status === 'token') {
-                    state.overflowToken = recovered.token
-                    continue
-                }
-                throw recovered.error
+            if (!(error instanceof PreviewAdmissionError) || state.renewals >= maxAttempts || options.refreshAdmissionToken === undefined) {
+                throw error
             }
-            throw error
+
+            const recovered = await renewOverflowAdmission(env, routingKey, state, options, request)
+            if (recovered.status === 'success') {
+                return {status: 'success', value: recovered.value}
+            }
+            if (recovered.status === 'retry') {
+                continue
+            }
+            return {status: 'failed', error: recovered.error}
         }
     }
+}
+
+type OverflowRenewal<T> = {status: 'success'; value: T} | {status: 'retry'} | {status: 'failed'; error: unknown}
+
+async function renewOverflowAdmission<T>(
+    env: PreviewGeneratorEnv,
+    routingKey: string,
+    state: OverflowAttemptState,
+    options: PreviewContainerRequestOptions,
+    request: (container: PreviewContainerClient) => Promise<T>,
+): Promise<OverflowRenewal<T>> {
+    state.renewals += 1
+    const recovered = await recoverOverflowAccess(env, routingKey, options, request)
+
+    if (recovered.status === 'success') {
+        return {status: 'success', value: recovered.value}
+    }
+
+    if (recovered.status === 'token') {
+        state.overflowToken = recovered.token
+        return {status: 'retry'}
+    }
+
+    if (recovered.error instanceof PreviewAdmissionError) {
+        throw recovered.error
+    }
+
+    return {status: 'failed', error: recovered.error}
 }
 
 type OverflowRecovery<T> = {status: 'success'; value: T} | {status: 'token'; token: string} | {status: 'failed'; error: unknown}

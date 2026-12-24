@@ -7,6 +7,8 @@ import {apiRoutes} from '../api'
 
 const db = useTestDatabase()
 const sessionToken = 'image-processing-session'
+const mediaBaseUrl = 'https://media.example.test'
+const previewSourceUrl = 'https://media.example.test/characters/owner/char-1/media/media-1/sfw/media-1-sfw.png'
 let csrfToken = ''
 
 function createContainer(response: () => Response = () => new Response('processed', {status: 200})) {
@@ -20,6 +22,7 @@ function createContainer(response: () => Response = () => new Response('processe
 function createEnv(overrides: Partial<Bindings> = {}): Bindings {
     return {
         DB: db,
+        MEDIA_PUBLIC_BASE_URL: mediaBaseUrl,
         IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(),
         IMAGE_PROCESSING_ADMISSION_RATE_LIMITER: createMockRateLimit(),
         MYOC_DOCKER_SHARP_CONTAINER: createContainer().namespace,
@@ -56,10 +59,16 @@ async function seedProcessingFixture(): Promise<void> {
     csrfToken = await createCsrfToken(sessionToken)
 }
 
-async function admissionToken(env: Bindings, operation: string, subject = 'character:char-1'): Promise<string> {
-    const response = await requestAdmission(env, {operation, subject})
+async function admissionToken(env: Bindings, operation: string, subject = 'character:char-1', sourceUrl?: string): Promise<string> {
+    const requestBody: Record<string, unknown> = {operation, subject}
+    if (sourceUrl) requestBody.sourceUrl = sourceUrl
+    const response = await requestAdmission(env, requestBody)
     expect(response.status).toBe(200)
     return ((await response.json()) as {token: string}).token
+}
+
+function previewBody(imageUrl = previewSourceUrl): string {
+    return JSON.stringify({imageUrl})
 }
 
 describe('internal image processing API', () => {
@@ -113,6 +122,113 @@ describe('internal image processing API', () => {
         })
         expect(limited.status).toBe(429)
         expect(limited.headers.get('retry-after')).toBe('60')
+    })
+
+    it('binds preview admission tokens to an owned source URL', async () => {
+        await seedProcessingFixture()
+        const env = createEnv()
+
+        const missingSource = await requestAdmission(env, {operation: 'preview', subject: 'character:char-1'})
+        expect(missingSource.status).toBe(400)
+
+        const externalSource = await requestAdmission(env, {
+            operation: 'preview',
+            subject: 'character:char-1',
+            sourceUrl: 'https://attacker.example/characters/owner/char-1/media/media-1/sfw/media-1-sfw.png',
+        })
+        expect(externalSource.status).toBe(403)
+
+        const otherOwnerSource = await requestAdmission(env, {
+            operation: 'preview',
+            subject: 'character:char-1',
+            sourceUrl: 'https://media.example.test/characters/other/char-1/media/media-1/sfw/media-1-sfw.png',
+        })
+        expect(otherOwnerSource.status).toBe(403)
+
+        const otherCharacterSource = await requestAdmission(env, {
+            operation: 'preview',
+            subject: 'character:char-1',
+            sourceUrl: 'https://media.example.test/characters/owner/char-2/media/media-1/sfw/media-1-sfw.png',
+        })
+        expect(otherCharacterSource.status).toBe(403)
+
+        const characterToken = await admissionToken(env, 'preview', 'character:char-1', previewSourceUrl)
+        const mediaToken = await admissionToken(env, 'preview', 'media:media-1', previewSourceUrl)
+        expect(mediaToken).not.toBe(characterToken)
+
+        const container = createContainer()
+        const conversionEnv = createEnv({MYOC_DOCKER_SHARP_CONTAINER: container.namespace})
+        const mismatchedSource = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/3/images/preview',
+            {
+                method: 'POST',
+                headers: {'content-type': 'application/json', 'x-image-admission': characterToken},
+                body: previewBody('https://media.example.test/characters/owner/char-1/media/media-1/nsfw/other.png'),
+            },
+            conversionEnv,
+        )
+        expect(mismatchedSource.status).toBe(403)
+        expect(container.fetch).not.toHaveBeenCalled()
+
+        const admitted = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/3/images/preview',
+            {
+                method: 'POST',
+                headers: {'content-type': 'application/json', 'x-image-admission': mediaToken},
+                body: previewBody(),
+            },
+            conversionEnv,
+        )
+        expect(admitted.status).toBe(200)
+        expect(container.fetch).toHaveBeenCalledOnce()
+        expect(container.fetch.mock.calls[0]?.[1]?.body).toBe(previewBody())
+    })
+
+    it('renews admission tokens with a per-token budget instead of the shared admission budget', async () => {
+        await seedProcessingFixture()
+        const issueEnv = createEnv()
+        const token = await admissionToken(issueEnv, 'preview', 'character:char-1', previewSourceUrl)
+
+        const renewalEnv = createEnv({IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(false)})
+        const renewal = await requestAdmission(
+            renewalEnv,
+            {operation: 'preview', subject: 'character:char-1', sourceUrl: previewSourceUrl},
+            {...admissionHeaders(), 'x-image-renewal': token},
+        )
+        expect(renewal.status).toBe(200)
+        const renewedToken = ((await renewal.json()) as {token: string}).token
+        expect(renewedToken).not.toBe(token)
+
+        const container = createContainer()
+        const admitted = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/3/images/preview',
+            {
+                method: 'POST',
+                headers: {'content-type': 'application/json', 'x-image-admission': renewedToken},
+                body: previewBody(),
+            },
+            createEnv({MYOC_DOCKER_SHARP_CONTAINER: container.namespace}),
+        )
+        expect(admitted.status).toBe(200)
+
+        const mismatchedRenewal = await requestAdmission(
+            issueEnv,
+            {
+                operation: 'preview',
+                subject: 'character:char-1',
+                sourceUrl: 'https://media.example.test/characters/owner/char-1/media/media-1/nsfw/other.png',
+            },
+            {...admissionHeaders(), 'x-image-renewal': token},
+        )
+        expect(mismatchedRenewal.status).toBe(403)
+
+        const limitedRenewal = await requestAdmission(
+            createEnv({IMAGE_PROCESSING_ADMISSION_RATE_LIMITER: createMockRateLimit(false)}),
+            {operation: 'preview', subject: 'character:char-1', sourceUrl: previewSourceUrl},
+            {...admissionHeaders(), 'x-image-renewal': token},
+        )
+        expect(limitedRenewal.status).toBe(429)
+        expect(limitedRenewal.headers.get('retry-after')).toBe('60')
     })
 
     it('requires an admission token before proxying to Web-processing containers', async () => {
@@ -181,7 +297,7 @@ describe('internal image processing API', () => {
         await seedProcessingFixture()
         const container = createContainer()
         const admitEnv = createEnv({MYOC_DOCKER_SHARP_CONTAINER: container.namespace})
-        const token = await admissionToken(admitEnv, 'preview')
+        const token = await admissionToken(admitEnv, 'preview', 'character:char-1', previewSourceUrl)
 
         const conversionEnv = createEnv({
             MYOC_DOCKER_SHARP_CONTAINER: container.namespace,
@@ -191,8 +307,8 @@ describe('internal image processing API', () => {
             'https://myoc-backend/internal/image-processing/3/images/preview',
             {
                 method: 'POST',
-                headers: {'content-type': 'image/avif', 'x-image-admission': token},
-                body: 'image-bytes',
+                headers: {'content-type': 'application/json', 'x-image-admission': token},
+                body: previewBody(),
             },
             conversionEnv,
         )
@@ -214,8 +330,8 @@ describe('internal image processing API', () => {
             'https://myoc-backend/internal/image-processing/3/images/preview',
             {
                 method: 'POST',
-                headers: {'content-type': 'image/avif', 'x-image-admission': `${token}x`},
-                body: 'image-bytes',
+                headers: {'content-type': 'application/json', 'x-image-admission': `${token}x`},
+                body: previewBody(),
             },
             conversionEnv,
         )
@@ -225,8 +341,8 @@ describe('internal image processing API', () => {
             'https://myoc-backend/internal/image-processing/3/images/preview',
             {
                 method: 'POST',
-                headers: {'content-type': 'image/avif', 'x-image-admission': token},
-                body: 'image-bytes',
+                headers: {'content-type': 'application/json', 'x-image-admission': token},
+                body: previewBody(),
             },
             createEnv({
                 MYOC_DOCKER_SHARP_CONTAINER: container.namespace,
@@ -241,13 +357,13 @@ describe('internal image processing API', () => {
         await seedProcessingFixture()
         const webContainer = createContainer(() => new Response('Preview container is busy', {status: 429, headers: {'retry-after': '1'}}))
         const admitEnv = createEnv({MYOC_DOCKER_SHARP_CONTAINER: webContainer.namespace})
-        const token = await admissionToken(admitEnv, 'preview')
+        const token = await admissionToken(admitEnv, 'preview', 'character:char-1', previewSourceUrl)
         const busy = await apiRoutes.request(
             'https://myoc-backend/internal/image-processing/1/images/preview',
             {
                 method: 'POST',
-                headers: {'content-type': 'image/avif', 'x-image-admission': token},
-                body: 'image-bytes',
+                headers: {'content-type': 'application/json', 'x-image-admission': token},
+                body: previewBody(),
             },
             admitEnv,
         )
@@ -263,20 +379,31 @@ describe('internal image processing API', () => {
             'https://myoc-backend/internal/image-processing/overflow/4/images/preview',
             {
                 method: 'POST',
-                headers: {'content-type': 'image/avif', 'x-image-overflow': overflowToken ?? ''},
-                body: 'image-bytes',
+                headers: {'content-type': 'application/json', 'x-image-overflow': overflowToken ?? ''},
+                body: previewBody(),
             },
             overflowEnv,
         )
         expect(overflow.status).toBe(200)
         expect(backendContainer.idFromName).toHaveBeenCalledWith('myoc-docker-sharp-4')
 
+        const mismatchedOverflowSource = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/overflow/4/images/preview',
+            {
+                method: 'POST',
+                headers: {'content-type': 'application/json', 'x-image-overflow': overflowToken ?? ''},
+                body: previewBody('https://media.example.test/characters/owner/char-1/media/media-1/nsfw/other.png'),
+            },
+            overflowEnv,
+        )
+        expect(mismatchedOverflowSource.status).toBe(403)
+
         const webIndexRejected = await apiRoutes.request(
             'https://myoc-backend/internal/image-processing/overflow/3/images/preview',
             {
                 method: 'POST',
-                headers: {'content-type': 'image/avif', 'x-image-overflow': overflowToken ?? ''},
-                body: 'image-bytes',
+                headers: {'content-type': 'application/json', 'x-image-overflow': overflowToken ?? ''},
+                body: previewBody(),
             },
             overflowEnv,
         )
@@ -284,7 +411,7 @@ describe('internal image processing API', () => {
 
         const missingOverflow = await apiRoutes.request(
             'https://myoc-backend/internal/image-processing/overflow/4/images/preview',
-            {method: 'POST', body: 'image-bytes'},
+            {method: 'POST', body: previewBody()},
             overflowEnv,
         )
         expect(missingOverflow.status).toBe(403)
@@ -293,8 +420,8 @@ describe('internal image processing API', () => {
             'https://myoc-backend/internal/image-processing/overflow/4/images/preview',
             {
                 method: 'POST',
-                headers: {'content-type': 'image/avif', 'x-image-overflow': token},
-                body: 'image-bytes',
+                headers: {'content-type': 'application/json', 'x-image-overflow': token},
+                body: previewBody(),
             },
             overflowEnv,
         )
@@ -305,11 +432,11 @@ describe('internal image processing API', () => {
         await seedProcessingFixture()
         const container = createContainer()
         const admittedEnv = createEnv({MYOC_DOCKER_SHARP_CONTAINER: container.namespace})
-        const token = await admissionToken(admittedEnv, 'preview')
+        const token = await admissionToken(admittedEnv, 'preview', 'character:char-1', previewSourceUrl)
 
         const missingToken = await requestAdmission(
             createEnv({MYOC_DOCKER_SHARP_CONTAINER: container.namespace, PREVIEW_PROCESSOR_TOKEN: undefined}),
-            {operation: 'preview', subject: 'character:char-1'},
+            {operation: 'preview', subject: 'character:char-1', sourceUrl: previewSourceUrl},
         )
         expect(missingToken.status).toBe(503)
 
@@ -333,10 +460,14 @@ describe('internal image processing API', () => {
         await seedProcessingFixture()
         const container = createContainer()
         const env = createEnv({MYOC_DOCKER_SHARP_CONTAINER: container.namespace})
-        const token = await admissionToken(env, 'preview')
+        const token = await admissionToken(env, 'preview', 'character:char-1', previewSourceUrl)
         const response = await apiRoutes.request(
             'https://myoc-backend/internal/image-processing/2/images/preview?blur=1',
-            {method: 'POST', headers: {'x-image-admission': token}},
+            {
+                method: 'POST',
+                headers: {'content-type': 'application/json', 'x-image-admission': token},
+                body: previewBody(),
+            },
             env,
         )
 

@@ -457,6 +457,7 @@ describe('SvelteKit character API routes', () => {
                 if (admissionCalls === 1) {
                     return Response.json({token: 'expired-admission-token'})
                 }
+                expect(new Headers(init?.headers).get('x-image-renewal')).toBe('expired-admission-token')
                 return Response.json({error: 'Too many image processing requests'}, {status: 429, headers: {'retry-after': '60'}})
             }
             if (url.pathname.includes('/images/height-chart')) {
@@ -558,6 +559,7 @@ describe('SvelteKit character API routes', () => {
                 await expect(new Response(init?.body as BodyInit).json()).resolves.toEqual({
                     operation: 'preview',
                     subject: 'media:media-1',
+                    sourceUrl: 'https://media.test/characters/owner/char-1/media/media-1/sfw/image-key.png',
                 })
                 return Response.json({error: 'Too many image processing requests'}, {status: 429, headers: {'retry-after': '60'}})
             }

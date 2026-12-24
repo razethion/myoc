@@ -65,6 +65,8 @@ export async function acquireImageProcessingAdmission(
     currentUser: CurrentUser,
     operation: ImageProcessingOperation,
     subject: string,
+    sourceUrl?: string,
+    renewalToken?: string,
 ): Promise<ImageProcessingAdmission> {
     const backend = c.env.HONO
 
@@ -72,17 +74,28 @@ export async function acquireImageProcessingAdmission(
         return {kind: 'local'}
     }
 
+    const headers: Record<string, string> = {
+        'content-type': 'application/json',
+        'x-csrf-token': currentUser.csrfToken,
+        cookie: c.request.headers.get('cookie') ?? '',
+    }
+
+    if (renewalToken) {
+        headers['x-image-renewal'] = renewalToken
+    }
+
+    const payload: {operation: ImageProcessingOperation; subject: string; sourceUrl?: string} = {operation, subject}
+    if (sourceUrl) {
+        payload.sourceUrl = sourceUrl
+    }
+
     let admissionResponse: Response
 
     try {
         admissionResponse = await backend.fetch(`${INTERNAL_IMAGE_PROCESSING_URL}/admit`, {
             method: 'POST',
-            headers: {
-                'content-type': 'application/json',
-                'x-csrf-token': currentUser.csrfToken,
-                cookie: c.request.headers.get('cookie') ?? '',
-            },
-            body: JSON.stringify({operation, subject}),
+            headers,
+            body: JSON.stringify(payload),
         })
     } catch {
         return {kind: 'response', response: jsonError('Image processing service is unavailable', 503)}
