@@ -4,6 +4,7 @@ import {checkInternalRateLimit, isInternalServiceRequest} from '../../lib/http/i
 import {jsonResponse} from '../../lib/http/jsonResponse'
 import {readJsonUpTo} from '../../lib/http/requestBody'
 import {ErrorResponseSchema, OkResponseSchema} from '../../lib/http/responseSchemas'
+import {IMAGE_OUTBOX_CLAIM_MS} from '../../lib/media/imageUploadJobs'
 import type {Bindings} from '../../types/bindings'
 import {ImageProcessingMessageSchema} from '../../types/imageProcessing'
 
@@ -37,7 +38,8 @@ imageQueueHandoffRoutes.post('/upload', async (c) => {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Invalid upload processing message'}, 400)
     }
 
-    const now = toSqlTimestamp(new Date())
+    const nowDate = new Date()
+    const now = toSqlTimestamp(nowDate)
     const pendingOutbox = await c.env.DB.prepare(
         `SELECT id
          FROM image_queue_outbox
@@ -51,13 +53,26 @@ imageQueueHandoffRoutes.post('/upload', async (c) => {
         return jsonResponse(c, ErrorResponseSchema, {error: 'No pending upload outbox item'}, 409)
     }
 
+    const claimExpiresAt = toSqlTimestamp(new Date(nowDate.getTime() + IMAGE_OUTBOX_CLAIM_MS))
+    const claim = await c.env.DB.prepare(
+        `UPDATE image_queue_outbox
+         SET state = 'sent', sent_at = NULL, next_attempt_at = ?
+         WHERE id = ? AND state = 'pending' AND next_attempt_at <= ?`,
+    )
+        .bind(claimExpiresAt, pendingOutbox.id, now)
+        .run()
+
+    if (claim.meta.changes === 0) {
+        return jsonResponse(c, ErrorResponseSchema, {error: 'No pending upload outbox item'}, 409)
+    }
+
     try {
         await c.env.IMAGE_PROCESSING_QUEUE.send(parsed.data, {contentType: 'json'})
         await c.env.DB.batch([
             c.env.DB.prepare(
                 `UPDATE image_queue_outbox
-                 SET state = 'sent', send_attempts = send_attempts + 1, sent_at = ?
-                 WHERE id = ? AND state = 'pending'`,
+                 SET send_attempts = send_attempts + 1, sent_at = ?
+                 WHERE id = ? AND state = 'sent' AND sent_at IS NULL`,
             ).bind(now, pendingOutbox.id),
             c.env.DB.prepare(
                 `UPDATE image_processing_tasks
@@ -66,6 +81,13 @@ imageQueueHandoffRoutes.post('/upload', async (c) => {
             ).bind(now, now, parsed.data.taskId),
         ])
     } catch (error) {
+        await c.env.DB.prepare(
+            `UPDATE image_queue_outbox
+             SET state = 'pending', sent_at = NULL
+             WHERE id = ? AND state = 'sent' AND sent_at IS NULL`,
+        )
+            .bind(pendingOutbox.id)
+            .run()
         console.error('Image upload queue handoff failed', {
             error: error instanceof Error ? error.message : String(error),
         })

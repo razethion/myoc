@@ -1524,17 +1524,36 @@ describe('image upload jobs', () => {
             expect(await setup.mediaBucket.head(source?.object_key ?? '')).not.toBeNull()
             expect(job.state).toBe('waiting')
             expect(await queryOne<{state: string}>('SELECT state FROM image_queue_outbox', [], db)).toEqual({state: 'pending'})
+            const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [job.id], db)
+            expect(
+                error.mock.calls.some(([entry]) => {
+                    if (typeof entry !== 'string') return false
+                    const parsed = JSON.parse(entry) as {event?: string; jobId?: string; taskId?: string}
+                    return parsed.event === 'image_outbox_send_failed' && parsed.jobId === job.id && parsed.taskId === task?.id
+                }),
+            ).toBe(true)
             expect(
                 warn.mock.calls.some(([entry]) => {
                     if (typeof entry !== 'string') return false
-                    const parsed = JSON.parse(entry) as {event?: string; jobId?: string; deferred?: number}
-                    return parsed.event === 'image_upload_dispatch_deferred' && parsed.jobId === job.id && parsed.deferred === 1
+                    const parsed = JSON.parse(entry) as {event?: string; jobId?: unknown; sent?: number; deferred?: number}
+                    return (
+                        parsed.event === 'image_upload_dispatch_deferred' &&
+                        parsed.jobId === undefined &&
+                        parsed.sent === 0 &&
+                        parsed.deferred === 1
+                    )
                 }),
             ).toBe(true)
 
             const reconcileAt = new Date(now.getTime() + 14 * 60_000)
             await reconcileImageUploads(setup.env, reconcileAt)
-            expect(await queryOne<{state: string}>('SELECT state FROM image_queue_outbox', [], db)).toEqual({state: 'sent'})
+            const reconciledOutbox = await queryOne<{state: string; sent_at: string | null}>(
+                'SELECT state, sent_at FROM image_queue_outbox',
+                [],
+                db,
+            )
+            expect(reconciledOutbox?.state).toBe('sent')
+            expect(reconciledOutbox?.sent_at).not.toBeNull()
             const delivery = await consumeQueued(setup.env, firstQueuedMessage(setup.lanes), 1, reconcileAt)
             expect(delivery.ack).toHaveBeenCalledOnce()
             await expect(getImageUploadStatus(db, 'user-1', job.id)).resolves.toMatchObject({state: 'ready', error: null})
@@ -1542,6 +1561,72 @@ describe('image upload jobs', () => {
             error.mockRestore()
             warn.mockRestore()
         }
+    })
+
+    it('recovers an expired in-flight outbox claim after a crash and sends the upload', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        const job = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'outbox-claim-recovery',
+            bytes: await pngBytes(),
+            now,
+        })
+        const initialMessage = firstQueuedMessage(setup.lanes)
+        for (const lane of setup.lanes) lane.messages.length = 0
+        const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [job.id], db)
+        if (!task) throw new Error('Expected an image processing task')
+        await db
+            .prepare(
+                "UPDATE image_queue_outbox SET state = 'sent', sent_at = NULL, next_attempt_at = '2000-01-01 00:00:00' WHERE task_id = ?",
+            )
+            .bind(task.id)
+            .run()
+
+        await reconcileImageUploads(setup.env, now)
+
+        expect(queuedMessages(setup.lanes)).toEqual([initialMessage])
+        const outbox = await queryOne<{state: string; sent_at: string | null; send_attempts: number}>(
+            'SELECT state, sent_at, send_attempts FROM image_queue_outbox',
+            [],
+            db,
+        )
+        expect(outbox?.state).toBe('sent')
+        expect(outbox?.sent_at).not.toBeNull()
+        expect(outbox?.send_attempts).toBe(2)
+    })
+
+    it('prevents overlapping dispatchers from sending the same outbox row twice', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        const job = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'outbox-overlap',
+            bytes: await pngBytes(),
+            now,
+        })
+        for (const lane of setup.lanes) lane.messages.length = 0
+        const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [job.id], db)
+        if (!task) throw new Error('Expected an image processing task')
+        await db
+            .prepare(
+                "UPDATE image_queue_outbox SET state = 'pending', sent_at = NULL, next_attempt_at = '2000-01-01 00:00:00' WHERE task_id = ?",
+            )
+            .bind(task.id)
+            .run()
+
+        await Promise.all([reconcileImageUploads(setup.env, now), reconcileImageUploads(setup.env, now)])
+
+        expect(queuedMessages(setup.lanes)).toHaveLength(1)
+        expect(
+            await queryOne<{state: string; sent_at: string | null}>('SELECT state, sent_at FROM image_queue_outbox', [], db),
+        ).toMatchObject({
+            state: 'sent',
+        })
     })
 
     it('reconciles a deadline and due cleanup work', async () => {
@@ -2112,8 +2197,8 @@ describe('image upload jobs', () => {
                  VALUES ('recent-attempt', 'recent-task', 1, 'pool', 'ready', '2026-09-01 00:00:00')`,
             ),
             db.prepare(
-                `INSERT INTO image_queue_outbox (id, task_id, container_slot, state, next_attempt_at, created_at)
-                 VALUES ('recent-outbox', 'recent-task', 0, 'sent', '2026-09-01 00:00:00', '2026-09-01 00:00:00')`,
+                `INSERT INTO image_queue_outbox (id, task_id, container_slot, state, next_attempt_at, created_at, sent_at)
+                 VALUES ('recent-outbox', 'recent-task', 0, 'sent', '2026-09-01 00:00:00', '2026-09-01 00:00:00', '2026-09-01 00:00:00')`,
             ),
             db.prepare(
                 `INSERT INTO image_upload_parts (source_id, part_number, etag, created_at)

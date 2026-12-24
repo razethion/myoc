@@ -177,6 +177,10 @@ describe('image upload API', () => {
         )
         expect(unavailable.status).toBe(503)
         await expect(unavailable.json()).resolves.toEqual({error: 'Image processing queue is unavailable'})
+        await expect(queryOne('SELECT state, sent_at FROM image_queue_outbox WHERE task_id = ?', [taskId], db)).resolves.toEqual({
+            state: 'pending',
+            sent_at: null,
+        })
 
         const limitedEnv = createEnv({
             IMAGE_PROCESSING_QUEUE: processingQueue,
@@ -189,6 +193,47 @@ describe('image upload API', () => {
         )
         expect(limited.status).toBe(429)
         expect(limited.headers.get('retry-after')).toBe('60')
+    })
+
+    it('claims due handoff rows once under concurrent requests', async () => {
+        await seedAuthenticatedUser({id: 'user-1'}, sessionToken)
+        const seedEnv = createEnv({IMAGE_PROCESSING_QUEUE: createQueue()})
+        const created = (await (await postUpload(seedEnv)).json()) as {job: {id: string}}
+        const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [created.job.id], db)
+        if (!task) throw new Error('Expected an image processing task')
+        await db
+            .prepare(
+                "UPDATE image_queue_outbox SET state = 'pending', sent_at = NULL, next_attempt_at = '2000-01-01 00:00:00' WHERE task_id = ?",
+            )
+            .bind(task.id)
+            .run()
+        const processingQueue = createQueue()
+        const env = createEnv({IMAGE_PROCESSING_QUEUE: processingQueue})
+        const uploadMessage = {version: 1, kind: 'upload', taskId: task.id}
+        const headers = {'content-type': 'application/json'}
+
+        const responses = await Promise.all([
+            apiRoutes.request(
+                'https://myoc-backend/internal/image-queue/upload',
+                {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+                env,
+            ),
+            apiRoutes.request(
+                'https://myoc-backend/internal/image-queue/upload',
+                {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+                env,
+            ),
+        ])
+
+        expect(responses.map((response) => response.status).sort()).toEqual([202, 409])
+        expect(vi.mocked(processingQueue.send)).toHaveBeenCalledOnce()
+        const outbox = await queryOne<{state: string; sent_at: string | null}>(
+            'SELECT state, sent_at FROM image_queue_outbox WHERE task_id = ?',
+            [task.id],
+            db,
+        )
+        expect(outbox?.state).toBe('sent')
+        expect(outbox?.sent_at).not.toBeNull()
     })
 
     it('creates, reads, caches, lists, and cancels an upload job', async () => {

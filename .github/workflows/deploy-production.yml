@@ -11,6 +11,10 @@ on:
         required: true
       RECENT_FEED_CURSOR_SECRET:
         required: true
+      R2_ACCESS_KEY_ID:
+        required: true
+      R2_SECRET_ACCESS_KEY:
+        required: true
 
 permissions:
   contents: read
@@ -56,49 +60,6 @@ jobs:
             npx wrangler queues info "$queue" >/dev/null 2>&1 || npx wrangler queues create "$queue"
           done
 
-      - name: Ensure media bucket aborts incomplete multipart uploads
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          node --input-type=module <<'NODE'
-          const accountId = process.env.CLOUDFLARE_ACCOUNT_ID
-          const apiToken = process.env.CLOUDFLARE_API_TOKEN
-          const bucket = 'myoc'
-          const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${bucket}/lifecycle`
-          const headers = {authorization: `Bearer ${apiToken}`, 'content-type': 'application/json'}
-
-          const getResponse = await fetch(endpoint, {headers})
-          const getBody = await getResponse.json()
-          if (!getResponse.ok || !getBody.success) {
-            console.error('Reading R2 lifecycle rules failed', {status: getResponse.status, errors: getBody.errors})
-            process.exit(1)
-          }
-
-          const rules = Array.isArray(getBody.result?.rules) ? getBody.result.rules : []
-          const rule = {
-            id: 'multipart-abort',
-            enabled: true,
-            conditions: {prefix: ''},
-            abortMultipartUploadsTransition: {condition: {maxAge: 24 * 60 * 60, type: 'Age'}},
-          }
-          const nextRules = rules.some((existing) => existing.id === rule.id)
-            ? rules.map((existing) => (existing.id === rule.id ? rule : existing))
-            : [...rules, rule]
-
-          const putResponse = await fetch(endpoint, {
-            method: 'PUT',
-            headers,
-            body: JSON.stringify({rules: nextRules}),
-          })
-          const putBody = await putResponse.json()
-          if (!putResponse.ok || !putBody.success) {
-            console.error('Updating R2 lifecycle rules failed', {status: putResponse.status, errors: putBody.errors})
-            process.exit(1)
-          }
-          console.log(`Ensured lifecycle rule ${rule.id} on R2 bucket ${bucket}.`)
-          NODE
-
       - name: Migrate production D1
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -137,3 +98,85 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           HEAD_SHA: ${{ github.sha }}
         run: npm run deploy --workspace @myoc/web -- --message "GitHub Actions ${HEAD_SHA}"
+
+      # Apply the multipart cleanup rule only after both Workers deploy. Removing the rule is a separate operation.
+      - name: Ensure media bucket aborts incomplete multipart uploads
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_DEFAULT_REGION: auto
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "::error::R2 access keys are required to verify existing multipart uploads before applying the lifecycle rule."
+            exit 1
+          fi
+          R2_ENDPOINT="https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          UPLOADS_FILE="${RUNNER_TEMP}/r2-multipart-uploads.json"
+          aws s3api list-multipart-uploads --bucket myoc --endpoint-url "$R2_ENDPOINT" --max-uploads 1000 --output json > "$UPLOADS_FILE"
+          UPLOADS_FILE="$UPLOADS_FILE" node --input-type=module <<'NODE'
+          import {readFileSync} from 'node:fs'
+
+          const parsed = JSON.parse(readFileSync(process.env.UPLOADS_FILE, 'utf8'))
+          if (parsed.IsTruncated) {
+            console.error('Multipart upload listing was truncated; review existing uploads manually before applying the lifecycle rule.')
+            process.exit(1)
+          }
+          const uploads = Array.isArray(parsed.Uploads) ? parsed.Uploads : []
+          const cutoff = Date.now() - 24 * 60 * 60 * 1000
+          const stale = uploads.filter((upload) => {
+            const initiated = Date.parse(upload.Initiated ?? '')
+            return !Number.isFinite(initiated) || initiated <= cutoff
+          })
+
+          if (stale.length > 0) {
+            console.error('Existing multipart uploads older than 24 hours must be reviewed before applying the lifecycle rule:')
+            for (const upload of stale.slice(0, 20)) {
+              console.error({key: upload.Key, uploadId: upload.UploadId, initiated: upload.Initiated})
+            }
+            console.error(`Found ${stale.length} stale multipart uploads in total.`)
+            process.exit(1)
+          }
+
+          console.log(`Verified ${uploads.length} existing multipart uploads; none are older than 24 hours.`)
+          NODE
+          node --input-type=module <<'NODE'
+          const accountId = process.env.CLOUDFLARE_ACCOUNT_ID
+          const apiToken = process.env.CLOUDFLARE_API_TOKEN
+          const bucket = 'myoc'
+          const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${bucket}/lifecycle`
+          const headers = {authorization: `Bearer ${apiToken}`, 'content-type': 'application/json'}
+
+          const getResponse = await fetch(endpoint, {headers})
+          const getBody = await getResponse.json()
+          if (!getResponse.ok || !getBody.success) {
+            console.error('Reading R2 lifecycle rules failed', {status: getResponse.status, errors: getBody.errors})
+            process.exit(1)
+          }
+
+          const rules = Array.isArray(getBody.result?.rules) ? getBody.result.rules : []
+          console.log(`Current R2 lifecycle policy for ${bucket}: ${JSON.stringify(rules)}`)
+          const rule = {
+            id: 'multipart-abort',
+            enabled: true,
+            conditions: {prefix: ''},
+            abortMultipartUploadsTransition: {condition: {maxAge: 24 * 60 * 60, type: 'Age'}},
+          }
+          const nextRules = rules.some((existing) => existing.id === rule.id)
+            ? rules.map((existing) => (existing.id === rule.id ? rule : existing))
+            : [...rules, rule]
+
+          const putResponse = await fetch(endpoint, {
+            method: 'PUT',
+            headers,
+            body: JSON.stringify({rules: nextRules}),
+          })
+          const putBody = await putResponse.json()
+          if (!putResponse.ok || !putBody.success) {
+            console.error('Updating R2 lifecycle rules failed', {status: putResponse.status, errors: putBody.errors})
+            process.exit(1)
+          }
+          console.log(`Ensured lifecycle rule ${rule.id} on R2 bucket ${bucket}.`)
+          NODE
