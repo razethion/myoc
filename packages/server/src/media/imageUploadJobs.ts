@@ -682,9 +682,14 @@ async function dispatchImageUploadOutbox(env: MediaRuntimeBindings, now: Date): 
         .all<OutboxDispatchRow>()
     let sent = 0
     let deferred = 0
+    const dispatchStartedAt = Date.now()
 
     for (const row of rows.results) {
-        const outcome = env.HONO ? await dispatchHandoffOutboxRow(env, row, now) : await dispatchDirectOutboxRow(env, row, now)
+        const claimBase = new Date(now.getTime() + Math.max(0, Date.now() - dispatchStartedAt))
+        const claimExpiresAt = toSqlTimestamp(new Date(claimBase.getTime() + IMAGE_OUTBOX_CLAIM_MS))
+        const outcome = env.HONO
+            ? await dispatchHandoffOutboxRow(env, row, now)
+            : await dispatchDirectOutboxRow(env, row, now, claimExpiresAt)
         if (outcome === 'sent') sent += 1
         if (outcome === 'deferred') deferred += 1
     }
@@ -692,10 +697,14 @@ async function dispatchImageUploadOutbox(env: MediaRuntimeBindings, now: Date): 
     return {sent, deferred}
 }
 
-async function dispatchDirectOutboxRow(env: MediaRuntimeBindings, row: OutboxDispatchRow, now: Date): Promise<OutboxDispatchOutcome> {
+async function dispatchDirectOutboxRow(
+    env: MediaRuntimeBindings,
+    row: OutboxDispatchRow,
+    now: Date,
+    claimExpiresAt: string,
+): Promise<OutboxDispatchOutcome> {
     const nowText = toSqlTimestamp(now)
     const message = {version: 1, kind: 'upload', taskId: row.task_id} satisfies ImageUploadProcessingMessage
-    const claimExpiresAt = toSqlTimestamp(new Date(Date.now() + IMAGE_OUTBOX_CLAIM_MS))
     const claim = await env.DB.prepare(
         `UPDATE image_queue_outbox
          SET sent_at = ?
@@ -797,20 +806,22 @@ export async function reconcileImageUploads(env: MediaRuntimeBindings, now = new
     const nowText = toSqlTimestamp(now)
     const staleText = toSqlTimestamp(new Date(now.getTime() - IMAGE_TASK_STALE_MS))
     const recoveryDeadline = toSqlTimestamp(new Date(now.getTime() + IMAGE_OUTBOX_DEADLINE_RECOVERY_MS))
+    const maxPlausibleClaimExpiry = toSqlTimestamp(new Date(now.getTime() + IMAGE_OUTBOX_CLAIM_MS + 5_000))
     await env.DB.prepare(
         `UPDATE image_queue_outbox
          SET sent_at = NULL
          WHERE state = 'pending'
            AND sent_at IS NOT NULL
            AND sent_at > ?
-           AND task_id IN (
-               SELECT tasks.id
+           AND exists (
+               SELECT 1
                FROM image_processing_tasks AS tasks
                JOIN image_upload_jobs AS jobs ON jobs.id = tasks.job_id
-               WHERE jobs.deadline_at <= ?
+               WHERE tasks.id = image_queue_outbox.task_id
+                 AND jobs.deadline_at <= ?
            )`,
     )
-        .bind(nowText, recoveryDeadline)
+        .bind(maxPlausibleClaimExpiry, recoveryDeadline)
         .run()
     logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now))
 
@@ -856,7 +867,8 @@ export async function reconcileImageUploads(env: MediaRuntimeBindings, now = new
                    AND EXISTS (
                        SELECT 1 FROM image_processing_tasks
                        WHERE id = ? AND state = 'queued' AND lease_id IS NULL
-                   )`,
+                   )
+                   AND changes() = 1`,
             ).bind(outboxId, task.id, task.container_slot, nowText, nowText, task.id, task.id),
         ])
     }
