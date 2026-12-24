@@ -149,7 +149,16 @@ export type GeneratedGalleryOutputs = {
 
 export class PreviewValidationError extends Error {}
 export class PreviewContainerBusyError extends Error {}
-export class PreviewAdmissionError extends Error {}
+export class PreviewAdmissionError extends Error {
+    readonly status: number
+    readonly retryAfter: string | null
+
+    constructor(message: string, status = 403, retryAfter: string | null = null) {
+        super(message)
+        this.status = status
+        this.retryAfter = retryAfter
+    }
+}
 
 export type PreviewContainerRequestOptions = {
     containerIndex?: number
@@ -464,7 +473,7 @@ async function withPreviewContainerRetry<T>(
     }
 
     if (env.HONO && state.overflowToken) {
-        return await retryWithBackendOverflow(env, state.overflowToken, maxAttempts, request)
+        return await retryWithBackendOverflow(env, state.overflowToken, maxAttempts, routingKey, options, request)
     }
 
     throw lastError
@@ -531,19 +540,26 @@ function previewContainerRange(env: PreviewGeneratorEnv): {start: number; count:
     return {start: BACKEND_IMAGE_PROCESSING_START_INDEX, count: BACKEND_IMAGE_PROCESSING_CONTAINER_COUNT}
 }
 
+type OverflowAttemptState = {
+    overflowToken: string
+    renewals: number
+}
+
 async function retryWithBackendOverflow<T>(
     env: PreviewGeneratorEnv,
     overflowToken: string,
     maxAttempts: number,
+    routingKey: string,
+    options: PreviewContainerRequestOptions,
     request: (container: PreviewContainerClient) => Promise<T>,
 ): Promise<T> {
+    const state: OverflowAttemptState = {overflowToken, renewals: 0}
     let processingAttempts = 0
     let lastError: unknown = new Error('No backend overflow container was selected.')
 
     for (let offset = 0; offset < BACKEND_IMAGE_PROCESSING_CONTAINER_COUNT; offset += 1) {
         const containerIndex = BACKEND_IMAGE_PROCESSING_START_INDEX + offset
-        const container = previewContainerClient(env, containerIndex, undefined, overflowToken)
-        const result = await requestPreviewContainer(container, request)
+        const result = await attemptOverflowContainer(env, containerIndex, maxAttempts, routingKey, state, options, request)
 
         if (result.status === 'success') {
             return result.value
@@ -570,6 +586,78 @@ async function retryWithBackendOverflow<T>(
     }
 
     throw lastError
+}
+
+async function attemptOverflowContainer<T>(
+    env: PreviewGeneratorEnv,
+    containerIndex: number,
+    maxAttempts: number,
+    routingKey: string,
+    state: OverflowAttemptState,
+    options: PreviewContainerRequestOptions,
+    request: (container: PreviewContainerClient) => Promise<T>,
+): Promise<Awaited<ReturnType<typeof requestPreviewContainer<T>>>> {
+    for (;;) {
+        const container = previewContainerClient(env, containerIndex, undefined, state.overflowToken)
+        try {
+            return await requestPreviewContainer(container, request)
+        } catch (error) {
+            if (error instanceof PreviewAdmissionError && state.renewals < maxAttempts && options.refreshAdmissionToken !== undefined) {
+                state.renewals += 1
+                const recovered = await recoverOverflowAccess(env, routingKey, options, request)
+                if (recovered.status === 'success') {
+                    return {status: 'success', value: recovered.value}
+                }
+                if (recovered.status === 'token') {
+                    state.overflowToken = recovered.token
+                    continue
+                }
+                throw recovered.error
+            }
+            throw error
+        }
+    }
+}
+
+type OverflowRecovery<T> = {status: 'success'; value: T} | {status: 'token'; token: string} | {status: 'failed'; error: unknown}
+
+async function recoverOverflowAccess<T>(
+    env: PreviewGeneratorEnv,
+    routingKey: string,
+    options: PreviewContainerRequestOptions,
+    request: (container: PreviewContainerClient) => Promise<T>,
+): Promise<OverflowRecovery<T>> {
+    const refreshedAdmission = options.refreshAdmissionToken ? await options.refreshAdmissionToken() : undefined
+    if (!refreshedAdmission) {
+        return {
+            status: 'failed',
+            error: new PreviewAdmissionError('Image processing admission could not be renewed'),
+        }
+    }
+
+    let lastError: unknown = new PreviewAdmissionError('Image processing admission could not be renewed')
+
+    for (const containerIndex of buildContainerIndices(env, routingKey, options)) {
+        let capturedOverflowToken: string | undefined
+        const container = previewContainerClient(env, containerIndex, refreshedAdmission, undefined, (token) => {
+            capturedOverflowToken = token
+        })
+
+        try {
+            const result = await requestPreviewContainer(container, request)
+            if (result.status === 'success') {
+                return {status: 'success', value: result.value}
+            }
+            if (capturedOverflowToken) {
+                return {status: 'token', token: capturedOverflowToken}
+            }
+            lastError = result.error
+        } catch (error) {
+            return {status: 'failed', error}
+        }
+    }
+
+    return {status: 'failed', error: lastError}
 }
 
 async function requestPreviewContainer<T>(

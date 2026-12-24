@@ -426,6 +426,67 @@ describe('SvelteKit character API routes', () => {
         expect(JSON.parse(saved?.height_chart_json ?? '{}')).toMatchObject({height: {meters: 1.75}})
     })
 
+    it('returns renewal admission status and Retry-After for an expired height chart conversion admission', async () => {
+        const csrfToken = await seedOwner()
+        await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
+        const form = new FormData()
+        form.set(
+            'heightChartJson',
+            JSON.stringify({
+                version: 1,
+                height: {meters: 1.75},
+                image: null,
+                calibration: {
+                    headYPercent: 5,
+                    footYPercent: 95,
+                    footIsVirtual: false,
+                    nameTagXPercent: 50,
+                },
+            }),
+        )
+        form.set('heightChartImage', createPngFile(100, 200))
+        let admissionCalls = 0
+        let imageCalls = 0
+        const backendFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(String(input))
+            if (url.pathname === '/api/internal/image-processing') {
+                return Response.json({ok: true})
+            }
+            if (url.pathname === '/api/internal/image-processing/admit') {
+                admissionCalls += 1
+                if (admissionCalls === 1) {
+                    return Response.json({token: 'expired-admission-token'})
+                }
+                return Response.json({error: 'Too many image processing requests'}, {status: 429, headers: {'retry-after': '60'}})
+            }
+            if (url.pathname.includes('/images/height-chart')) {
+                imageCalls += 1
+                expect(new Headers(init?.headers).get('x-image-admission')).toBe('expired-admission-token')
+                return Response.json({error: 'Invalid image processing admission'}, {status: 403})
+            }
+            throw new Error(`Unexpected backend request: ${url.pathname}`)
+        })
+
+        const response = await call(
+            (await import('./[id]/height-chart/+server')).PUT,
+            {
+                method: 'PUT',
+                path: '/api/characters/char-1/height-chart',
+                params: {id: 'char-1'},
+                body: form,
+                sessionToken,
+                csrfToken,
+            },
+            {HONO: {fetch: backendFetch}},
+        )
+
+        expect(response.status).toBe(429)
+        expect(response.headers.get('retry-after')).toBe('60')
+        expect(admissionCalls).toBe(2)
+        expect(imageCalls).toBe(1)
+        await expect(response.json()).resolves.toEqual({error: 'Image processing admission could not be renewed'})
+    })
+
     it('falls back to the previous backend gallery replacement handler before consuming uploads', async () => {
         const csrfToken = await seedOwner()
         const payload = JSON.stringify({

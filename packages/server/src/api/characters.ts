@@ -37,6 +37,7 @@ import {
     generateMediaPreviewWithContainer,
     generateNsfwBlurImage,
     mediaPreviewContainerIndex,
+    PreviewAdmissionError,
     PreviewValidationError,
 } from '../media/previewGeneration'
 import {
@@ -397,11 +398,18 @@ function imageAdmissionRefresher(
     return async () => {
         const admission = await acquireImageProcessingAdmission(c, currentUser, operation, subject)
         if (admission.kind === 'response') {
+            const status = admission.response.status
+            const retryAfter = admission.response.headers.get('retry-after')
             await admission.response.body?.cancel().catch(() => undefined)
-            return undefined
+            throw new PreviewAdmissionError('Image processing admission could not be renewed', status, retryAfter)
         }
         return admission.kind === 'token' ? admission.token : undefined
     }
+}
+
+function previewAdmissionErrorResponse(error: PreviewAdmissionError): Response {
+    const init = error.retryAfter ? {'Retry-After': error.retryAfter} : undefined
+    return jsonResponse(ErrorResponseSchema, {error: error.message}, error.status, init)
 }
 
 async function acquireImageAdmission(
@@ -1741,7 +1749,7 @@ async function finishToyhouseImportItemCompletion(
         await deleteR2Objects(c.env.MEDIA_BUCKET, completedKeys)
         const failure = mediaCompletionFailure(error, referenceId)
         await markToyhouseImportItemFailed(c.env.DB, currentUser.id, item.id, failure.message)
-        return jsonResponse(ErrorResponseSchema, {error: failure.message}, failure.status)
+        return jsonResponse(ErrorResponseSchema, {error: failure.message}, failure.status, mediaCompletionFailureHeaders(failure))
     }
 
     return jsonResponse(
@@ -1864,7 +1872,7 @@ async function uploadHeightChartImage(
     file: File,
     admissionToken?: string,
     refreshAdmissionToken?: () => Promise<string | undefined>,
-): Promise<{image: CompletedGalleryUpload; objectKey: string} | {error: string; status: 400}> {
+): Promise<{image: CompletedGalleryUpload; objectKey: string} | {error: string; status: 400} | Response> {
     const source = await validateGalleryImage(file, 'Height chart image')
 
     if ('error' in source) {
@@ -1888,6 +1896,10 @@ async function uploadHeightChartImage(
             {priority: 'interactive', admissionToken, refreshAdmissionToken},
         )
     } catch (error) {
+        if (error instanceof PreviewAdmissionError) {
+            return previewAdmissionErrorResponse(error)
+        }
+
         if (error instanceof PreviewValidationError) {
             return {error: 'Height chart image could not be processed', status: 400}
         }
@@ -1985,7 +1997,7 @@ async function completeStagedHeightChartImage(
     upload: CompletedChunkedUpload,
     admissionToken?: string,
     refreshAdmissionToken?: () => Promise<string | undefined>,
-): Promise<{image: CompletedGalleryUpload; objectKey: string} | {error: string; status: 400}> {
+): Promise<{image: CompletedGalleryUpload; objectKey: string} | {error: string; status: 400} | Response> {
     const stagingKey = galleryUploadObjectKey(
         characterHeightChartImageObjectKey(userId, characterId, upload.imageKey, upload.contentType),
         true,
@@ -2053,6 +2065,10 @@ async function completeStagedHeightChartImage(
                 {priority: 'interactive', admissionToken, refreshAdmissionToken},
             )
         } catch (error) {
+            if (error instanceof PreviewAdmissionError) {
+                return previewAdmissionErrorResponse(error)
+            }
+
             if (error instanceof PreviewValidationError) {
                 return {error: 'Height chart image could not be processed', status: 400}
             }
@@ -3094,7 +3110,17 @@ function describeError(error: unknown): string {
     }
 }
 
-function mediaCompletionFailure(error: unknown, referenceId: string): {message: string; status: 400 | 409 | 429 | 500} {
+type MediaCompletionFailure = {message: string; status: number; retryAfter?: string | null}
+
+function mediaCompletionFailure(error: unknown, referenceId: string): MediaCompletionFailure {
+    if (error instanceof PreviewAdmissionError) {
+        return {
+            message: error.message,
+            status: error.status >= 400 && error.status <= 599 ? error.status : 500,
+            retryAfter: error.retryAfter,
+        }
+    }
+
     if (error instanceof GalleryUploadValidationError) {
         return {message: error.message, status: 400}
     }
@@ -3120,9 +3146,13 @@ function mediaCompletionFailure(error: unknown, referenceId: string): {message: 
     }
 }
 
+function mediaCompletionFailureHeaders(failure: MediaCompletionFailure): HeadersInit | undefined {
+    return failure.retryAfter ? {'Retry-After': failure.retryAfter} : undefined
+}
+
 function mediaCompletionErrorResponse(error: unknown, referenceId: string): Response {
     const failure = mediaCompletionFailure(error, referenceId)
-    return jsonResponse(ErrorResponseSchema, {error: failure.message}, failure.status)
+    return jsonResponse(ErrorResponseSchema, {error: failure.message}, failure.status, mediaCompletionFailureHeaders(failure))
 }
 
 function existingMediaVariantKey(media: CharacterMediaRecord, rating: MediaRating): string | null {
