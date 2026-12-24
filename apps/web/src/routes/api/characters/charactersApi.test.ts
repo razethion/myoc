@@ -29,26 +29,38 @@ const db = useTestDatabase()
 const mediaBaseUrl = 'https://media.test'
 const sessionToken = 'session-token'
 
-function createHandoff() {
+function createBackendService(options: {previewWidth?: number; previewHeight?: number} = {}) {
     const requests: Array<{url: string; init?: RequestInit}> = []
+    const previewWidth = options.previewWidth ?? 512
+    const previewHeight = options.previewHeight ?? 512
     const fetcher = {
         fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-            requests.push({url: String(input), init})
-            return Response.json({ok: true}, {status: 202})
+            const url = new URL(String(input))
+            requests.push({url: url.href, init})
+
+            if (url.pathname.startsWith('/api/internal/image-queue/')) {
+                return Response.json({ok: true}, {status: 202})
+            }
+
+            if (url.pathname.endsWith('/images/square') || url.pathname.endsWith('/images/blur')) {
+                return new Response(createAvifBytes(512, 512) as unknown as BodyInit, {headers: {'content-type': 'image/avif'}})
+            }
+
+            if (url.pathname.endsWith('/images/preview') || url.pathname.endsWith('/images/height-chart')) {
+                return new Response(createAvifBytes(previewWidth, previewHeight) as unknown as BodyInit, {
+                    headers: {
+                        'content-type': 'image/avif',
+                        'x-preview-animated': 'false',
+                        'x-preview-height': String(previewHeight),
+                        'x-preview-width': String(previewWidth),
+                    },
+                })
+            }
+
+            return new Response(null, {status: 404})
         }),
     }
     return {fetcher, requests}
-}
-
-function createMockPreviewContainer() {
-    const fetch = vi.fn(
-        async () => new Response(createAvifBytes(512, 512) as unknown as BodyInit, {headers: {'content-type': 'image/avif'}}),
-    )
-    const namespace = {
-        idFromName: () => 'preview-container-id',
-        get: () => ({fetch}),
-    }
-    return namespace as unknown as DurableObjectNamespace
 }
 
 function testEnv(overrides: Record<string, unknown> = {}) {
@@ -57,10 +69,8 @@ function testEnv(overrides: Record<string, unknown> = {}) {
         DB: db,
         MEDIA_BUCKET: createMockR2Bucket(),
         MEDIA_PUBLIC_BASE_URL: mediaBaseUrl,
-        MYOC_DOCKER_SHARP_CONTAINER: createMockPreviewContainer(),
-        PREVIEW_PROCESSOR_TOKEN: 'preview-token',
         IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
-        HONO: {fetch: vi.fn(async () => Response.json({ok: true}, {status: 202}))},
+        HONO: createBackendService().fetcher,
         IMAGE_UPLOAD_NETWORK_RATE_LIMITER: {limit: vi.fn(async () => ({success: true}))},
         IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER: {limit: vi.fn(async () => ({success: true}))},
         ...overrides,
@@ -147,10 +157,11 @@ describe('SvelteKit character API routes', () => {
         expect(await queryOne<{count: number}>('SELECT COUNT(*) AS count FROM character_folders')).toMatchObject({count: 0})
     })
 
-    it('creates characters with a profile image using the web Worker container and R2 bindings', async () => {
+    it('creates characters with a profile image using backend image processing and R2 bindings', async () => {
         const csrfToken = await seedOwner()
         const mediaBucket = createMockR2Bucket()
-        const bindings = {MEDIA_BUCKET: mediaBucket}
+        const backend = createBackendService()
+        const bindings = {MEDIA_BUCKET: mediaBucket, HONO: backend.fetcher}
 
         const response = await call(
             createCharacter as typeof CreateCharacterHandler,
@@ -180,6 +191,63 @@ describe('SvelteKit character API routes', () => {
         })
         expect(vi.mocked(mediaBucket.put)).toHaveBeenCalledWith(
             `characters/owner/${body.character.id}/profile/${body.character.profileImageKey}.avif`,
+            expect.any(Uint8Array),
+            expect.objectContaining({httpMetadata: expect.objectContaining({contentType: 'image/avif'})}),
+        )
+        expect(backend.requests).toHaveLength(1)
+        expect(backend.requests[0]?.url).toMatch(/^https:\/\/myoc-backend\/api\/internal\/image-processing\/\d+\/images\/square$/)
+        expect(new Headers(backend.requests[0]?.init?.headers).get('authorization')).toBeNull()
+    })
+
+    it('saves an uploaded height chart image through backend image processing', async () => {
+        const csrfToken = await seedOwner()
+        await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
+        const mediaBucket = createMockR2Bucket()
+        const backend = createBackendService({previewWidth: 100, previewHeight: 200})
+        const form = new FormData()
+        form.set(
+            'heightChartJson',
+            JSON.stringify({
+                version: 1,
+                height: {meters: 1.8288},
+                image: null,
+                calibration: {
+                    headYPercent: 4.567,
+                    footYPercent: 94.321,
+                    footIsVirtual: false,
+                    nameTagXPercent: 52.345,
+                },
+            }),
+        )
+        form.set('heightChartImage', createPngFile(100, 200))
+
+        const response = await call(
+            (await import('./[id]/height-chart/+server')).PUT,
+            {
+                method: 'PUT',
+                path: '/api/characters/char-1/height-chart',
+                params: {id: 'char-1'},
+                body: form,
+                sessionToken,
+                csrfToken,
+            },
+            {MEDIA_BUCKET: mediaBucket, HONO: backend.fetcher},
+        )
+
+        expect(response.status).toBe(200)
+        await expect(response.json()).resolves.toMatchObject({
+            heightChart: {
+                height: {meters: 1.8288},
+                image: {contentType: 'image/avif', naturalWidth: 100, naturalHeight: 200},
+            },
+        })
+        expect(backend.requests).toHaveLength(1)
+        expect(backend.requests[0]?.url).toMatch(/^https:\/\/myoc-backend\/api\/internal\/image-processing\/\d+\/images\/height-chart$/)
+        expect(new Headers(backend.requests[0]?.init?.headers).get('authorization')).toBeNull()
+        expect(backend.requests[0]?.init?.body).toBeInstanceOf(ReadableStream)
+        expect(backend.requests[0]?.init).toMatchObject({duplex: 'half'})
+        expect(vi.mocked(mediaBucket.put)).toHaveBeenCalledWith(
+            expect.stringMatching(/^characters\/owner\/char-1\/height-chart\/.+\.avif$/),
             expect.any(Uint8Array),
             expect.objectContaining({httpMetadata: expect.objectContaining({contentType: 'image/avif'})}),
         )
@@ -307,7 +375,7 @@ describe('SvelteKit character API routes', () => {
     it('creates, reads with ETag, lists, cancels and retries image upload jobs', async () => {
         const csrfToken = await seedOwner()
         await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
-        const handoff = createHandoff()
+        const handoff = createBackendService()
         const form = new FormData()
         form.set('kind', 'character-profile')
         form.set('targetId', 'char-1')
@@ -334,7 +402,7 @@ describe('SvelteKit character API routes', () => {
         expect(handoff.requests[0]?.url).toBe('https://myoc-backend/api/internal/image-queue/upload')
         expect(handoff.requests[0]?.init).toMatchObject({
             method: 'POST',
-            headers: {authorization: 'Bearer preview-token', 'content-type': 'application/json'},
+            headers: {'content-type': 'application/json'},
         })
         expect(JSON.parse(String(handoff.requests[0]?.init?.body))).toMatchObject({
             version: 1,
@@ -392,6 +460,83 @@ describe('SvelteKit character API routes', () => {
         })
         expect(canceled.status).toBe(200)
         await expect(canceled.json()).resolves.toMatchObject({job: {state: 'canceled'}})
+    })
+
+    it('delegates retry to the backend when an image upload failure report is pending', async () => {
+        const csrfToken = await seedOwner()
+        await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
+        const form = new FormData()
+        form.set('kind', 'character-profile')
+        form.set('targetId', 'char-1')
+        form.set('batchId', 'batch-pending')
+        form.set('source', createPngFile(512, 512))
+        const created = await call(createImageUpload, {
+            method: 'POST',
+            path: '/api/image-uploads',
+            body: form,
+            headers: {'idempotency-key': 'upload-key-pending'},
+            sessionToken,
+            csrfToken,
+        })
+        expect(created.status).toBe(202)
+        const createdBody = (await created.json()) as {job: {id: string}}
+        await db
+            .prepare(
+                "UPDATE image_upload_jobs SET state = 'failed', error_code = 'processor_failed', error_message = 'Failed' WHERE id = ?",
+            )
+            .bind(createdBody.job.id)
+            .run()
+        await db
+            .prepare(
+                `UPDATE image_processing_tasks
+                 SET state = 'failed', failure_event_id = run_id, error_code = 'processor_failed',
+                     error_message = 'Failed', failure_reported_at = NULL
+                 WHERE job_id = ?`,
+            )
+            .bind(createdBody.job.id)
+            .run()
+
+        const backendFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            expect(String(input)).toBe(`https://example.test/api/image-uploads/${createdBody.job.id}/retry`)
+            expect(init?.method).toBe('POST')
+            const headers = new Headers(init?.headers)
+            expect(headers.get('cookie')).toBe(`myoc_session=${sessionToken}`)
+            expect(headers.get('idempotency-key')).toBe('retry-pending-key')
+            expect(headers.get('x-csrf-token')).toBe(csrfToken)
+            return Response.json(
+                {
+                    job: {
+                        id: createdBody.job.id,
+                        batchId: 'batch-pending',
+                        state: 'waiting',
+                        kind: 'character-profile',
+                        result: null,
+                        error: null,
+                        createdAt: '2026-12-23T00:00:00.000Z',
+                        updatedAt: '2026-12-23T00:00:00.000Z',
+                    },
+                    statusUrl: `/api/image-uploads/${createdBody.job.id}`,
+                },
+                {status: 202},
+            )
+        })
+
+        const retried = await call(
+            retryImageUpload,
+            {
+                method: 'POST',
+                path: `/api/image-uploads/${createdBody.job.id}/retry`,
+                params: {jobId: createdBody.job.id},
+                headers: {'idempotency-key': 'retry-pending-key'},
+                sessionToken,
+                csrfToken,
+            },
+            {HONO: {fetch: backendFetch}},
+        )
+
+        expect(retried.status).toBe(202)
+        expect(backendFetch).toHaveBeenCalledOnce()
+        await expect(retried.json()).resolves.toMatchObject({job: {id: createdBody.job.id, state: 'waiting'}})
     })
 
     it('protects image upload jobs from other users', async () => {

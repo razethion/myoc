@@ -479,17 +479,11 @@ export async function retryImageUploadJob(
         throw new ImageUploadConflictError('Only a failed upload can be retried')
     }
 
-    await reportPendingImageTaskFailures(env, {jobId})
-    const unreportedFailure = await env.DB.prepare(
-        `SELECT 1
-         FROM image_processing_tasks
-         WHERE job_id = ? AND state = 'failed' AND failure_event_id IS NOT NULL AND failure_reported_at IS NULL
-         LIMIT 1`,
-    )
-        .bind(jobId)
-        .first<number>()
+    if (env.IMAGE_PROCESSING_DLQ) {
+        await reportPendingImageTaskFailures(env, {jobId})
+    }
 
-    if (unreportedFailure !== null) {
+    if (await hasUnreportedImageTaskFailures(env.DB, jobId)) {
         throw new ImageUploadConflictError('The image upload failure report is pending. Try again later.')
     }
 
@@ -1936,7 +1930,7 @@ const IMAGE_QUEUE_HANDOFF_BASE_URL = 'https://myoc-backend/api/internal/image-qu
 
 async function sendUploadProcessingMessage(env: MediaRuntimeBindings, message: ImageUploadProcessingMessage): Promise<void> {
     if (env.HONO) {
-        await sendImageQueueHandoff(env.HONO, env.PREVIEW_PROCESSOR_TOKEN, '/upload', message)
+        await sendImageQueueHandoff(env.HONO, '/upload', message)
         return
     }
 
@@ -1948,14 +1942,9 @@ async function sendUploadProcessingMessage(env: MediaRuntimeBindings, message: I
 }
 
 async function sendUploadFailureMessage(
-    env: Pick<MediaRuntimeBindings, 'IMAGE_PROCESSING_DLQ' | 'HONO' | 'PREVIEW_PROCESSOR_TOKEN'>,
+    env: Pick<MediaRuntimeBindings, 'IMAGE_PROCESSING_DLQ'>,
     message: ImageProcessingFailureMessage,
 ): Promise<void> {
-    if (env.HONO) {
-        await sendImageQueueHandoff(env.HONO, env.PREVIEW_PROCESSOR_TOKEN, '/upload-failure', message)
-        return
-    }
-
     if (!env.IMAGE_PROCESSING_DLQ) {
         throw new Error('Image processing dead-letter queue binding is not configured.')
     }
@@ -1963,15 +1952,10 @@ async function sendUploadFailureMessage(
     await env.IMAGE_PROCESSING_DLQ.send(message, {contentType: 'json'})
 }
 
-async function sendImageQueueHandoff(handoff: Fetcher, token: string | undefined, path: string, message: unknown): Promise<void> {
-    if (!token) {
-        throw new Error('Preview processor token binding is not configured.')
-    }
-
+async function sendImageQueueHandoff(handoff: Fetcher, path: string, message: unknown): Promise<void> {
     const response = await handoff.fetch(`${IMAGE_QUEUE_HANDOFF_BASE_URL}${path}`, {
         method: 'POST',
         headers: {
-            authorization: `Bearer ${token}`,
             'content-type': 'application/json',
         },
         body: JSON.stringify(message),
@@ -1982,8 +1966,22 @@ async function sendImageQueueHandoff(handoff: Fetcher, token: string | undefined
     }
 }
 
+export async function hasUnreportedImageTaskFailures(db: D1Database, jobId: string): Promise<boolean> {
+    const row = await db
+        .prepare(
+            `SELECT 1
+             FROM image_processing_tasks
+             WHERE job_id = ? AND state = 'failed' AND failure_event_id IS NOT NULL AND failure_reported_at IS NULL
+             LIMIT 1`,
+        )
+        .bind(jobId)
+        .first<number>()
+
+    return row !== null
+}
+
 async function reportPendingImageTaskFailures(
-    env: Pick<MediaRuntimeBindings, 'DB' | 'IMAGE_PROCESSING_DLQ' | 'HONO' | 'PREVIEW_PROCESSOR_TOKEN'>,
+    env: Pick<MediaRuntimeBindings, 'DB' | 'IMAGE_PROCESSING_DLQ'>,
     filter: {jobId?: string; taskId?: string} = {},
 ): Promise<void> {
     const conditions = ["state = 'failed'", 'failure_event_id IS NOT NULL', 'failure_reported_at IS NULL']

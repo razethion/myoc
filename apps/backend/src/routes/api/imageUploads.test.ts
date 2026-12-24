@@ -77,27 +77,23 @@ describe('image upload API', () => {
         expect(response.status).toBe(401)
     })
 
-    it('scopes internal queue handoff to authenticated upload messages and failure reports', async () => {
+    it('scopes internal queue handoff to the service binding and upload messages', async () => {
         const processingQueue = createQueue()
-        const deadLetterQueue = createQueue()
-        const env = createEnv({
-            PREVIEW_PROCESSOR_TOKEN: 'internal-token',
-            IMAGE_PROCESSING_QUEUE: processingQueue,
-            IMAGE_PROCESSING_DLQ: deadLetterQueue as unknown as Bindings['IMAGE_PROCESSING_DLQ'],
-        })
+        const env = createEnv({IMAGE_PROCESSING_QUEUE: processingQueue})
         const taskId = crypto.randomUUID()
         const uploadMessage = {version: 1, kind: 'upload', taskId}
-        const headers = {authorization: 'Bearer internal-token', 'content-type': 'application/json'}
+        const headers = {'content-type': 'application/json'}
 
-        const unauthorized = await apiRoutes.request(
+        const external = await apiRoutes.request(
             'https://example.com/internal/image-queue/upload',
-            {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(uploadMessage)},
+            {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
             env,
         )
-        expect(unauthorized.status).toBe(401)
+        expect(external.status).toBe(404)
+        expect(vi.mocked(processingQueue.send)).not.toHaveBeenCalled()
 
         const maintenance = await apiRoutes.request(
-            'https://example.com/internal/image-queue/upload',
+            'https://myoc-backend/internal/image-queue/upload',
             {
                 method: 'POST',
                 headers,
@@ -109,48 +105,14 @@ describe('image upload API', () => {
         expect(vi.mocked(processingQueue.send)).not.toHaveBeenCalled()
 
         const acceptedUpload = await apiRoutes.request(
-            'https://example.com/internal/image-queue/upload',
+            'https://myoc-backend/internal/image-queue/upload',
             {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
             env,
         )
         expect(acceptedUpload.status).toBe(202)
         expect(vi.mocked(processingQueue.send)).toHaveBeenCalledWith(uploadMessage, {contentType: 'json'})
 
-        const regenerationFailure = {
-            version: 1,
-            kind: 'thumbnail-regeneration',
-            taskId: 'task-1',
-            runId: 'run-1',
-            errorCode: 'task_failed',
-            error: 'failed',
-        }
-        const rejectedFailure = await apiRoutes.request(
-            'https://example.com/internal/image-queue/upload-failure',
-            {method: 'POST', headers, body: JSON.stringify(regenerationFailure)},
-            env,
-        )
-        expect(rejectedFailure.status).toBe(400)
-        expect(vi.mocked(deadLetterQueue.send)).not.toHaveBeenCalled()
-
-        const uploadFailure = {
-            version: 1,
-            kind: 'upload',
-            taskId,
-            failureId: 'failure-1',
-            jobId: crypto.randomUUID(),
-            errorCode: 'invalid_image',
-            error: 'Image could not be processed.',
-        }
-        const acceptedFailure = await apiRoutes.request(
-            'https://example.com/internal/image-queue/upload-failure',
-            {method: 'POST', headers, body: JSON.stringify(uploadFailure)},
-            env,
-        )
-        expect(acceptedFailure.status).toBe(202)
-        expect(vi.mocked(deadLetterQueue.send)).toHaveBeenCalledWith(uploadFailure, {contentType: 'json'})
-
         const unavailableEnv = createEnv({
-            PREVIEW_PROCESSOR_TOKEN: 'internal-token',
             IMAGE_PROCESSING_QUEUE: {
                 send: vi.fn(async () => {
                     throw new Error('queue unavailable')
@@ -158,7 +120,7 @@ describe('image upload API', () => {
             } as unknown as Bindings['IMAGE_PROCESSING_QUEUE'],
         })
         const unavailable = await apiRoutes.request(
-            'https://example.com/internal/image-queue/upload',
+            'https://myoc-backend/internal/image-queue/upload',
             {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
             unavailableEnv,
         )

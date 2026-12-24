@@ -7,6 +7,7 @@ import {
     createSquareImageUploadJob,
     getImageUploadBatchStatus,
     getImageUploadStatus,
+    hasUnreportedImageTaskFailures,
     ImageUploadConflictError,
     ImageUploadKindSchema,
     ImageUploadQuotaError,
@@ -121,6 +122,19 @@ export async function handleRetryImageUpload(c: ApiContext): Promise<Response> {
 
     if (!currentUser) {
         return jsonResponse(ErrorResponseSchema, {error: 'Authentication required'}, 401)
+    }
+
+    if (c.env.HONO && (await hasUnreportedImageTaskFailures(c.env.DB, c.param('jobId')))) {
+        const retryUrl = new URL(`/api/image-uploads/${encodeURIComponent(c.param('jobId'))}/retry`, c.url)
+        const headers = new Headers(c.request.headers)
+        headers.delete('content-length')
+        headers.delete('expect')
+        headers.delete('transfer-encoding')
+
+        return await c.env.HONO.fetch(retryUrl.toString(), {
+            headers,
+            method: 'POST',
+        })
     }
 
     const limited = await enforceImageUploadRateLimits(c, currentUser.id)

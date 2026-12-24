@@ -68,17 +68,8 @@
       }
     }
   ],
-  "durable_objects": {
-    "bindings": [
-      {
-        "name": "MYOC_DOCKER_SHARP_CONTAINER",
-        "class_name": "MyocDockerSharpContainer",
-        "script_name": "myoc-backend"
-      }
-    ]
-  },
   "secrets": {
-    "required": ["PREVIEW_PROCESSOR_TOKEN", "RECENT_FEED_CURSOR_SECRET"]
+    "required": ["RECENT_FEED_CURSOR_SECRET"]
   },
   "services": [
     {

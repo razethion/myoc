@@ -21,7 +21,9 @@ export const handle: Handle = async ({event, resolve}) => {
     try {
         let response: Response
 
-        if (handler === 'hono') {
+        if (handler === 'hono' && event.url.pathname.startsWith('/api/internal/')) {
+            response = Response.json({error: 'Not found'}, {status: 404, headers: {'x-content-type-options': 'nosniff'}})
+        } else if (handler === 'hono') {
             const backend = env.HONO
 
             if (!backend) {

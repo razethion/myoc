@@ -15,9 +15,53 @@ const GALLERY_PREVIEW_DIMENSION_TOLERANCE = 1
 const GALLERY_PREVIEW_CONTAINER_MAX_ATTEMPTS = 3
 const GALLERY_PREVIEW_CONTAINER_RETRY_DELAY_MS = 1_000
 const GALLERY_NSFW_BLUR_MAX_WIDTH = 960
-const MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT = 8
+export const MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT = 8
+const INTERNAL_IMAGE_PROCESSING_BASE_URL = 'https://myoc-backend/api/internal/image-processing'
 
 type PreviewGeneratorEnv = PreviewGeneratorBindings
+
+type PreviewContainerClient = {
+    fetch(input: string, init?: RequestInit & {duplex?: 'half'}): Promise<Response>
+}
+
+function assertPreviewContainerConfigured(env: PreviewGeneratorEnv, message = 'Preview container binding is not configured.'): void {
+    if (!env.HONO && !env.MYOC_DOCKER_SHARP_CONTAINER) {
+        throw new Error(message)
+    }
+}
+
+function previewContainerClient(env: PreviewGeneratorEnv, containerIndex: number): PreviewContainerClient {
+    const backend = env.HONO
+
+    if (backend) {
+        return {
+            fetch: async (input, init = {}) => {
+                const requestUrl = new URL(input)
+                const path = requestUrl.pathname + requestUrl.search
+                const headers = new Headers(init.headers)
+                headers.delete('authorization')
+                const proxiedInit: RequestInit & {duplex?: 'half'} = {...init, headers, method: init.method ?? 'POST'}
+
+                if (init.body instanceof ReadableStream) {
+                    proxiedInit.duplex = 'half'
+                }
+
+                return await backend.fetch(`${INTERNAL_IMAGE_PROCESSING_BASE_URL}/${containerIndex}${path}`, proxiedInit)
+            },
+        }
+    }
+
+    const containerNamespace = env.MYOC_DOCKER_SHARP_CONTAINER
+
+    if (!containerNamespace) {
+        throw new Error('Preview container binding is not configured.')
+    }
+
+    const container = containerNamespace.get(containerNamespace.idFromName(`myoc-docker-sharp-${containerIndex}`))
+    return {
+        fetch: async (input, init) => await container.fetch(input, init),
+    }
+}
 
 export type PreviewSourceImage = {
     width: number
@@ -73,9 +117,7 @@ export async function generateMediaPreviewWithContainer(
     image: PreviewSourceImage,
     options: PreviewContainerRequestOptions = {},
 ): Promise<GeneratedGalleryPreview> {
-    if (!env.MYOC_DOCKER_SHARP_CONTAINER) {
-        throw new Error('Preview container binding is not configured.')
-    }
+    assertPreviewContainerConfigured(env)
 
     return await withPreviewContainerRetry(env, sourceUrl, options, async (container) => {
         const response = await container.fetch('https://container/images/preview', {
@@ -96,9 +138,7 @@ export async function generateNsfwBlurImage(
     preview: Pick<GeneratedGalleryPreview, 'bytes' | 'height' | 'width'>,
     options: PreviewContainerRequestOptions = {},
 ): Promise<GeneratedNsfwBlur> {
-    if (!env.MYOC_DOCKER_SHARP_CONTAINER) {
-        throw new Error('Preview container binding is not configured.')
-    }
+    assertPreviewContainerConfigured(env)
 
     return await withPreviewContainerRetry(env, String(preview.width), options, async (container) => {
         const response = await container.fetch('https://container/images/blur', {
@@ -146,9 +186,7 @@ export async function generateSquareImageWithContainer(
     routingKey: string,
     options: PreviewContainerRequestOptions = {},
 ): Promise<GeneratedSquareImage> {
-    if (!env.MYOC_DOCKER_SHARP_CONTAINER) {
-        throw new Error('Image container binding is not configured.')
-    }
+    assertPreviewContainerConfigured(env, 'Image container binding is not configured.')
 
     return await withPreviewContainerRetry(env, routingKey, options, async (container) => {
         const response = await container.fetch('https://container/images/square', {
@@ -182,9 +220,7 @@ export async function repairAvifColorWithContainer(
     routingKey: string,
     options: PreviewContainerRequestOptions = {},
 ): Promise<RepairedAvifColor> {
-    if (!env.MYOC_DOCKER_SHARP_CONTAINER) {
-        throw new Error('Image container binding is not configured.')
-    }
+    assertPreviewContainerConfigured(env, 'Image container binding is not configured.')
 
     return await withPreviewContainerRetry(env, routingKey, options, async (container) => {
         const response = await container.fetch('https://container/images/repair-color', {
@@ -247,9 +283,7 @@ export async function generateGalleryOutputsWithContainer(
     routingKey: string,
     options: PreviewContainerRequestOptions = {},
 ): Promise<GeneratedGalleryOutputs> {
-    if (!env.MYOC_DOCKER_SHARP_CONTAINER) {
-        throw new Error('Image container binding is not configured.')
-    }
+    assertPreviewContainerConfigured(env, 'Image container binding is not configured.')
 
     return await withPreviewContainerRetry(env, routingKey, options, async (container) => {
         const response = await container.fetch(`https://container/images/gallery?blur=${includeBlur ? '1' : '0'}`, {
@@ -312,9 +346,7 @@ export async function generateHeightChartImageWithContainer(
     routingKey: string,
     options: PreviewContainerRequestOptions = {priority: 'interactive'},
 ): Promise<GeneratedGalleryPreview> {
-    if (!env.MYOC_DOCKER_SHARP_CONTAINER) {
-        throw new Error('Image container binding is not configured.')
-    }
+    assertPreviewContainerConfigured(env, 'Image container binding is not configured.')
 
     return await withPreviewContainerRetry(env, routingKey, options, async (container) => {
         const response = await container.fetch('https://container/images/height-chart', {
@@ -334,12 +366,9 @@ async function withPreviewContainerRetry<T>(
     env: PreviewGeneratorEnv,
     routingKey: string,
     options: PreviewContainerRequestOptions,
-    request: (container: DurableObjectStub) => Promise<T>,
+    request: (container: PreviewContainerClient) => Promise<T>,
 ): Promise<T> {
-    const containerNamespace = env.MYOC_DOCKER_SHARP_CONTAINER
-    if (!containerNamespace) {
-        throw new Error('Preview container binding is not configured.')
-    }
+    assertPreviewContainerConfigured(env)
 
     const maxAttempts = options.maxAttempts ?? GALLERY_PREVIEW_CONTAINER_MAX_ATTEMPTS
     const firstContainerIndex = options.containerIndex ?? mediaPreviewContainerIndex(routingKey)
@@ -350,8 +379,7 @@ async function withPreviewContainerRetry<T>(
     let lastError: unknown = new Error('No preview container was selected.')
 
     for (const containerIndex of containerIndices) {
-        const id = containerNamespace.idFromName(`myoc-docker-sharp-${containerIndex}`)
-        const container = containerNamespace.get(id)
+        const container = previewContainerClient(env, containerIndex)
         const result = await requestPreviewContainer(container, request)
 
         if (result.status === 'success') {
@@ -382,8 +410,8 @@ async function withPreviewContainerRetry<T>(
 }
 
 async function requestPreviewContainer<T>(
-    container: DurableObjectStub,
-    request: (container: DurableObjectStub) => Promise<T>,
+    container: PreviewContainerClient,
+    request: (container: PreviewContainerClient) => Promise<T>,
 ): Promise<{status: 'success'; value: T} | {status: 'busy' | 'failed'; error: unknown}> {
     try {
         return {status: 'success', value: await request(container)}

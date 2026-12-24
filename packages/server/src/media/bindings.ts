@@ -12,4 +12,4 @@ export type MediaRuntimeBindings = {
     IMAGE_UPLOAD_ACCOUNT_RATE_LIMITER?: RateLimit
 }
 
-export type PreviewGeneratorBindings = Pick<MediaRuntimeBindings, 'MYOC_DOCKER_SHARP_CONTAINER' | 'PREVIEW_PROCESSOR_TOKEN'>
+export type PreviewGeneratorBindings = Pick<MediaRuntimeBindings, 'HONO' | 'MYOC_DOCKER_SHARP_CONTAINER' | 'PREVIEW_PROCESSOR_TOKEN'>

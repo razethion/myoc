@@ -3424,7 +3424,7 @@ async function generateMediaPreviewImage(
 
 /* istanbul ignore next -- blur generation is route-tested; remaining branch is a defensive content-type fallback. */
 async function putNsfwBlurImage(
-    env: Pick<ApiBindings, 'MYOC_DOCKER_SHARP_CONTAINER' | 'PREVIEW_PROCESSOR_TOKEN'>,
+    env: Pick<ApiBindings, 'HONO' | 'MYOC_DOCKER_SHARP_CONTAINER' | 'PREVIEW_PROCESSOR_TOKEN'>,
     bucket: R2Bucket,
     userId: string,
     characterId: string,
@@ -4675,7 +4675,7 @@ async function deleteR2ObjectIfPresent(bucket: R2Bucket, objectKey: string | nul
 }
 
 async function validateProfileImage(
-    env: Pick<ApiBindings, 'MYOC_DOCKER_SHARP_CONTAINER' | 'PREVIEW_PROCESSOR_TOKEN'>,
+    env: Pick<ApiBindings, 'HONO' | 'MYOC_DOCKER_SHARP_CONTAINER' | 'PREVIEW_PROCESSOR_TOKEN'>,
     file: File | JsonProfileImage | null,
     label = 'Character profile image',
 ): Promise<
