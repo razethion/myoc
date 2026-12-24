@@ -1,8 +1,13 @@
 const ADMISSION_TOKEN_TTL_MS = 55_000
 const ADMISSION_TOKEN_OPERATION_MAX_LENGTH = 64
+const ADMISSION_TOKEN_SUBJECT_MAX_LENGTH = 200
+
+type ImageAdmissionKind = 'admission' | 'overflow'
 
 type ImageAdmissionPayload = {
+    kind: ImageAdmissionKind
     operation: string
+    subject: string
     expiresAt: number
     nonce: string
 }
@@ -32,13 +37,15 @@ async function importAdmissionKey(secret: string): Promise<CryptoKey> {
     return await crypto.subtle.importKey('raw', keyBytes, {name: 'HMAC', hash: 'SHA-256'}, false, ['sign', 'verify'])
 }
 
-export async function createImageAdmissionToken(secret: string, operation: string): Promise<string> {
+async function createImageToken(secret: string, kind: ImageAdmissionKind, operation: string, subject: string): Promise<string> {
     if (!secret) {
         throw new Error('Image processing admission signing secret is unavailable')
     }
 
     const payload: ImageAdmissionPayload = {
+        kind,
         operation,
+        subject,
         expiresAt: Date.now() + ADMISSION_TOKEN_TTL_MS,
         nonce: crypto.randomUUID(),
     }
@@ -48,7 +55,21 @@ export async function createImageAdmissionToken(secret: string, operation: strin
     return `${encodedPayload}.${base64UrlEncode(new Uint8Array(signature))}`
 }
 
-export async function verifyImageAdmissionToken(secret: string, token: string, operation: string): Promise<{nonce: string} | null> {
+export async function createImageAdmissionToken(secret: string, operation: string, subject: string): Promise<string> {
+    return await createImageToken(secret, 'admission', operation, subject)
+}
+
+export async function createImageOverflowToken(secret: string, operation: string, subject: string): Promise<string> {
+    return await createImageToken(secret, 'overflow', operation, subject)
+}
+
+async function verifyImageToken(
+    secret: string,
+    token: string,
+    kind: ImageAdmissionKind,
+    operation: string,
+    expectedSubject?: string,
+): Promise<{nonce: string; subject: string} | null> {
     if (!secret) {
         return null
     }
@@ -96,9 +117,14 @@ export async function verifyImageAdmissionToken(secret: string, token: string, o
     const now = Date.now()
 
     if (
+        record.kind !== kind ||
         typeof record.operation !== 'string' ||
         record.operation.length > ADMISSION_TOKEN_OPERATION_MAX_LENGTH ||
         record.operation !== operation ||
+        typeof record.subject !== 'string' ||
+        record.subject.length === 0 ||
+        record.subject.length > ADMISSION_TOKEN_SUBJECT_MAX_LENGTH ||
+        (expectedSubject !== undefined && record.subject !== expectedSubject) ||
         typeof record.expiresAt !== 'number' ||
         !Number.isFinite(record.expiresAt) ||
         record.expiresAt <= now ||
@@ -109,5 +135,21 @@ export async function verifyImageAdmissionToken(secret: string, token: string, o
         return null
     }
 
-    return {nonce: record.nonce}
+    return {nonce: record.nonce, subject: record.subject}
+}
+
+export async function verifyImageAdmissionToken(
+    secret: string,
+    token: string,
+    operation: string,
+): Promise<{nonce: string; subject: string} | null> {
+    return await verifyImageToken(secret, token, 'admission', operation)
+}
+
+export async function verifyImageOverflowToken(
+    secret: string,
+    token: string,
+    operation: string,
+): Promise<{nonce: string; subject: string} | null> {
+    return await verifyImageToken(secret, token, 'overflow', operation)
 }

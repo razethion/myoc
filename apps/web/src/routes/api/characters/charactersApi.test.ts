@@ -322,31 +322,45 @@ describe('SvelteKit character API routes', () => {
         expect(fallbackFetch).toHaveBeenCalledTimes(2)
     })
 
-    it('falls back to the previous backend height-chart handler before consuming uploads when admission is unavailable', async () => {
+    it('keeps the admission refusal before consuming a staged height-chart upload', async () => {
         const csrfToken = await seedOwner()
         await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
         const form = new FormData()
-        form.set('heightChartJson', JSON.stringify({version: 1}))
+        form.set(
+            'heightChartJson',
+            JSON.stringify({
+                version: 1,
+                height: {meters: 1.5},
+                image: null,
+                calibration: {
+                    headYPercent: 5,
+                    footYPercent: 95,
+                    footIsVirtual: false,
+                    nameTagXPercent: 50,
+                },
+            }),
+        )
         form.set(
             'heightChartImageUpload',
             JSON.stringify({uploadId: 'upload-1', imageKey: 'image-key', contentType: 'image/png', parts: []}),
         )
-        const fallbackFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const backendFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = new URL(String(input))
             if (url.pathname === '/api/internal/image-processing') {
                 return Response.json({ok: true})
             }
             if (url.pathname === '/api/internal/image-processing/admit') {
-                return Response.json({error: 'Too many image processing requests'}, {status: 429})
+                expect(init?.method).toBe('POST')
+                const headers = new Headers(init?.headers)
+                expect(headers.get('cookie')).toBe(`myoc_session=${sessionToken}`)
+                expect(headers.get('x-csrf-token')).toBe(csrfToken)
+                await expect(new Response(init?.body as BodyInit).json()).resolves.toEqual({
+                    operation: 'height-chart',
+                    subject: 'character:char-1',
+                })
+                return Response.json({error: 'Too many image processing requests'}, {status: 429, headers: {'retry-after': '60'}})
             }
-            expect(url.pathname).toBe('/api/characters/char-1/height-chart')
-            expect(init?.method).toBe('PUT')
-            const headers = new Headers(init?.headers)
-            expect(headers.get('cookie')).toBe(`myoc_session=${sessionToken}`)
-            expect(headers.get('x-csrf-token')).toBe(csrfToken)
-            const forwardedForm = await new Response(init?.body as BodyInit, {headers}).formData()
-            expect(forwardedForm.get('heightChartImageUpload')).toContain('upload-1')
-            return Response.json({heightChart: {version: 1}}, {status: 200})
+            throw new Error(`Unexpected backend request: ${url.pathname}`)
         })
 
         const response = await call(
@@ -359,11 +373,57 @@ describe('SvelteKit character API routes', () => {
                 sessionToken,
                 csrfToken,
             },
-            {HONO: {fetch: fallbackFetch}},
+            {HONO: {fetch: backendFetch}},
+        )
+
+        expect(response.status).toBe(429)
+        expect(response.headers.get('retry-after')).toBe('60')
+        expect(backendFetch).toHaveBeenCalledTimes(2)
+    })
+
+    it('saves height chart metadata without requesting image conversion admission', async () => {
+        const csrfToken = await seedOwner()
+        await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
+        const form = new FormData()
+        form.set(
+            'heightChartJson',
+            JSON.stringify({
+                version: 1,
+                height: {meters: 1.75},
+                image: null,
+                calibration: {
+                    headYPercent: 5,
+                    footYPercent: 95,
+                    footIsVirtual: false,
+                    nameTagXPercent: 50,
+                },
+            }),
+        )
+        const backendFetch = vi.fn(async (input: RequestInfo | URL) => {
+            const url = new URL(String(input))
+            if (url.pathname === '/api/internal/image-processing') {
+                return Response.json({ok: true})
+            }
+            throw new Error(`Unexpected backend request: ${url.pathname}`)
+        })
+
+        const response = await call(
+            (await import('./[id]/height-chart/+server')).PUT,
+            {
+                method: 'PUT',
+                path: '/api/characters/char-1/height-chart',
+                params: {id: 'char-1'},
+                body: form,
+                sessionToken,
+                csrfToken,
+            },
+            {HONO: {fetch: backendFetch}},
         )
 
         expect(response.status).toBe(200)
-        expect(fallbackFetch).toHaveBeenCalledTimes(3)
+        expect(backendFetch).toHaveBeenCalledOnce()
+        const saved = await queryOne<{height_chart_json: string}>('SELECT height_chart_json FROM characters WHERE id = ?', ['char-1'])
+        expect(JSON.parse(saved?.height_chart_json ?? '{}')).toMatchObject({height: {meters: 1.75}})
     })
 
     it('falls back to the previous backend gallery replacement handler before consuming uploads', async () => {
@@ -410,7 +470,7 @@ describe('SvelteKit character API routes', () => {
         expect(fallbackFetch).toHaveBeenCalledTimes(2)
     })
 
-    it('falls back to the previous backend gallery replacement handler when conversion admission is unavailable', async () => {
+    it('keeps the admission refusal before consuming a gallery replacement upload', async () => {
         const csrfToken = await seedOwner()
         await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
         await seedMedia({id: 'media-1', userId: 'owner', characterId: 'char-1', sfwImageKey: 'sfw'})
@@ -424,21 +484,23 @@ describe('SvelteKit character API routes', () => {
                 parts: [{partNumber: 1, etag: 'etag-1'}],
             },
         })
-        const fallbackFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const backendFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = new URL(String(input))
             if (url.pathname === '/api/internal/image-processing') {
                 return Response.json({ok: true})
             }
             if (url.pathname === '/api/internal/image-processing/admit') {
-                return Response.json({error: 'Too many image processing requests'}, {status: 429})
+                expect(init?.method).toBe('POST')
+                const headers = new Headers(init?.headers)
+                expect(headers.get('cookie')).toBe(`myoc_session=${sessionToken}`)
+                expect(headers.get('x-csrf-token')).toBe(csrfToken)
+                await expect(new Response(init?.body as BodyInit).json()).resolves.toEqual({
+                    operation: 'preview',
+                    subject: 'media:media-1',
+                })
+                return Response.json({error: 'Too many image processing requests'}, {status: 429, headers: {'retry-after': '60'}})
             }
-            expect(url.pathname).toBe('/api/characters/char-1/media/media-1/chunked/complete')
-            expect(init?.method).toBe('POST')
-            const headers = new Headers(init?.headers)
-            expect(headers.get('cookie')).toBe(`myoc_session=${sessionToken}`)
-            expect(headers.get('x-csrf-token')).toBe(csrfToken)
-            await expect(new Response(init?.body as BodyInit).text()).resolves.toBe(payload)
-            return Response.json({media: {id: 'media-1'}}, {status: 200})
+            throw new Error(`Unexpected backend request: ${url.pathname}`)
         })
 
         const response = await call(
@@ -452,11 +514,12 @@ describe('SvelteKit character API routes', () => {
                 sessionToken,
                 csrfToken,
             },
-            {HONO: {fetch: fallbackFetch}},
+            {HONO: {fetch: backendFetch}},
         )
 
-        expect(response.status).toBe(200)
-        expect(fallbackFetch).toHaveBeenCalledTimes(3)
+        expect(response.status).toBe(429)
+        expect(response.headers.get('retry-after')).toBe('60')
+        expect(backendFetch).toHaveBeenCalledTimes(2)
     })
 
     it('falls back to the previous backend folder handler when internal image processing is unavailable', async () => {

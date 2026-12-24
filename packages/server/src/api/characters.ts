@@ -236,7 +236,7 @@ type ValidatedProfileImage = {
 type NewFolderInput = {
     name: string
     parentFolderId: string | null
-    folderImage: ValidatedProfileImage | null
+    folderImage: File | JsonProfileImage | null
 }
 
 type CharacterRecord = {
@@ -384,21 +384,91 @@ type MediaCompletionContext = {
     admissions?: Partial<Record<MediaRating, MediaVariantAdmission>>
 }
 
+async function acquireImageAdmission(
+    c: CharacterRouteContext,
+    currentUser: CurrentUser,
+    operation: 'preview' | 'blur' | 'square' | 'height-chart',
+    subject: string,
+): Promise<{response?: Response; token?: string}> {
+    const admission = await acquireImageProcessingAdmission(c, currentUser, operation, subject)
+    if (admission.kind === 'response') {
+        return {response: admission.response}
+    }
+    return {token: admission.kind === 'token' ? admission.token : undefined}
+}
+
+async function validateProfileImageWithAdmission(
+    c: CharacterRouteContext,
+    currentUser: CurrentUser,
+    file: File | JsonProfileImage | null,
+    label: string,
+    subject: string,
+): Promise<ValidatedProfileImage | Response> {
+    let admissionToken: string | undefined
+    if (file && !(file instanceof File && file.size === 0)) {
+        const admission = await acquireImageAdmission(c, currentUser, 'square', subject)
+        if (admission.response) {
+            return admission.response
+        }
+        admissionToken = admission.token
+    }
+
+    const result = await validateProfileImage(c.env, file, label, admissionToken)
+    if ('error' in result) {
+        return jsonResponse(ErrorResponseSchema, {error: result.error}, result.status)
+    }
+    return result
+}
+
+async function validateOptionalFolderImage(
+    c: CharacterRouteContext,
+    currentUser: CurrentUser,
+    file: File | JsonProfileImage | null,
+    subject: string,
+): Promise<ValidatedProfileImage | Response | null> {
+    if (!file) {
+        return null
+    }
+    return await validateProfileImageWithAdmission(c, currentUser, file, 'Folder image', subject)
+}
+
+async function resolveHeightChartImageUploadWithAdmission(
+    c: CharacterRouteContext,
+    currentUser: CurrentUser,
+    characterId: string,
+    form: FormData,
+): Promise<Awaited<ReturnType<typeof resolveHeightChartImageUpload>>> {
+    const imageFileValue = form.get('heightChartImage')
+    const needsImageConversion = form.get('heightChartImageUpload') !== null || (imageFileValue instanceof File && imageFileValue.size > 0)
+    let admissionToken: string | undefined
+
+    if (needsImageConversion) {
+        const admission = await acquireImageAdmission(c, currentUser, 'height-chart', `character:${characterId}`)
+        if (admission.response) {
+            return admission.response
+        }
+        admissionToken = admission.token
+    }
+
+    return await resolveHeightChartImageUpload(c, form, currentUser.id, characterId, admissionToken)
+}
+
 async function acquireMediaVariantAdmissions(
     c: CharacterRouteContext,
+    currentUser: CurrentUser,
     ratings: MediaRating[],
-    fallbackRequest: Request = c.request,
+    subject: string,
 ): Promise<Partial<Record<MediaRating, MediaVariantAdmission>> | Response> {
     const admissions: Partial<Record<MediaRating, MediaVariantAdmission>> = {}
 
     for (const rating of ratings) {
         const admission: MediaVariantAdmission = {}
-        const preview = await acquireImageProcessingAdmission(c, 'preview', fallbackRequest)
+        const preview = await acquireImageProcessingAdmission(c, currentUser, 'preview', subject)
         if (preview.kind === 'response') return preview.response
         if (preview.kind === 'token') admission.preview = preview.token
 
         if (rating === 'nsfw') {
-            const blur = await acquireImageProcessingAdmission(c, 'blur', fallbackRequest)
+            const blur = await acquireImageProcessingAdmission(c, currentUser, 'blur', subject)
             if (blur.kind === 'response') return blur.response
             if (blur.kind === 'token') admission.blur = blur.token
         }
@@ -597,9 +667,14 @@ export async function handleCreateFolder(c: CharacterRouteContext): Promise<Resp
         return input
     }
 
+    const folderImage = await validateOptionalFolderImage(c, currentUser, input.folderImage, `user:${currentUser.id}`)
+    if (folderImage instanceof Response) {
+        return folderImage
+    }
+
     const now = toSqlTimestamp(new Date())
     const folderId = crypto.randomUUID()
-    const folderImageKey = input.folderImage ? `avif-${crypto.randomUUID()}` : null
+    const folderImageKey = folderImage ? `avif-${crypto.randomUUID()}` : null
     const folder: CharacterFolderRecord = {
         id: folderId,
         user_id: currentUser.id,
@@ -612,15 +687,15 @@ export async function handleCreateFolder(c: CharacterRouteContext): Promise<Resp
     }
 
     const uploadedObjectKey =
-        input.folderImage && folderImageKey ? characterFolderImageObjectKey(currentUser.id, folder.id, folderImageKey) : null
+        folderImage && folderImageKey ? characterFolderImageObjectKey(currentUser.id, folder.id, folderImageKey) : null
 
     try {
-        if (input.folderImage && uploadedObjectKey) {
-            await retainThumbnailOriginal(c.env, uploadedObjectKey, input.folderImage.source.bytes, input.folderImage.source.contentType)
-            await c.env.MEDIA_BUCKET.put(uploadedObjectKey, input.folderImage.bytes, {
+        if (folderImage && uploadedObjectKey) {
+            await retainThumbnailOriginal(c.env, uploadedObjectKey, folderImage.source.bytes, folderImage.source.contentType)
+            await c.env.MEDIA_BUCKET.put(uploadedObjectKey, folderImage.bytes, {
                 httpMetadata: {
                     cacheControl: REVOCABLE_MEDIA_CACHE_CONTROL,
-                    contentType: input.folderImage.contentType,
+                    contentType: folderImage.contentType,
                 },
             })
         }
@@ -675,13 +750,7 @@ async function validateNewFolderInput(c: CharacterRouteContext, currentUser: Cur
         return jsonResponse(ErrorResponseSchema, {error: 'Parent folder not found'}, 404)
     }
 
-    const folderImage = parsed.folderImage ? await validateProfileImage(c.env, parsed.folderImage, 'Folder image') : null
-
-    if (folderImage && 'error' in folderImage) {
-        return jsonResponse(ErrorResponseSchema, {error: folderImage.error}, folderImage.status)
-    }
-
-    return {name: nameResult.name, parentFolderId: parentResult.folderId, folderImage}
+    return {name: nameResult.name, parentFolderId: parentResult.folderId, folderImage: parsed.folderImage}
 }
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive parameter fallbacks. */
@@ -768,10 +837,16 @@ export async function handleUpdateFolderImage(c: CharacterRouteContext): Promise
     }
 
     const file = form.get('folderImage') ?? form.get('folder-image')
-    const folderImageResult = await validateProfileImage(c.env, file instanceof File ? file : null, 'Folder image')
+    const folderImageResult = await validateProfileImageWithAdmission(
+        c,
+        currentUser,
+        file instanceof File ? file : null,
+        'Folder image',
+        `folder:${folder.id}`,
+    )
 
-    if ('error' in folderImageResult) {
-        return jsonResponse(ErrorResponseSchema, {error: folderImageResult.error}, folderImageResult.status)
+    if (folderImageResult instanceof Response) {
+        return folderImageResult
     }
 
     const folderImageKey = `avif-${crypto.randomUUID()}`
@@ -928,10 +1003,16 @@ export async function handleCreateCharacter(c: CharacterRouteContext): Promise<R
         return jsonResponse(ErrorResponseSchema, {error: 'Folder not found'}, 404)
     }
 
-    const profileImageResult = await validateProfileImage(c.env, parsed.profileImage)
+    const profileImageResult = await validateProfileImageWithAdmission(
+        c,
+        currentUser,
+        parsed.profileImage,
+        'Character profile image',
+        `user:${currentUser.id}`,
+    )
 
-    if ('error' in profileImageResult) {
-        return jsonResponse(ErrorResponseSchema, {error: profileImageResult.error}, profileImageResult.status)
+    if (profileImageResult instanceof Response) {
+        return profileImageResult
     }
 
     const now = new Date()
@@ -1085,10 +1166,16 @@ export async function handleUpdateCharacterProfileImage(c: CharacterRouteContext
 
     const {currentUser, character, form} = owned
     const file = form.get('profileImage') ?? form.get('character-profile-photo')
-    const profileImageResult = await validateProfileImage(c.env, file instanceof File ? file : null)
+    const profileImageResult = await validateProfileImageWithAdmission(
+        c,
+        currentUser,
+        file instanceof File ? file : null,
+        'Character profile image',
+        `character:${character.id}`,
+    )
 
-    if ('error' in profileImageResult) {
-        return jsonResponse(ErrorResponseSchema, {error: profileImageResult.error}, profileImageResult.status)
+    if (profileImageResult instanceof Response) {
+        return profileImageResult
     }
 
     const profileImageKey = `avif-${crypto.randomUUID()}`
@@ -1135,31 +1222,12 @@ export async function handleUpdateCharacterProfileImage(c: CharacterRouteContext
 }
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive DB cleanup paths. */
-async function prepareHeightChartImageSave(c: CharacterRouteContext): Promise<{response?: Response; admissionToken?: string}> {
+export async function handleSaveHeightChart(c: CharacterRouteContext): Promise<Response> {
     const legacyResponse = await fallbackToLegacyBackendForImageProcessing(c)
 
     if (legacyResponse) {
-        return {response: legacyResponse}
+        return legacyResponse
     }
-
-    if (!(await c.getCurrentUser())) {
-        return {response: jsonResponse(ErrorResponseSchema, {error: 'Authentication required'}, 401)}
-    }
-
-    const admission = await acquireImageProcessingAdmission(c, 'height-chart')
-    if (admission.kind === 'response') {
-        return {response: admission.response}
-    }
-
-    return {admissionToken: admission.kind === 'token' ? admission.token : undefined}
-}
-
-export async function handleSaveHeightChart(c: CharacterRouteContext): Promise<Response> {
-    const prepared = await prepareHeightChartImageSave(c)
-    if (prepared.response) {
-        return prepared.response
-    }
-    const heightChartAdmissionToken = prepared.admissionToken
 
     const owned = await requireOwnedCharacterMultipartForm(c, HEIGHT_CHART_MAX_MULTIPART_REQUEST_BYTES, 'Height chart image')
 
@@ -1181,7 +1249,7 @@ export async function handleSaveHeightChart(c: CharacterRouteContext): Promise<R
         return jsonResponse(ErrorResponseSchema, {error: preliminaryHeightChart.error}, 400)
     }
 
-    const upload = await resolveHeightChartImageUpload(c, form, currentUser.id, character.id, heightChartAdmissionToken)
+    const upload = await resolveHeightChartImageUploadWithAdmission(c, currentUser, character.id, form)
 
     if (upload instanceof Response) {
         return upload
@@ -1575,14 +1643,13 @@ export async function handleCompleteToyhouseImportItem(c: CharacterRouteContext)
         return jsonResponse(ErrorResponseSchema, {error: itemId.error}, 400)
     }
 
-    const fallbackRequest = c.env.HONO ? (c.request.clone() as typeof c.request) : c.request
     const complete = await parseChunkedMediaCompleteBody(c)
 
     if ('error' in complete) {
         return jsonResponse(ErrorResponseSchema, {error: complete.error}, complete.status)
     }
 
-    return await finishToyhouseImportItemCompletion(c, currentUser, itemId.value, complete, fallbackRequest)
+    return await finishToyhouseImportItemCompletion(c, currentUser, itemId.value, complete)
 }
 
 async function finishToyhouseImportItemCompletion(
@@ -1590,7 +1657,6 @@ async function finishToyhouseImportItemCompletion(
     currentUser: CurrentUser,
     itemId: string,
     complete: ParsedChunkedMediaComplete,
-    fallbackRequest: Request,
 ): Promise<Response> {
     const item = await getToyhouseImportItem(c.env.DB, currentUser.id, itemId)
 
@@ -1634,7 +1700,7 @@ async function finishToyhouseImportItemCompletion(
         )
     }
 
-    const admissions = await acquireMediaVariantAdmissions(c, [item.rating], fallbackRequest)
+    const admissions = await acquireMediaVariantAdmissions(c, currentUser, [item.rating], `character:${item.character_id}`)
     if (admissions instanceof Response) {
         return admissions
     }
@@ -1675,7 +1741,6 @@ export async function handleCompleteGalleryChunkedUpload(c: CharacterRouteContex
 
     const {currentUser, character} = owned
 
-    const fallbackRequest = c.env.HONO ? (c.request.clone() as typeof c.request) : c.request
     const complete = await parseChunkedMediaCompleteBody(c)
 
     if ('error' in complete) {
@@ -1709,7 +1774,7 @@ export async function handleCompleteGalleryChunkedUpload(c: CharacterRouteContex
     const ratings: MediaRating[] = []
     if (sfwUpload) ratings.push('sfw')
     if (nsfwUpload) ratings.push('nsfw')
-    const admissions = await acquireMediaVariantAdmissions(c, ratings, fallbackRequest)
+    const admissions = await acquireMediaVariantAdmissions(c, currentUser, ratings, `character:${character.id}`)
     if (admissions instanceof Response) {
         return admissions
     }
@@ -2079,14 +2144,13 @@ export async function handleCompleteGalleryReplacementChunkedUpload(c: Character
 
     const {currentUser, character, media} = owned
 
-    const fallbackRequest = c.env.HONO ? (c.request.clone() as typeof c.request) : c.request
     const complete = await parseChunkedMediaCompleteBody(c)
 
     if ('error' in complete) {
         return jsonResponse(ErrorResponseSchema, {error: complete.error}, complete.status)
     }
 
-    return await finishGalleryReplacementCompletion(c, currentUser, character, media, complete, fallbackRequest)
+    return await finishGalleryReplacementCompletion(c, currentUser, character, media, complete)
 }
 
 async function finishGalleryReplacementCompletion(
@@ -2095,7 +2159,6 @@ async function finishGalleryReplacementCompletion(
     character: CharacterRecord,
     media: CharacterMediaRecord,
     complete: ParsedChunkedMediaComplete,
-    fallbackRequest: Request,
 ): Promise<Response> {
     const {artists, sfwUpload, nsfwUpload} = complete
     const removeSfw = normalizePermanentConfirmation(complete.body.removeSfw)
@@ -2110,7 +2173,7 @@ async function finishGalleryReplacementCompletion(
     const ratings: MediaRating[] = []
     if (sfwUpload) ratings.push('sfw')
     if (nsfwUpload) ratings.push('nsfw')
-    const admissions = await acquireMediaVariantAdmissions(c, ratings, fallbackRequest)
+    const admissions = await acquireMediaVariantAdmissions(c, currentUser, ratings, `media:${media.id}`)
     if (admissions instanceof Response) {
         return admissions
     }
@@ -4860,6 +4923,7 @@ async function validateProfileImage(
     env: Pick<ApiBindings, 'HONO' | 'MYOC_DOCKER_SHARP_CONTAINER' | 'PREVIEW_PROCESSOR_TOKEN'>,
     file: File | JsonProfileImage | null,
     label = 'Character profile image',
+    admissionToken?: string,
 ): Promise<
     | ValidatedProfileImage
     | {
@@ -4877,7 +4941,7 @@ async function validateProfileImage(
         return profileImage
     }
 
-    const normalized = await normalizeProfileImagePayload(profileImage, label, env)
+    const normalized = await normalizeProfileImagePayload(profileImage, label, env, admissionToken)
 
     if ('error' in normalized) {
         return normalized

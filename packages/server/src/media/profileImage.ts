@@ -55,6 +55,7 @@ export async function normalizeProfileImagePayload(
     image: ProfileImagePayload,
     label: string,
     env: PreviewGeneratorBindings,
+    admissionToken?: string,
 ): Promise<
     | NormalizedProfileImagePayload
     | {
@@ -82,6 +83,7 @@ export async function normalizeProfileImagePayload(
         const sourceContentType = contentType as 'image/jpeg' | 'image/png' | 'image/webp'
         const normalized = await generateSquareImageWithContainer(env, image.bytes, crypto.randomUUID(), {
             sourceContentType,
+            admissionToken,
         })
         return {...normalized, source: {bytes: image.bytes, contentType: sourceContentType}}
     } catch {

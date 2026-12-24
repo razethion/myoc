@@ -1,4 +1,5 @@
 import {jsonError} from '../http/json'
+import type {CurrentUser} from '../session'
 import type {ApiContext} from './types'
 
 const INTERNAL_IMAGE_PROCESSING_URL = 'https://myoc-backend/api/internal/image-processing'
@@ -61,8 +62,9 @@ export async function fallbackToLegacyBackendForImageProcessing(c: ApiContext): 
 
 export async function acquireImageProcessingAdmission(
     c: ApiContext,
+    currentUser: CurrentUser,
     operation: ImageProcessingOperation,
-    fallbackRequest: Request = c.request,
+    subject: string,
 ): Promise<ImageProcessingAdmission> {
     const backend = c.env.HONO
 
@@ -75,16 +77,19 @@ export async function acquireImageProcessingAdmission(
     try {
         admissionResponse = await backend.fetch(`${INTERNAL_IMAGE_PROCESSING_URL}/admit`, {
             method: 'POST',
-            headers: {'content-type': 'application/json'},
-            body: JSON.stringify({operation}),
+            headers: {
+                'content-type': 'application/json',
+                'x-csrf-token': currentUser.csrfToken,
+                cookie: c.request.headers.get('cookie') ?? '',
+            },
+            body: JSON.stringify({operation, subject}),
         })
     } catch {
-        return await fallbackAfterAdmissionFailure(c, fallbackRequest)
+        return {kind: 'response', response: jsonError('Image processing service is unavailable', 503)}
     }
 
     if (!admissionResponse.ok) {
-        await admissionResponse.body?.cancel().catch(() => undefined)
-        return await fallbackAfterAdmissionFailure(c, fallbackRequest)
+        return {kind: 'response', response: admissionResponse}
     }
 
     let token: unknown
@@ -97,21 +102,9 @@ export async function acquireImageProcessingAdmission(
     }
 
     if (typeof token !== 'string' || token.length === 0) {
-        return await fallbackAfterAdmissionFailure(c, fallbackRequest)
+        await admissionResponse.body?.cancel().catch(() => undefined)
+        return {kind: 'response', response: jsonError('Image processing service is unavailable', 503)}
     }
 
     return {kind: 'token', token}
-}
-
-async function fallbackAfterAdmissionFailure(c: ApiContext, fallbackRequest: Request): Promise<ImageProcessingAdmission> {
-    try {
-        const fallback = await forwardToLegacyBackend(c, fallbackRequest)
-        if (fallback) {
-            return {kind: 'response', response: fallback}
-        }
-    } catch {
-        // Fall through to the service unavailable response.
-    }
-
-    return {kind: 'response', response: jsonError('Image processing service is unavailable', 503)}
 }

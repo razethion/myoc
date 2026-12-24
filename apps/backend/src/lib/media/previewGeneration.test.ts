@@ -159,7 +159,7 @@ describe('generateMediaPreviewWithContainer', () => {
             'Container preview failed with 429',
         )
 
-        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 8}, (_, index) => `myoc-docker-sharp-${index}`)))
+        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 4}, (_, index) => `myoc-docker-sharp-${index + 4}`)))
     })
 
     it('reports busy after all interactive capacity is in use', async () => {
@@ -173,10 +173,10 @@ describe('generateMediaPreviewWithContainer', () => {
             'Container preview failed with 429',
         )
 
-        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 8}, (_, index) => `myoc-docker-sharp-${index}`)))
+        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 4}, (_, index) => `myoc-docker-sharp-${index + 4}`)))
     })
 
-    it('uses the whole pool when a caller supplies a starting container', async () => {
+    it('uses the backend container range when a caller supplies a starting container', async () => {
         const requestedContainers: string[] = []
         const env = routedPreviewEnvironment(async (containerName) => {
             requestedContainers.push(containerName)
@@ -188,7 +188,72 @@ describe('generateMediaPreviewWithContainer', () => {
         )
 
         expect(requestedContainers[0]).toBe('myoc-docker-sharp-7')
-        expect(new Set(requestedContainers).size).toBe(8)
+        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 4}, (_, index) => `myoc-docker-sharp-${index + 4}`)))
+    })
+
+    it('hands busy Web container work to backend overflow containers', async () => {
+        const requests: Array<{url: string; headers: Headers}> = []
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+                if (url.pathname.includes('/overflow/')) {
+                    return avifResponse(100, 80)
+                }
+                return new Response(null, {
+                    status: 429,
+                    headers: {'x-image-overflow-token': 'overflow-token'},
+                })
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+
+        await expect(
+            generateMediaPreviewWithContainer(env, sourceUrl, {width: 100, height: 80}, {admissionToken: 'admission-token'}),
+        ).resolves.toMatchObject({width: 100, height: 80})
+
+        const webRequests = requests.filter((request) => !request.url.includes('/overflow/'))
+        expect(webRequests).toHaveLength(4)
+        expect(webRequests.every((request) => request.headers.get('x-image-admission') === 'admission-token')).toBe(true)
+        expect(webRequests.every((request) => /\/[0-3]\/images\/preview$/.test(new URL(request.url).pathname))).toBe(true)
+        const overflowRequest = requests.find((request) => request.url.includes('/overflow/'))
+        expect(overflowRequest?.url).toMatch(/\/overflow\/[4-7]\/images\/preview$/)
+        expect(overflowRequest?.headers.get('x-image-overflow')).toBe('overflow-token')
+    })
+
+    it('uses backend overflow after mixed busy and transient Web failures', async () => {
+        vi.useFakeTimers()
+        const requests: Array<{url: string; headers: Headers}> = []
+        const webResponses = [
+            new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token'}}),
+            new Response(null, {status: 503}),
+            new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token'}}),
+            new Response(null, {status: 503}),
+        ]
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+                if (url.pathname.includes('/overflow/')) {
+                    return avifResponse(100, 80)
+                }
+                return webResponses.shift() ?? new Response(null, {status: 503})
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        const generation = generateMediaPreviewWithContainer(env, sourceUrl, {width: 100, height: 80}, {admissionToken: 'admission-token'})
+
+        await vi.runAllTimersAsync()
+
+        await expect(generation).resolves.toMatchObject({width: 100, height: 80})
+        expect(requests.some((request) => request.url.includes('/overflow/'))).toBe(true)
+        expect(requests.find((request) => request.url.includes('/overflow/'))?.headers.get('x-image-overflow')).toBe('overflow-token')
     })
 
     it('retries a non-Error container failure', async () => {
@@ -312,7 +377,7 @@ describe('mediaPreviewContainerIndex', () => {
     it('maps the same key to one stable configured container', () => {
         const first = mediaPreviewContainerIndex('media-1:sfw')
 
-        expect(first).toBeGreaterThanOrEqual(0)
+        expect(first).toBeGreaterThanOrEqual(4)
         expect(first).toBeLessThan(8)
         expect(mediaPreviewContainerIndex('media-1:sfw')).toBe(first)
     })
@@ -428,7 +493,7 @@ describe('repairAvifColorWithContainer', () => {
         await expect(
             repairAvifColorWithContainer(previewEnvironment([], fetch), source, 'size-chart.avif', {maxAttempts: 1}),
         ).rejects.toThrow('Container AVIF color repair failed with 429')
-        expect(fetch).toHaveBeenCalledTimes(8)
+        expect(fetch).toHaveBeenCalledTimes(4)
     })
 
     it.each([

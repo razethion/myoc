@@ -17,6 +17,8 @@ const GALLERY_PREVIEW_CONTAINER_RETRY_DELAY_MS = 1_000
 const GALLERY_NSFW_BLUR_MAX_WIDTH = 960
 export const MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT = 8
 export const WEB_IMAGE_PROCESSING_CONTAINER_COUNT = 4
+const BACKEND_IMAGE_PROCESSING_START_INDEX = WEB_IMAGE_PROCESSING_CONTAINER_COUNT
+const BACKEND_IMAGE_PROCESSING_CONTAINER_COUNT = MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT - WEB_IMAGE_PROCESSING_CONTAINER_COUNT
 const INTERNAL_IMAGE_PROCESSING_BASE_URL = 'https://myoc-backend/api/internal/image-processing'
 
 type PreviewGeneratorEnv = PreviewGeneratorBindings
@@ -31,27 +33,27 @@ function assertPreviewContainerConfigured(env: PreviewGeneratorEnv, message = 'P
     }
 }
 
-function previewContainerClient(env: PreviewGeneratorEnv, containerIndex: number, admissionToken?: string): PreviewContainerClient {
+function previewContainerClient(
+    env: PreviewGeneratorEnv,
+    containerIndex: number,
+    admissionToken?: string,
+    overflowToken?: string,
+    onOverflowToken?: (token: string) => void,
+): PreviewContainerClient {
     const backend = env.HONO
 
     if (backend) {
         return {
-            fetch: async (input, init = {}) => {
-                const requestUrl = new URL(input)
-                const path = requestUrl.pathname + requestUrl.search
-                const headers = new Headers(init.headers)
-                headers.delete('authorization')
-                if (admissionToken) {
-                    headers.set('x-image-admission', admissionToken)
-                }
-                const proxiedInit: RequestInit & {duplex?: 'half'} = {...init, headers, method: init.method ?? 'POST'}
-
-                if (init.body instanceof ReadableStream) {
-                    proxiedInit.duplex = 'half'
-                }
-
-                return await backend.fetch(`${INTERNAL_IMAGE_PROCESSING_BASE_URL}/${containerIndex}${path}`, proxiedInit)
-            },
+            fetch: async (input, init = {}) =>
+                await fetchBackendPreview({
+                    backend,
+                    containerIndex,
+                    input,
+                    init,
+                    admissionToken,
+                    overflowToken,
+                    onOverflowToken,
+                }),
         }
     }
 
@@ -65,6 +67,46 @@ function previewContainerClient(env: PreviewGeneratorEnv, containerIndex: number
     return {
         fetch: async (input, init) => await container.fetch(input, init),
     }
+}
+
+type BackendPreviewRequest = {
+    backend: NonNullable<PreviewGeneratorEnv['HONO']>
+    containerIndex: number
+    input: string
+    init: RequestInit & {duplex?: 'half'}
+    admissionToken?: string
+    overflowToken?: string
+    onOverflowToken?: (token: string) => void
+}
+
+async function fetchBackendPreview(request: BackendPreviewRequest): Promise<Response> {
+    const requestUrl = new URL(request.input)
+    const path = requestUrl.pathname + requestUrl.search
+    const headers = new Headers(request.init.headers)
+    headers.delete('authorization')
+    const overflow = request.overflowToken
+    let endpoint = `${INTERNAL_IMAGE_PROCESSING_BASE_URL}/${request.containerIndex}${path}`
+
+    if (overflow) {
+        headers.set('x-image-overflow', overflow)
+        endpoint = `${INTERNAL_IMAGE_PROCESSING_BASE_URL}/overflow/${request.containerIndex}${path}`
+    } else if (request.admissionToken) {
+        headers.set('x-image-admission', request.admissionToken)
+    }
+
+    const proxiedInit: RequestInit & {duplex?: 'half'} = {...request.init, headers, method: request.init.method ?? 'POST'}
+    if (request.init.body instanceof ReadableStream) {
+        proxiedInit.duplex = 'half'
+    }
+
+    const response = await request.backend.fetch(endpoint, proxiedInit)
+    if (!overflow && request.onOverflowToken) {
+        const overflowToken = response.headers.get('x-image-overflow-token')
+        if (overflowToken) {
+            request.onOverflowToken(overflowToken)
+        }
+    }
+    return response
 }
 
 export type PreviewSourceImage = {
@@ -375,18 +417,80 @@ async function withPreviewContainerRetry<T>(
 ): Promise<T> {
     assertPreviewContainerConfigured(env)
 
-    const containerCount = env.HONO ? WEB_IMAGE_PROCESSING_CONTAINER_COUNT : MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT
+    const range = previewContainerRange(env)
     const maxAttempts = options.maxAttempts ?? GALLERY_PREVIEW_CONTAINER_MAX_ATTEMPTS
     const firstContainerIndex = options.containerIndex ?? mediaPreviewContainerIndex(routingKey)
     // Web admission tokens permit one attempt per Web-processing container slot.
-    const containerIndices = Array.from({length: Math.max(containerCount, maxAttempts)}, (_, offset) =>
-        normalizeContainerIndex(firstContainerIndex + offset, containerCount),
+    const normalizedFirst = normalizeContainerIndex(firstContainerIndex - range.start, range.count)
+    const containerIndices = Array.from(
+        {length: Math.max(range.count, maxAttempts)},
+        (_, offset) => range.start + normalizeContainerIndex(normalizedFirst + offset, range.count),
     )
     let processingAttempts = 0
     let lastError: unknown = new Error('No preview container was selected.')
+    let overflowToken: string | undefined
+    const captureOverflowToken = env.HONO
+        ? (token: string) => {
+              overflowToken ??= token
+          }
+        : undefined
 
     for (const containerIndex of containerIndices) {
-        const container = previewContainerClient(env, containerIndex, options.admissionToken)
+        const container = previewContainerClient(env, containerIndex, options.admissionToken, undefined, captureOverflowToken)
+        const result = await requestPreviewContainer(container, request)
+
+        if (result.status === 'success') {
+            return result.value
+        }
+
+        lastError = result.error
+
+        if (result.status === 'busy') {
+            continue
+        }
+
+        processingAttempts += 1
+
+        if (processingAttempts === maxAttempts) {
+            lastError = result.error
+            break
+        }
+
+        console.warn('Container image generation failed transiently, retrying', {
+            attempt: processingAttempts,
+            containerIndex,
+            error: result.error instanceof Error ? result.error.message : String(result.error),
+        })
+        await sleep(GALLERY_PREVIEW_CONTAINER_RETRY_DELAY_MS)
+    }
+
+    if (env.HONO && overflowToken) {
+        return await retryWithBackendOverflow(env, overflowToken, maxAttempts, request)
+    }
+
+    throw lastError
+}
+
+function previewContainerRange(env: PreviewGeneratorEnv): {start: number; count: number} {
+    if (env.HONO) {
+        return {start: 0, count: WEB_IMAGE_PROCESSING_CONTAINER_COUNT}
+    }
+
+    return {start: BACKEND_IMAGE_PROCESSING_START_INDEX, count: BACKEND_IMAGE_PROCESSING_CONTAINER_COUNT}
+}
+
+async function retryWithBackendOverflow<T>(
+    env: PreviewGeneratorEnv,
+    overflowToken: string,
+    maxAttempts: number,
+    request: (container: PreviewContainerClient) => Promise<T>,
+): Promise<T> {
+    let processingAttempts = 0
+    let lastError: unknown = new Error('No backend overflow container was selected.')
+
+    for (let offset = 0; offset < BACKEND_IMAGE_PROCESSING_CONTAINER_COUNT; offset += 1) {
+        const containerIndex = BACKEND_IMAGE_PROCESSING_START_INDEX + offset
+        const container = previewContainerClient(env, containerIndex, undefined, overflowToken)
         const result = await requestPreviewContainer(container, request)
 
         if (result.status === 'success') {
@@ -405,7 +509,7 @@ async function withPreviewContainerRetry<T>(
             throw result.error
         }
 
-        console.warn('Container image generation failed transiently, retrying', {
+        console.warn('Container image generation failed transiently during overflow retry', {
             attempt: processingAttempts,
             containerIndex,
             error: result.error instanceof Error ? result.error.message : String(result.error),
@@ -435,7 +539,7 @@ async function requestPreviewContainer<T>(
 }
 
 export function mediaPreviewContainerIndex(key: string): number {
-    return mediaPreviewKeyHash(key) % MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT
+    return BACKEND_IMAGE_PROCESSING_START_INDEX + (mediaPreviewKeyHash(key) % BACKEND_IMAGE_PROCESSING_CONTAINER_COUNT)
 }
 
 function normalizeContainerIndex(index: number, count: number): number {
