@@ -145,6 +145,7 @@ jobs:
               '1000',
               '--output',
               'json',
+              '--no-paginate',
             ]
             if (keyMarker) args.push('--key-marker', keyMarker)
             if (uploadIdMarker) args.push('--upload-id-marker', uploadIdMarker)

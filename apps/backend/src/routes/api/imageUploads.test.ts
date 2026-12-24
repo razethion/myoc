@@ -120,7 +120,10 @@ describe('image upload API', () => {
             {
                 method: 'POST',
                 headers,
-                body: JSON.stringify({version: 1, kind: 'media-regeneration', taskId: 'task-1', runId: 'run-1'}),
+                body: JSON.stringify({
+                    outboxId: outbox.id,
+                    message: {version: 1, kind: 'media-regeneration', taskId, runId: 'run-1'},
+                }),
             },
             env,
         )

@@ -38,7 +38,8 @@ const IMAGE_UPLOAD_RECONCILE_LIMIT = 50
 const IMAGE_TASK_LEASE_MS = 12 * 60 * 1_000
 const IMAGE_TASK_MAX_SHARP_ATTEMPTS = 3
 const IMAGE_TASK_STALE_MS = 2 * 60 * 1_000
-export const IMAGE_OUTBOX_CLAIM_MS = 60_000
+export const IMAGE_OUTBOX_CLAIM_MS = 10_000
+const IMAGE_OUTBOX_DEADLINE_RECOVERY_MS = 2 * 60_000
 const IMAGE_CLEANUP_GRACE_MS = 60 * 60 * 1_000
 const SQUARE_SOURCE_MAX_BYTES = 3 * 1024 * 1024
 const IMAGE_UPLOAD_ACTIVE_JOB_LIMIT = 25
@@ -673,10 +674,11 @@ async function dispatchImageUploadOutbox(env: MediaRuntimeBindings, now: Date): 
          LEFT JOIN image_processing_tasks AS tasks ON tasks.id = outbox.task_id
          WHERE outbox.state = 'pending'
            AND outbox.next_attempt_at <= ?
+           AND (outbox.sent_at IS NULL OR outbox.sent_at <= ?)
          ORDER BY outbox.created_at
          LIMIT ?`,
     )
-        .bind(nowText, IMAGE_UPLOAD_RECONCILE_LIMIT)
+        .bind(nowText, nowText, IMAGE_UPLOAD_RECONCILE_LIMIT)
         .all<OutboxDispatchRow>()
     let sent = 0
     let deferred = 0
@@ -794,6 +796,22 @@ function logDeferredImageDispatch(result: ImageUploadDispatchResult): void {
 export async function reconcileImageUploads(env: MediaRuntimeBindings, now = new Date()): Promise<void> {
     const nowText = toSqlTimestamp(now)
     const staleText = toSqlTimestamp(new Date(now.getTime() - IMAGE_TASK_STALE_MS))
+    const recoveryDeadline = toSqlTimestamp(new Date(now.getTime() + IMAGE_OUTBOX_DEADLINE_RECOVERY_MS))
+    await env.DB.prepare(
+        `UPDATE image_queue_outbox
+         SET sent_at = NULL
+         WHERE state = 'pending'
+           AND sent_at IS NOT NULL
+           AND sent_at > ?
+           AND task_id IN (
+               SELECT tasks.id
+               FROM image_processing_tasks AS tasks
+               JOIN image_upload_jobs AS jobs ON jobs.id = tasks.job_id
+               WHERE jobs.deadline_at <= ?
+           )`,
+    )
+        .bind(nowText, recoveryDeadline)
+        .run()
     logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now))
 
     const expired = await env.DB.prepare(
@@ -823,15 +841,23 @@ export async function reconcileImageUploads(env: MediaRuntimeBindings, now = new
             env.DB.prepare(
                 `UPDATE image_processing_tasks
                  SET state = 'queued', lease_id = NULL, lease_expires_at = NULL, updated_at = ?
-                 WHERE id = ? AND state IN ('queued', 'processing')`,
-            ).bind(nowText, task.id),
+                 WHERE id = ?
+                   AND (
+                       (state = 'processing' AND lease_expires_at <= ?)
+                       OR (state = 'queued' AND (last_enqueued_at IS NULL OR last_enqueued_at <= ?))
+                   )`,
+            ).bind(nowText, task.id, nowText, staleText),
             env.DB.prepare(
                 `INSERT INTO image_queue_outbox (id, task_id, container_slot, state, next_attempt_at, created_at)
                  SELECT ?, ?, ?, 'pending', ?, ?
                  WHERE NOT EXISTS (
                      SELECT 1 FROM image_queue_outbox WHERE task_id = ? AND state = 'pending'
-                 )`,
-            ).bind(outboxId, task.id, task.container_slot, nowText, nowText, task.id),
+                 )
+                   AND EXISTS (
+                       SELECT 1 FROM image_processing_tasks
+                       WHERE id = ? AND state = 'queued' AND lease_id IS NULL
+                   )`,
+            ).bind(outboxId, task.id, task.container_slot, nowText, nowText, task.id, task.id),
         ])
     }
 

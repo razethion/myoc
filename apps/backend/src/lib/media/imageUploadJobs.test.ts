@@ -1629,6 +1629,40 @@ describe('image upload jobs', () => {
         })
     })
 
+    it('releases an active outbox claim near the deadline and dispatches the upload', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        const job = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'outbox-deadline-claim',
+            bytes: await pngBytes(),
+            now,
+        })
+        for (const lane of setup.lanes) lane.messages.length = 0
+        const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [job.id], db)
+        if (!task) throw new Error('Expected an image processing task')
+        await db
+            .prepare(
+                "UPDATE image_queue_outbox SET state = 'pending', sent_at = '2999-01-01 00:00:00', next_attempt_at = '2000-01-01 00:00:00' WHERE task_id = ?",
+            )
+            .bind(task.id)
+            .run()
+        await db.prepare("UPDATE image_upload_jobs SET deadline_at = '2026-09-04 12:01:00' WHERE id = ?").bind(job.id).run()
+
+        await reconcileImageUploads(setup.env, now)
+
+        expect(queuedMessages(setup.lanes)).toHaveLength(1)
+        const outbox = await queryOne<{state: string; sent_at: string | null}>(
+            'SELECT state, sent_at FROM image_queue_outbox WHERE task_id = ?',
+            [task.id],
+            db,
+        )
+        expect(outbox?.state).toBe('sent')
+        expect(outbox?.sent_at).toBe('2026-09-04 12:00:00')
+    })
+
     it('does not create another pending outbox row for a stale task that already has pending work', async () => {
         await seedUser({id: 'user-1'})
         const setup = createEnv()
