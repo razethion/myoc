@@ -149,6 +149,7 @@ export type GeneratedGalleryOutputs = {
 
 export class PreviewValidationError extends Error {}
 export class PreviewContainerBusyError extends Error {}
+export class PreviewAdmissionError extends Error {}
 
 export type PreviewContainerRequestOptions = {
     containerIndex?: number
@@ -156,6 +157,7 @@ export type PreviewContainerRequestOptions = {
     priority?: 'background' | 'interactive'
     sourceContentType?: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/avif'
     admissionToken?: string
+    refreshAdmissionToken?: () => Promise<string | undefined>
 }
 
 export async function generateMediaPreviewWithContainer(
@@ -280,30 +282,7 @@ export async function repairAvifColorWithContainer(
         })
         const bytes = new Uint8Array(await response.arrayBuffer())
         const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? ''
-
-        if (!response.ok) {
-            const message = `Container AVIF color repair failed with ${response.status}`
-
-            if (response.status === 429) {
-                throw new PreviewContainerBusyError(message)
-            }
-
-            if (response.status >= 500) {
-                throw new Error(message)
-            }
-
-            throw new PreviewValidationError(message)
-        }
-
-        if (contentType !== SQUARE_IMAGE_CONTENT_TYPE) {
-            throw new PreviewValidationError(
-                `Container AVIF color repair returned an unexpected content type (${contentType || 'missing'})`,
-            )
-        }
-
-        if (bytes.byteLength === 0) {
-            throw new PreviewValidationError('Container AVIF color repair returned an empty image')
-        }
+        assertColorRepairResponse(response, bytes, contentType)
 
         return {
             bytes,
@@ -311,6 +290,34 @@ export async function repairAvifColorWithContainer(
             reason: response.headers.get('x-color-reason')?.trim() || 'unknown',
         }
     })
+}
+
+function assertColorRepairResponse(response: Response, bytes: Uint8Array, contentType: string): void {
+    if (!response.ok) {
+        const message = `Container AVIF color repair failed with ${response.status}`
+
+        if (response.status === 403) {
+            throw new PreviewAdmissionError(message)
+        }
+
+        if (response.status === 429) {
+            throw new PreviewContainerBusyError(message)
+        }
+
+        if (response.status >= 500) {
+            throw new Error(message)
+        }
+
+        throw new PreviewValidationError(message)
+    }
+
+    if (contentType !== SQUARE_IMAGE_CONTENT_TYPE) {
+        throw new PreviewValidationError(`Container AVIF color repair returned an unexpected content type (${contentType || 'missing'})`)
+    }
+
+    if (bytes.byteLength === 0) {
+        throw new PreviewValidationError('Container AVIF color repair returned an empty image')
+    }
 }
 
 export async function repairIconColorWithContainer(
@@ -409,6 +416,12 @@ export async function generateHeightChartImageWithContainer(
     })
 }
 
+type ContainerAttemptState = {
+    admissionToken?: string
+    refreshedAdmission: boolean
+    overflowToken?: string
+}
+
 async function withPreviewContainerRetry<T>(
     env: PreviewGeneratorEnv,
     routingKey: string,
@@ -417,27 +430,14 @@ async function withPreviewContainerRetry<T>(
 ): Promise<T> {
     assertPreviewContainerConfigured(env)
 
-    const range = previewContainerRange(env)
     const maxAttempts = options.maxAttempts ?? GALLERY_PREVIEW_CONTAINER_MAX_ATTEMPTS
-    const firstContainerIndex = options.containerIndex ?? mediaPreviewContainerIndex(routingKey)
-    // Web admission tokens permit one attempt per Web-processing container slot.
-    const normalizedFirst = normalizeContainerIndex(firstContainerIndex - range.start, range.count)
-    const containerIndices = Array.from(
-        {length: Math.max(range.count, maxAttempts)},
-        (_, offset) => range.start + normalizeContainerIndex(normalizedFirst + offset, range.count),
-    )
+    const containerIndices = buildContainerIndices(env, routingKey, options)
+    const state: ContainerAttemptState = {admissionToken: options.admissionToken, refreshedAdmission: false}
     let processingAttempts = 0
     let lastError: unknown = new Error('No preview container was selected.')
-    let overflowToken: string | undefined
-    const captureOverflowToken = env.HONO
-        ? (token: string) => {
-              overflowToken ??= token
-          }
-        : undefined
 
     for (const containerIndex of containerIndices) {
-        const container = previewContainerClient(env, containerIndex, options.admissionToken, undefined, captureOverflowToken)
-        const result = await requestPreviewContainer(container, request)
+        const result = await attemptContainer(env, containerIndex, state, options, request)
 
         if (result.status === 'success') {
             return result.value
@@ -452,7 +452,6 @@ async function withPreviewContainerRetry<T>(
         processingAttempts += 1
 
         if (processingAttempts === maxAttempts) {
-            lastError = result.error
             break
         }
 
@@ -464,11 +463,64 @@ async function withPreviewContainerRetry<T>(
         await sleep(GALLERY_PREVIEW_CONTAINER_RETRY_DELAY_MS)
     }
 
-    if (env.HONO && overflowToken) {
-        return await retryWithBackendOverflow(env, overflowToken, maxAttempts, request)
+    if (env.HONO && state.overflowToken) {
+        return await retryWithBackendOverflow(env, state.overflowToken, maxAttempts, request)
     }
 
     throw lastError
+}
+
+function buildContainerIndices(env: PreviewGeneratorEnv, routingKey: string, options: PreviewContainerRequestOptions): number[] {
+    const range = previewContainerRange(env)
+    const maxAttempts = options.maxAttempts ?? GALLERY_PREVIEW_CONTAINER_MAX_ATTEMPTS
+    const firstContainerIndex = options.containerIndex ?? mediaPreviewContainerIndex(routingKey)
+    // Web admission tokens permit one attempt per Web-processing container slot.
+    const normalizedFirst = normalizeContainerIndex(firstContainerIndex - range.start, range.count)
+    const primaryIndices = Array.from(
+        {length: Math.max(range.count, maxAttempts)},
+        (_, offset) => range.start + normalizeContainerIndex(normalizedFirst + offset, range.count),
+    )
+    // Backend-owned work uses its reserved slots first, then may borrow idle Web slots so it keeps
+    // the base eight-slot retry pool. Web proxy work stays inside its four-slot range.
+    if (env.HONO) {
+        return primaryIndices
+    }
+
+    const webIndices = Array.from({length: WEB_IMAGE_PROCESSING_CONTAINER_COUNT}, (_, offset) =>
+        normalizeContainerIndex(normalizedFirst + offset, WEB_IMAGE_PROCESSING_CONTAINER_COUNT),
+    )
+    return [...primaryIndices, ...webIndices]
+}
+
+async function attemptContainer<T>(
+    env: PreviewGeneratorEnv,
+    containerIndex: number,
+    state: ContainerAttemptState,
+    options: PreviewContainerRequestOptions,
+    request: (container: PreviewContainerClient) => Promise<T>,
+): Promise<Awaited<ReturnType<typeof requestPreviewContainer<T>>>> {
+    const captureOverflowToken = env.HONO
+        ? (token: string) => {
+              state.overflowToken = token
+          }
+        : undefined
+
+    for (;;) {
+        const container = previewContainerClient(env, containerIndex, state.admissionToken, undefined, captureOverflowToken)
+        try {
+            return await requestPreviewContainer(container, request)
+        } catch (error) {
+            if (error instanceof PreviewAdmissionError && !state.refreshedAdmission && options.refreshAdmissionToken !== undefined) {
+                const refreshed = await options.refreshAdmissionToken()
+                if (refreshed) {
+                    state.admissionToken = refreshed
+                    state.refreshedAdmission = true
+                    continue
+                }
+            }
+            throw error
+        }
+    }
 }
 
 function previewContainerRange(env: PreviewGeneratorEnv): {start: number; count: number} {
@@ -527,7 +579,7 @@ async function requestPreviewContainer<T>(
     try {
         return {status: 'success', value: await request(container)}
     } catch (error) {
-        if (error instanceof PreviewValidationError) {
+        if (error instanceof PreviewValidationError || error instanceof PreviewAdmissionError) {
             throw error
         }
 
@@ -594,6 +646,10 @@ async function previewFromResponse(response: Response, image: PreviewSourceImage
 function assertPreviewResponse(response: Response, bytes: Uint8Array, contentType: string, label: string): void {
     if (!response.ok) {
         const message = `${label} failed with ${response.status}`
+
+        if (response.status === 403) {
+            throw new PreviewAdmissionError(message)
+        }
 
         if (response.status === 429) {
             throw new PreviewContainerBusyError(message)

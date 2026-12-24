@@ -159,7 +159,7 @@ describe('generateMediaPreviewWithContainer', () => {
             'Container preview failed with 429',
         )
 
-        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 4}, (_, index) => `myoc-docker-sharp-${index + 4}`)))
+        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 8}, (_, index) => `myoc-docker-sharp-${index}`)))
     })
 
     it('reports busy after all interactive capacity is in use', async () => {
@@ -173,10 +173,10 @@ describe('generateMediaPreviewWithContainer', () => {
             'Container preview failed with 429',
         )
 
-        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 4}, (_, index) => `myoc-docker-sharp-${index + 4}`)))
+        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 8}, (_, index) => `myoc-docker-sharp-${index}`)))
     })
 
-    it('uses the backend container range when a caller supplies a starting container', async () => {
+    it('uses the backend container range first when a caller supplies a starting container', async () => {
         const requestedContainers: string[] = []
         const env = routedPreviewEnvironment(async (containerName) => {
             requestedContainers.push(containerName)
@@ -188,7 +188,7 @@ describe('generateMediaPreviewWithContainer', () => {
         )
 
         expect(requestedContainers[0]).toBe('myoc-docker-sharp-7')
-        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 4}, (_, index) => `myoc-docker-sharp-${index + 4}`)))
+        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 8}, (_, index) => `myoc-docker-sharp-${index}`)))
     })
 
     it('hands busy Web container work to backend overflow containers', async () => {
@@ -228,9 +228,9 @@ describe('generateMediaPreviewWithContainer', () => {
         vi.useFakeTimers()
         const requests: Array<{url: string; headers: Headers}> = []
         const webResponses = [
-            new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token'}}),
+            new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token-first'}}),
             new Response(null, {status: 503}),
-            new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token'}}),
+            new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token-latest'}}),
             new Response(null, {status: 503}),
         ]
         const hono = {
@@ -253,7 +253,43 @@ describe('generateMediaPreviewWithContainer', () => {
 
         await expect(generation).resolves.toMatchObject({width: 100, height: 80})
         expect(requests.some((request) => request.url.includes('/overflow/'))).toBe(true)
-        expect(requests.find((request) => request.url.includes('/overflow/'))?.headers.get('x-image-overflow')).toBe('overflow-token')
+        expect(requests.find((request) => request.url.includes('/overflow/'))?.headers.get('x-image-overflow')).toBe(
+            'overflow-token-latest',
+        )
+    })
+
+    it('refreshes an expired admission token and retries the conversion', async () => {
+        const requests: Array<{url: string; headers: Headers}> = []
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+                if (headers.get('x-image-admission') === 'fresh-admission-token') {
+                    return avifResponse(100, 80)
+                }
+                return Response.json({error: 'Invalid image processing admission'}, {status: 403})
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        const refreshAdmissionToken = vi.fn(async () => 'fresh-admission-token')
+
+        await expect(
+            generateMediaPreviewWithContainer(
+                env,
+                sourceUrl,
+                {width: 100, height: 80},
+                {admissionToken: 'expired-admission-token', refreshAdmissionToken},
+            ),
+        ).resolves.toMatchObject({width: 100, height: 80})
+
+        expect(refreshAdmissionToken).toHaveBeenCalledOnce()
+        expect(requests.map((request) => request.headers.get('x-image-admission'))).toEqual([
+            'expired-admission-token',
+            'fresh-admission-token',
+        ])
     })
 
     it('retries a non-Error container failure', async () => {
@@ -493,7 +529,7 @@ describe('repairAvifColorWithContainer', () => {
         await expect(
             repairAvifColorWithContainer(previewEnvironment([], fetch), source, 'size-chart.avif', {maxAttempts: 1}),
         ).rejects.toThrow('Container AVIF color repair failed with 429')
-        expect(fetch).toHaveBeenCalledTimes(4)
+        expect(fetch).toHaveBeenCalledTimes(8)
     })
 
     it.each([

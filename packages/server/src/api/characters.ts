@@ -373,6 +373,8 @@ type CompletedMediaVariant = {
 type MediaVariantAdmission = {
     preview?: string
     blur?: string
+    refreshPreview?: () => Promise<string | undefined>
+    refreshBlur?: () => Promise<string | undefined>
 }
 
 type MediaCompletionContext = {
@@ -384,10 +386,28 @@ type MediaCompletionContext = {
     admissions?: Partial<Record<MediaRating, MediaVariantAdmission>>
 }
 
+type ImageAdmissionOperation = 'preview' | 'blur' | 'square' | 'height-chart'
+
+function imageAdmissionRefresher(
+    c: CharacterRouteContext,
+    currentUser: CurrentUser,
+    operation: ImageAdmissionOperation,
+    subject: string,
+): () => Promise<string | undefined> {
+    return async () => {
+        const admission = await acquireImageProcessingAdmission(c, currentUser, operation, subject)
+        if (admission.kind === 'response') {
+            await admission.response.body?.cancel().catch(() => undefined)
+            return undefined
+        }
+        return admission.kind === 'token' ? admission.token : undefined
+    }
+}
+
 async function acquireImageAdmission(
     c: CharacterRouteContext,
     currentUser: CurrentUser,
-    operation: 'preview' | 'blur' | 'square' | 'height-chart',
+    operation: ImageAdmissionOperation,
     subject: string,
 ): Promise<{response?: Response; token?: string}> {
     const admission = await acquireImageProcessingAdmission(c, currentUser, operation, subject)
@@ -441,16 +461,19 @@ async function resolveHeightChartImageUploadWithAdmission(
     const imageFileValue = form.get('heightChartImage')
     const needsImageConversion = form.get('heightChartImageUpload') !== null || (imageFileValue instanceof File && imageFileValue.size > 0)
     let admissionToken: string | undefined
+    let refreshAdmissionToken: (() => Promise<string | undefined>) | undefined
+    const subject = `character:${characterId}`
 
     if (needsImageConversion) {
-        const admission = await acquireImageAdmission(c, currentUser, 'height-chart', `character:${characterId}`)
+        const admission = await acquireImageAdmission(c, currentUser, 'height-chart', subject)
         if (admission.response) {
             return admission.response
         }
         admissionToken = admission.token
+        refreshAdmissionToken = imageAdmissionRefresher(c, currentUser, 'height-chart', subject)
     }
 
-    return await resolveHeightChartImageUpload(c, form, currentUser.id, characterId, admissionToken)
+    return await resolveHeightChartImageUpload(c, form, currentUser.id, characterId, admissionToken, refreshAdmissionToken)
 }
 
 async function acquireMediaVariantAdmissions(
@@ -462,12 +485,15 @@ async function acquireMediaVariantAdmissions(
     const admissions: Partial<Record<MediaRating, MediaVariantAdmission>> = {}
 
     for (const rating of ratings) {
-        const admission: MediaVariantAdmission = {}
+        const admission: MediaVariantAdmission = {
+            refreshPreview: imageAdmissionRefresher(c, currentUser, 'preview', subject),
+        }
         const preview = await acquireImageProcessingAdmission(c, currentUser, 'preview', subject)
         if (preview.kind === 'response') return preview.response
         if (preview.kind === 'token') admission.preview = preview.token
 
         if (rating === 'nsfw') {
+            admission.refreshBlur = imageAdmissionRefresher(c, currentUser, 'blur', subject)
             const blur = await acquireImageProcessingAdmission(c, currentUser, 'blur', subject)
             if (blur.kind === 'response') return blur.response
             if (blur.kind === 'token') admission.blur = blur.token
@@ -1837,6 +1863,7 @@ async function uploadHeightChartImage(
     characterId: string,
     file: File,
     admissionToken?: string,
+    refreshAdmissionToken?: () => Promise<string | undefined>,
 ): Promise<{image: CompletedGalleryUpload; objectKey: string} | {error: string; status: 400}> {
     const source = await validateGalleryImage(file, 'Height chart image')
 
@@ -1858,7 +1885,7 @@ async function uploadHeightChartImage(
                 displayHeight: source.displayHeight,
             },
             imageKey,
-            {priority: 'interactive', admissionToken},
+            {priority: 'interactive', admissionToken, refreshAdmissionToken},
         )
     } catch (error) {
         if (error instanceof PreviewValidationError) {
@@ -1896,6 +1923,7 @@ async function resolveHeightChartImageUpload(
     userId: string,
     characterId: string,
     admissionToken?: string,
+    refreshAdmissionToken?: () => Promise<string | undefined>,
 ): Promise<{image: CompletedGalleryUpload; objectKey: string} | {error: string; status: 400} | null | Response> {
     const imageFileValue = form.get('heightChartImage')
     const imageFile = imageFileValue instanceof File && imageFileValue.size > 0 ? imageFileValue : null
@@ -1910,11 +1938,11 @@ async function resolveHeightChartImageUpload(
             return jsonResponse(ErrorResponseSchema, {error: 'Provide a height chart image or a staged upload, not both'}, 400)
         }
 
-        return completeStagedHeightChartImage(c.env, userId, characterId, stagedUpload, admissionToken)
+        return completeStagedHeightChartImage(c.env, userId, characterId, stagedUpload, admissionToken, refreshAdmissionToken)
     }
 
     if (imageFile) {
-        return uploadHeightChartImage(c.env, userId, characterId, imageFile, admissionToken)
+        return uploadHeightChartImage(c.env, userId, characterId, imageFile, admissionToken, refreshAdmissionToken)
     }
 
     return null
@@ -1956,6 +1984,7 @@ async function completeStagedHeightChartImage(
     characterId: string,
     upload: CompletedChunkedUpload,
     admissionToken?: string,
+    refreshAdmissionToken?: () => Promise<string | undefined>,
 ): Promise<{image: CompletedGalleryUpload; objectKey: string} | {error: string; status: 400}> {
     const stagingKey = galleryUploadObjectKey(
         characterHeightChartImageObjectKey(userId, characterId, upload.imageKey, upload.contentType),
@@ -2021,7 +2050,7 @@ async function completeStagedHeightChartImage(
                     displayHeight: metadata.displayHeight,
                 },
                 imageKey,
-                {priority: 'interactive', admissionToken},
+                {priority: 'interactive', admissionToken, refreshAdmissionToken},
             )
         } catch (error) {
             if (error instanceof PreviewValidationError) {
@@ -3289,6 +3318,7 @@ async function completeMediaVariant(
         context.completedKeys,
         containerIndex,
         admission?.preview,
+        admission?.refreshPreview,
     )
     const nsfwBlurImageKey =
         rating === 'nsfw'
@@ -3302,6 +3332,7 @@ async function completeMediaVariant(
                   context.completedKeys,
                   containerIndex,
                   admission?.blur,
+                  admission?.refreshBlur,
               )
             : null
 
@@ -3631,6 +3662,7 @@ async function generateAndPutMediaPreviewImage(
     uploadedKeys: string[],
     containerIndex: number,
     admissionToken?: string,
+    refreshAdmissionToken?: () => Promise<string | undefined>,
 ): Promise<CompletedGalleryPreview & {preview: ParsedPreviewImage}> {
     const preview = await generateMediaPreviewImage(
         env,
@@ -3642,6 +3674,7 @@ async function generateAndPutMediaPreviewImage(
         rating,
         containerIndex,
         admissionToken,
+        refreshAdmissionToken,
     )
     const stored = await putMediaPreviewImage(bucket, userId, characterId, mediaId, preview, rating, uploadedKeys)
 
@@ -3661,9 +3694,14 @@ async function generateMediaPreviewImage(
     rating: MediaRating,
     containerIndex: number,
     admissionToken?: string,
+    refreshAdmissionToken?: () => Promise<string | undefined>,
 ): Promise<ParsedPreviewImage> {
     const sourceUrl = characterMediaImageUrl(mediaPublicBaseUrl, userId, characterId, mediaId, image.imageKey, rating, image.contentType)
-    return await generateMediaPreviewWithContainer(env, sourceUrl, image, {containerIndex, admissionToken})
+    return await generateMediaPreviewWithContainer(env, sourceUrl, image, {
+        containerIndex,
+        admissionToken,
+        refreshAdmissionToken,
+    })
 }
 
 /* istanbul ignore next -- blur generation is route-tested; remaining branch is a defensive content-type fallback. */
@@ -3677,10 +3715,11 @@ async function putNsfwBlurImage(
     uploadedKeys: string[],
     containerIndex: number,
     admissionToken?: string,
+    refreshAdmissionToken?: () => Promise<string | undefined>,
 ): Promise<string> {
     const imageKey = crypto.randomUUID()
     const objectKey = characterMediaNsfwBlurImageObjectKey(userId, characterId, mediaId, imageKey, GALLERY_NSFW_BLUR_CONTENT_TYPE)
-    const blur = await generateNsfwBlurImage(env, preview, {containerIndex, admissionToken})
+    const blur = await generateNsfwBlurImage(env, preview, {containerIndex, admissionToken, refreshAdmissionToken})
 
     await bucket.put(objectKey, blur.bytes, {
         httpMetadata: {
