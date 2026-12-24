@@ -283,7 +283,7 @@ export async function createGalleryImageUploadJob(env: MediaRuntimeBindings, inp
         throw await uploadLimitError(env.DB, input.userId)
     }
 
-    await dispatchImageUploadOutbox(env, now)
+    logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now), jobId)
     const created = await getOwnedImageUploadJob(env.DB, input.userId, jobId)
     if (!created) {
         await deleteR2Objects(
@@ -395,7 +395,7 @@ export async function createSquareImageUploadJob(env: MediaRuntimeBindings, inpu
         throw error
     }
 
-    await dispatchImageUploadOutbox(env, now)
+    logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now), jobId)
     const created = await getOwnedImageUploadJob(env.DB, input.userId, jobId)
 
     if (!created) {
@@ -596,7 +596,7 @@ export async function retryImageUploadJob(
         return await retryActivationStatus(env.DB, userId, jobId, idempotencyKey, job.generation)
     }
 
-    await dispatchImageUploadOutbox(env, now)
+    logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now), jobId)
     return await getImageUploadStatus(env.DB, userId, jobId)
 }
 
@@ -660,7 +660,9 @@ export async function consumeImageUploadProcessingMessage(
     }
 }
 
-async function dispatchImageUploadOutbox(env: MediaRuntimeBindings, now: Date): Promise<number> {
+type ImageUploadDispatchResult = {sent: number; deferred: number}
+
+async function dispatchImageUploadOutbox(env: MediaRuntimeBindings, now: Date): Promise<ImageUploadDispatchResult> {
     const rows = await env.DB.prepare(
         `SELECT id, task_id
          FROM image_queue_outbox
@@ -672,6 +674,7 @@ async function dispatchImageUploadOutbox(env: MediaRuntimeBindings, now: Date): 
         .bind(toSqlTimestamp(now), IMAGE_UPLOAD_RECONCILE_LIMIT)
         .all<{id: string; task_id: string}>()
     let sent = 0
+    let deferred = 0
 
     for (const row of rows.results) {
         const message = {version: 1, kind: 'upload', taskId: row.task_id} satisfies ImageUploadProcessingMessage
@@ -700,17 +703,31 @@ async function dispatchImageUploadOutbox(env: MediaRuntimeBindings, now: Date): 
             )
                 .bind(toSqlTimestamp(nextAttempt), row.id)
                 .run()
+            deferred += 1
             console.error(JSON.stringify({event: 'image_outbox_send_failed', outboxId: row.id, error: errorMessage(error)}))
         }
     }
 
-    return sent
+    return {sent, deferred}
+}
+
+function logDeferredImageDispatch(result: ImageUploadDispatchResult, jobId?: string): void {
+    if (result.deferred === 0) return
+
+    console.warn(
+        JSON.stringify({
+            event: 'image_upload_dispatch_deferred',
+            jobId: jobId ?? null,
+            sent: result.sent,
+            deferred: result.deferred,
+        }),
+    )
 }
 
 export async function reconcileImageUploads(env: MediaRuntimeBindings, now = new Date()): Promise<void> {
     const nowText = toSqlTimestamp(now)
     const staleText = toSqlTimestamp(new Date(now.getTime() - IMAGE_TASK_STALE_MS))
-    await dispatchImageUploadOutbox(env, now)
+    logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now))
 
     const expired = await env.DB.prepare(
         `SELECT id, container_slot

@@ -232,12 +232,12 @@ describe('internal image processing API', () => {
         expect(container.fetch.mock.calls[0]?.[1]?.body).toBe(previewBody())
     })
 
-    it('renews admission tokens with a per-token budget instead of the shared admission budget', async () => {
+    it('renews admission tokens within the admission and per-token budgets', async () => {
         await seedProcessingFixture()
         const issueEnv = createEnv()
         const token = await admissionToken(issueEnv, 'preview', 'character:char-1', previewSourceUrl)
 
-        const renewalEnv = createEnv({IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(false)})
+        const renewalEnv = createEnv()
         const renewal = await requestAdmission(
             renewalEnv,
             {operation: 'preview', subject: 'character:char-1', sourceUrl: previewSourceUrl},
@@ -277,6 +277,27 @@ describe('internal image processing API', () => {
         )
         expect(limitedRenewal.status).toBe(429)
         expect(limitedRenewal.headers.get('retry-after')).toBe('60')
+
+        const callerLimitedAggregate = createMockRateLimit()
+        const callerLimitedRenewal = await requestAdmission(
+            createEnv({
+                IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: callerLimitedAggregate,
+                IMAGE_PROCESSING_ADMISSION_CALLER_RATE_LIMITER: createMockRateLimit(false),
+            }),
+            {operation: 'preview', subject: 'character:char-1', sourceUrl: previewSourceUrl},
+            {...admissionHeaders(), 'x-image-renewal': token},
+        )
+        expect(callerLimitedRenewal.status).toBe(429)
+        expect(callerLimitedRenewal.headers.get('retry-after')).toBe('60')
+        expect(vi.mocked(callerLimitedAggregate.limit)).not.toHaveBeenCalled()
+
+        const aggregateLimitedRenewal = await requestAdmission(
+            createEnv({IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(false)}),
+            {operation: 'preview', subject: 'character:char-1', sourceUrl: previewSourceUrl},
+            {...admissionHeaders(), 'x-image-renewal': token},
+        )
+        expect(aggregateLimitedRenewal.status).toBe(429)
+        expect(aggregateLimitedRenewal.headers.get('retry-after')).toBe('60')
     })
 
     it('requires an admission token before proxying to Web-processing containers', async () => {

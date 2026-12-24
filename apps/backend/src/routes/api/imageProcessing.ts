@@ -84,7 +84,7 @@ imageProcessingRoutes.post('/admit', async (c) => {
 
     const renewalToken = c.req.header('x-image-renewal')
     if (renewalToken) {
-        return await renewAdmissionToken(c, renewalToken, token, request, sourceContext.sourceHash)
+        return await renewAdmissionToken(c, renewalToken, token, request, currentUser.id, sourceContext.sourceHash)
     }
 
     return await issueAdmissionToken(c, token, request, currentUser.id, sourceContext.sourceHash)
@@ -217,13 +217,7 @@ async function resolveAdmissionSource(
     return {sourceHash: await digestImageSourceUrl(request.sourceUrl)}
 }
 
-async function issueAdmissionToken(
-    c: Context<{Bindings: Bindings}>,
-    token: string,
-    request: AdmissionRequest,
-    userId: string,
-    sourceHash?: string,
-): Promise<Response> {
+async function checkAdmissionBudget(c: Context<{Bindings: Bindings}>, userId: string): Promise<Response | null> {
     const callerRateLimit = await checkRateLimit(
         c.env.IMAGE_PROCESSING_ADMISSION_CALLER_RATE_LIMITER,
         `${ADMISSION_CALLER_RATE_LIMIT_PREFIX}:${userId}`,
@@ -245,6 +239,21 @@ async function issueAdmissionToken(
         return jsonResponse(c, ErrorResponseSchema, {error: 'Too many image processing requests'}, 429)
     }
 
+    return null
+}
+
+async function issueAdmissionToken(
+    c: Context<{Bindings: Bindings}>,
+    token: string,
+    request: AdmissionRequest,
+    userId: string,
+    sourceHash?: string,
+): Promise<Response> {
+    const budgetResponse = await checkAdmissionBudget(c, userId)
+    if (budgetResponse) {
+        return budgetResponse
+    }
+
     try {
         const admissionToken = await createImageAdmissionToken(token, request.operation, request.subject, sourceHash)
         return jsonResponse(c, ImageAdmissionResponseSchema, {token: admissionToken})
@@ -258,6 +267,7 @@ async function renewAdmissionToken(
     renewalToken: string,
     token: string,
     request: AdmissionRequest,
+    userId: string,
     sourceHash?: string,
 ): Promise<Response> {
     const renewal = await verifyImageRenewalToken(token, renewalToken, request.operation, request.subject, sourceHash ?? null)
@@ -272,6 +282,11 @@ async function renewAdmissionToken(
     if (renewalLimit === 'limited') {
         c.header('Retry-After', '60')
         return jsonResponse(c, ErrorResponseSchema, {error: 'Too many image processing requests'}, 429)
+    }
+
+    const budgetResponse = await checkAdmissionBudget(c, userId)
+    if (budgetResponse) {
+        return budgetResponse
     }
 
     try {

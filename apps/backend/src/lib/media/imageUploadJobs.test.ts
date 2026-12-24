@@ -118,9 +118,9 @@ function queueMessage(body: ImageUploadProcessingMessage, attempts = 1) {
     return {ack, message, retry}
 }
 
-async function consumeQueued(env: Bindings, queued: QueuedMessage, attempts = 1) {
+async function consumeQueued(env: Bindings, queued: QueuedMessage, attempts = 1, at = now) {
     const message = queueMessage(queued.body, attempts)
-    await consumeImageUploadProcessingMessage(message.message, queued.body, env, () => now)
+    await consumeImageUploadProcessingMessage(message.message, queued.body, env, () => at)
     return message
 }
 
@@ -1497,13 +1497,14 @@ describe('image upload jobs', () => {
         }
     })
 
-    it('keeps an outbox row pending after a send failure and dispatches it later', async () => {
+    it('makes deferred dispatch visible and drains the pending upload through reconciliation before the deadline', async () => {
         await seedUser({id: 'user-1'})
         const setup = createEnv()
         for (const lane of setup.lanes) {
             vi.mocked(lane.queue.send).mockRejectedValueOnce(new Error('Queue unavailable'))
         }
         const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
         try {
             const job = await createSquareImageUploadJob(setup.env, {
@@ -1521,11 +1522,25 @@ describe('image upload jobs', () => {
             )
             expect(source).not.toBeNull()
             expect(await setup.mediaBucket.head(source?.object_key ?? '')).not.toBeNull()
+            expect(job.state).toBe('waiting')
             expect(await queryOne<{state: string}>('SELECT state FROM image_queue_outbox', [], db)).toEqual({state: 'pending'})
-            await reconcileImageUploads(setup.env, new Date(now.getTime() + 5_000))
+            expect(
+                warn.mock.calls.some(([entry]) => {
+                    if (typeof entry !== 'string') return false
+                    const parsed = JSON.parse(entry) as {event?: string; jobId?: string; deferred?: number}
+                    return parsed.event === 'image_upload_dispatch_deferred' && parsed.jobId === job.id && parsed.deferred === 1
+                }),
+            ).toBe(true)
+
+            const reconcileAt = new Date(now.getTime() + 14 * 60_000)
+            await reconcileImageUploads(setup.env, reconcileAt)
             expect(await queryOne<{state: string}>('SELECT state FROM image_queue_outbox', [], db)).toEqual({state: 'sent'})
+            const delivery = await consumeQueued(setup.env, firstQueuedMessage(setup.lanes), 1, reconcileAt)
+            expect(delivery.ack).toHaveBeenCalledOnce()
+            await expect(getImageUploadStatus(db, 'user-1', job.id)).resolves.toMatchObject({state: 'ready', error: null})
         } finally {
             error.mockRestore()
+            warn.mockRestore()
         }
     })
 
