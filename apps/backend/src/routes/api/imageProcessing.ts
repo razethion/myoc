@@ -186,7 +186,7 @@ async function readAdmissionRequest(c: Context<{Bindings: Bindings}>): Promise<A
     }
 
     if (operation === 'preview') {
-        if (!sourceUrl || sourceUrl.length === 0 || sourceUrl.length > IMAGE_SOURCE_URL_MAX_LENGTH) {
+        if (!sourceUrl || !isValidPreviewSourceUrl(sourceUrl)) {
             return jsonResponse(c, ErrorResponseSchema, {error: 'Preview image source is required'}, 400)
         }
     } else if (sourceUrl !== null) {
@@ -224,15 +224,6 @@ async function issueAdmissionToken(
     userId: string,
     sourceHash?: string,
 ): Promise<Response> {
-    const aggregateRateLimit = await checkRateLimit(c.env.IMAGE_PROCESSING_INTERNAL_RATE_LIMITER, ADMISSION_AGGREGATE_RATE_LIMIT_KEY)
-    if (aggregateRateLimit === 'unavailable') {
-        return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service is unavailable'}, 503)
-    }
-    if (aggregateRateLimit === 'limited') {
-        c.header('Retry-After', '60')
-        return jsonResponse(c, ErrorResponseSchema, {error: 'Too many image processing requests'}, 429)
-    }
-
     const callerRateLimit = await checkRateLimit(
         c.env.IMAGE_PROCESSING_ADMISSION_CALLER_RATE_LIMITER,
         `${ADMISSION_CALLER_RATE_LIMIT_PREFIX}:${userId}`,
@@ -241,6 +232,15 @@ async function issueAdmissionToken(
         return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service is unavailable'}, 503)
     }
     if (callerRateLimit === 'limited') {
+        c.header('Retry-After', '60')
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Too many image processing requests'}, 429)
+    }
+
+    const aggregateRateLimit = await checkRateLimit(c.env.IMAGE_PROCESSING_INTERNAL_RATE_LIMITER, ADMISSION_AGGREGATE_RATE_LIMIT_KEY)
+    if (aggregateRateLimit === 'unavailable') {
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service is unavailable'}, 503)
+    }
+    if (aggregateRateLimit === 'limited') {
         c.header('Retry-After', '60')
         return jsonResponse(c, ErrorResponseSchema, {error: 'Too many image processing requests'}, 429)
     }
@@ -364,7 +364,7 @@ async function validatePreviewRequestBody(
 
     const imageUrl = (parsed.value as {imageUrl?: unknown}).imageUrl
 
-    if (typeof imageUrl !== 'string' || imageUrl.length === 0 || imageUrl.length > IMAGE_SOURCE_URL_MAX_LENGTH) {
+    if (typeof imageUrl !== 'string' || !isValidPreviewSourceUrl(imageUrl)) {
         return {response: jsonResponse(c, ErrorResponseSchema, {error: 'Invalid preview image request'}, 400)}
     }
 
@@ -373,6 +373,14 @@ async function validatePreviewRequestBody(
     }
 
     return {body: JSON.stringify({imageUrl})}
+}
+
+function isValidPreviewSourceUrl(sourceUrl: string): boolean {
+    if (sourceUrl.length === 0 || sourceUrl.length > IMAGE_SOURCE_URL_MAX_LENGTH) {
+        return false
+    }
+
+    return new TextEncoder().encode(JSON.stringify({imageUrl: sourceUrl})).byteLength <= PREVIEW_BODY_MAX_BYTES
 }
 
 async function forwardToContainer(

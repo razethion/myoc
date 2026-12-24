@@ -629,7 +629,7 @@ async function renewOverflowAdmission<T>(
     request: (container: PreviewContainerClient) => Promise<T>,
 ): Promise<OverflowRenewal<T>> {
     state.renewals += 1
-    const recovered = await recoverOverflowAccess(env, routingKey, options, request)
+    const recovered = await recoverOverflowAccess(env, routingKey, options, request, state.renewals - 1)
 
     if (recovered.status === 'success') {
         return {status: 'success', value: recovered.value}
@@ -654,6 +654,7 @@ async function recoverOverflowAccess<T>(
     routingKey: string,
     options: PreviewContainerRequestOptions,
     request: (container: PreviewContainerClient) => Promise<T>,
+    recoveryIndex: number,
 ): Promise<OverflowRecovery<T>> {
     const refreshedAdmission = options.refreshAdmissionToken ? await options.refreshAdmissionToken() : undefined
     if (!refreshedAdmission) {
@@ -663,7 +664,8 @@ async function recoverOverflowAccess<T>(
         }
     }
 
-    const containerIndex = buildContainerIndices(env, routingKey, options)[0]
+    const containerIndices = buildContainerIndices(env, routingKey, options)
+    const containerIndex = containerIndices[recoveryIndex % containerIndices.length]
 
     if (containerIndex === undefined) {
         return {status: 'failed', error: new PreviewAdmissionError('Image processing admission could not be renewed')}

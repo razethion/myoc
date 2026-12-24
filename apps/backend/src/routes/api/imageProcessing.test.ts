@@ -139,12 +139,17 @@ describe('internal image processing API', () => {
         expect(vi.mocked(aggregateLimiter.limit)).toHaveBeenCalledWith({key: 'image-processing-proxy'})
         expect(vi.mocked(callerLimiter.limit)).toHaveBeenCalledWith({key: 'image-processing-proxy:caller:owner'})
 
+        const limitedAggregateLimiter = createMockRateLimit()
         const callerLimited = await requestAdmission(
-            createEnv({IMAGE_PROCESSING_ADMISSION_CALLER_RATE_LIMITER: createMockRateLimit(false)}),
+            createEnv({
+                IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: limitedAggregateLimiter,
+                IMAGE_PROCESSING_ADMISSION_CALLER_RATE_LIMITER: createMockRateLimit(false),
+            }),
             {operation: 'square', subject: 'character:char-1'},
         )
         expect(callerLimited.status).toBe(429)
         expect(callerLimited.headers.get('retry-after')).toBe('60')
+        expect(vi.mocked(limitedAggregateLimiter.limit)).not.toHaveBeenCalled()
     })
 
     it('binds preview admission tokens to an owned source URL', async () => {
@@ -188,6 +193,16 @@ describe('internal image processing API', () => {
             sourceUrl: longSourceUrl,
         })
         expect(longSourceIssued.status).toBe(200)
+
+        const multiByteSourceUrl = `${longSourcePrefix}${'你'.repeat(1400)}.png`
+        expect(multiByteSourceUrl.length).toBeLessThanOrEqual(2048)
+        expect(new TextEncoder().encode(JSON.stringify({imageUrl: multiByteSourceUrl})).byteLength).toBeGreaterThan(4096)
+        const multiByteIssued = await requestAdmission(env, {
+            operation: 'preview',
+            subject: 'character:char-1',
+            sourceUrl: multiByteSourceUrl,
+        })
+        expect(multiByteIssued.status).toBe(400)
 
         const container = createContainer()
         const conversionEnv = createEnv({MYOC_DOCKER_SHARP_CONTAINER: container.namespace})

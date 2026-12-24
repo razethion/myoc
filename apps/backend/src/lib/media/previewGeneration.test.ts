@@ -478,7 +478,11 @@ describe('generateMediaPreviewWithContainer', () => {
 
         await expect(generation).resolves.toMatchObject({width: 100, height: 80})
         expect(refreshAdmissionToken).toHaveBeenCalledOnce()
-        expect(requests.filter((request) => request.headers.get('x-image-admission') === 'fresh-admission-token')).toHaveLength(1)
+        expect(
+            requests
+                .filter((request) => request.headers.get('x-image-admission') === 'fresh-admission-token')
+                .map((request) => new URL(request.url).pathname),
+        ).toEqual([`/api/internal/image-processing/${expectedWebContainerIndices()[0]}/images/preview`])
         expect(requests.filter((request) => request.url.includes('/overflow/')).map((request) => new URL(request.url).pathname)).toEqual([
             '/api/internal/image-processing/overflow/4/images/preview',
             '/api/internal/image-processing/overflow/5/images/preview',
@@ -521,7 +525,15 @@ describe('generateMediaPreviewWithContainer', () => {
 
         await expectation
         expect(refreshAdmissionToken).toHaveBeenCalledTimes(2)
-        expect(requests.filter((request) => request.headers.get('x-image-admission') === 'fresh-admission-token')).toHaveLength(2)
+        expect(
+            requests
+                .filter((request) => request.headers.get('x-image-admission') === 'fresh-admission-token')
+                .map((request) => new URL(request.url).pathname),
+        ).toEqual(
+            expectedWebContainerIndices()
+                .slice(0, 2)
+                .map((containerIndex) => `/api/internal/image-processing/${containerIndex}/images/preview`),
+        )
         expect(requests.filter((request) => request.url.includes('/overflow/')).map((request) => new URL(request.url).pathname)).toEqual([
             '/api/internal/image-processing/overflow/4/images/preview',
             '/api/internal/image-processing/overflow/5/images/preview',
