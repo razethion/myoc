@@ -38,6 +38,10 @@ function createBackendService(options: {previewWidth?: number; previewHeight?: n
             const url = new URL(String(input))
             requests.push({url: url.href, init})
 
+            if (url.pathname === '/api/internal/image-processing') {
+                return Response.json({ok: true})
+            }
+
             if (url.pathname.startsWith('/api/internal/image-queue/')) {
                 return Response.json({ok: true}, {status: 202})
             }
@@ -194,9 +198,10 @@ describe('SvelteKit character API routes', () => {
             expect.any(Uint8Array),
             expect.objectContaining({httpMetadata: expect.objectContaining({contentType: 'image/avif'})}),
         )
-        expect(backend.requests).toHaveLength(1)
-        expect(backend.requests[0]?.url).toMatch(/^https:\/\/myoc-backend\/api\/internal\/image-processing\/\d+\/images\/square$/)
-        expect(new Headers(backend.requests[0]?.init?.headers).get('authorization')).toBeNull()
+        const imageRequests = backend.requests.filter((request) => request.url.includes('/images/'))
+        expect(imageRequests).toHaveLength(1)
+        expect(imageRequests[0]?.url).toMatch(/^https:\/\/myoc-backend\/api\/internal\/image-processing\/[0-3]\/images\/square$/)
+        expect(new Headers(imageRequests[0]?.init?.headers).get('authorization')).toBeNull()
     })
 
     it('saves an uploaded height chart image through backend image processing', async () => {
@@ -241,16 +246,138 @@ describe('SvelteKit character API routes', () => {
                 image: {contentType: 'image/avif', naturalWidth: 100, naturalHeight: 200},
             },
         })
-        expect(backend.requests).toHaveLength(1)
-        expect(backend.requests[0]?.url).toMatch(/^https:\/\/myoc-backend\/api\/internal\/image-processing\/\d+\/images\/height-chart$/)
-        expect(new Headers(backend.requests[0]?.init?.headers).get('authorization')).toBeNull()
-        expect(backend.requests[0]?.init?.body).toBeInstanceOf(ReadableStream)
-        expect(backend.requests[0]?.init).toMatchObject({duplex: 'half'})
+        const imageRequests = backend.requests.filter((request) => request.url.includes('/images/'))
+        expect(imageRequests).toHaveLength(1)
+        expect(imageRequests[0]?.url).toMatch(/^https:\/\/myoc-backend\/api\/internal\/image-processing\/[0-3]\/images\/height-chart$/)
+        expect(new Headers(imageRequests[0]?.init?.headers).get('authorization')).toBeNull()
+        expect(imageRequests[0]?.init?.body).toBeInstanceOf(ReadableStream)
+        expect(imageRequests[0]?.init).toMatchObject({duplex: 'half'})
         expect(vi.mocked(mediaBucket.put)).toHaveBeenCalledWith(
             expect.stringMatching(/^characters\/owner\/char-1\/height-chart\/.+\.avif$/),
             expect.any(Uint8Array),
             expect.objectContaining({httpMetadata: expect.objectContaining({contentType: 'image/avif'})}),
         )
+    })
+
+    it('falls back to the previous backend height-chart handler when internal image processing is unavailable', async () => {
+        const csrfToken = await seedOwner()
+        await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
+        const form = new FormData()
+        form.set(
+            'heightChartJson',
+            JSON.stringify({
+                version: 1,
+                height: {meters: 1.5},
+                image: null,
+                calibration: {
+                    headYPercent: 5,
+                    footYPercent: 95,
+                    footIsVirtual: false,
+                    nameTagXPercent: 50,
+                },
+            }),
+        )
+        const stagedUpload = {
+            uploadId: 'upload-1',
+            imageKey: 'image-key',
+            contentType: 'image/png',
+            parts: [{partNumber: 1, etag: 'etag-1'}],
+        }
+        form.set('heightChartImageUpload', JSON.stringify(stagedUpload))
+        const fallbackFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(String(input))
+            if (url.pathname === '/api/internal/image-processing') {
+                return new Response(null, {status: 404})
+            }
+            expect(url.pathname).toBe('/api/characters/char-1/height-chart')
+            expect(init?.method).toBe('PUT')
+            const headers = new Headers(init?.headers)
+            expect(headers.get('cookie')).toBe(`myoc_session=${sessionToken}`)
+            expect(headers.get('x-csrf-token')).toBe(csrfToken)
+            expect(init?.body).toBeInstanceOf(ReadableStream)
+            const forwardedForm = await new Response(init?.body, {headers}).formData()
+            expect(forwardedForm.get('heightChartImageUpload')).toBe(JSON.stringify(stagedUpload))
+            return Response.json({heightChart: {version: 1}}, {status: 200})
+        })
+
+        const response = await call(
+            (await import('./[id]/height-chart/+server')).PUT,
+            {
+                method: 'PUT',
+                path: '/api/characters/char-1/height-chart',
+                params: {id: 'char-1'},
+                body: form,
+                sessionToken,
+                csrfToken,
+            },
+            {HONO: {fetch: fallbackFetch}},
+        )
+
+        expect(response.status).toBe(200)
+        expect(fallbackFetch).toHaveBeenCalledTimes(2)
+    })
+
+    it('falls back to the previous backend folder handler when internal image processing is unavailable', async () => {
+        const csrfToken = await seedOwner()
+        const payload = JSON.stringify({
+            name: 'Featured',
+            parentFolderId: null,
+            folderImageData: createPngDataUrl(512, 512),
+        })
+        const fallbackFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(String(input))
+            if (url.pathname === '/api/internal/image-processing') {
+                return new Response(null, {status: 404})
+            }
+            expect(url.pathname).toBe('/api/characters/folders')
+            expect(init?.method).toBe('POST')
+            const headers = new Headers(init?.headers)
+            expect(headers.get('cookie')).toBe(`myoc_session=${sessionToken}`)
+            expect(headers.get('x-csrf-token')).toBe(csrfToken)
+            await expect(new Response(init?.body as BodyInit).text()).resolves.toBe(payload)
+            return Response.json({folder: {id: 'folder-legacy', name: 'Featured'}}, {status: 201})
+        })
+
+        const response = await call(
+            createFolder,
+            {
+                method: 'POST',
+                path: '/api/characters/folders',
+                body: payload,
+                headers: {'content-type': 'application/json'},
+                sessionToken,
+                csrfToken,
+            },
+            {HONO: {fetch: fallbackFetch}},
+        )
+
+        expect(response.status).toBe(201)
+        expect(fallbackFetch).toHaveBeenCalledTimes(2)
+        expect(await queryOne('SELECT id FROM character_folders WHERE name = ?', ['Featured'])).toBeNull()
+    })
+
+    it('handles folder creation locally when the image processing capability probe fails', async () => {
+        const csrfToken = await seedOwner()
+        const backendFetch = vi.fn(async () => {
+            throw new Error('service binding unavailable')
+        })
+
+        const response = await call(
+            createFolder,
+            {
+                method: 'POST',
+                path: '/api/characters/folders',
+                body: JSON.stringify({name: 'Local'}),
+                headers: {'content-type': 'application/json'},
+                sessionToken,
+                csrfToken,
+            },
+            {HONO: {fetch: backendFetch}},
+        )
+
+        expect(response.status).toBe(201)
+        expect(backendFetch).toHaveBeenCalledOnce()
+        expect(await queryOne('SELECT name FROM character_folders WHERE name = ?', ['Local'])).toEqual({name: 'Local'})
     })
 
     it('updates folder tree order and placements while rejecting other owners', async () => {
@@ -527,9 +654,12 @@ describe('SvelteKit character API routes', () => {
                 method: 'POST',
                 path: `/api/image-uploads/${createdBody.job.id}/retry`,
                 params: {jobId: createdBody.job.id},
-                headers: {'idempotency-key': 'retry-pending-key'},
+                body: `csrfToken=${encodeURIComponent(csrfToken)}`,
+                headers: {
+                    'content-type': 'application/x-www-form-urlencoded',
+                    'idempotency-key': 'retry-pending-key',
+                },
                 sessionToken,
-                csrfToken,
             },
             {HONO: {fetch: backendFetch}},
         )
@@ -537,6 +667,87 @@ describe('SvelteKit character API routes', () => {
         expect(retried.status).toBe(202)
         expect(backendFetch).toHaveBeenCalledOnce()
         await expect(retried.json()).resolves.toMatchObject({job: {id: createdBody.job.id, state: 'waiting'}})
+    })
+
+    it('delegates retry to the backend when an unreported failure appears during the local retry', async () => {
+        const csrfToken = await seedOwner()
+        await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
+        const form = new FormData()
+        form.set('kind', 'character-profile')
+        form.set('targetId', 'char-1')
+        form.set('batchId', 'batch-race')
+        form.set('source', createPngFile(512, 512))
+        const created = await call(createImageUpload, {
+            method: 'POST',
+            path: '/api/image-uploads',
+            body: form,
+            headers: {'idempotency-key': 'upload-key-race'},
+            sessionToken,
+            csrfToken,
+        })
+        expect(created.status).toBe(202)
+        const createdBody = (await created.json()) as {job: {id: string}}
+        await db
+            .prepare(
+                "UPDATE image_upload_jobs SET state = 'failed', error_code = 'processor_failed', error_message = 'Failed' WHERE id = ?",
+            )
+            .bind(createdBody.job.id)
+            .run()
+        await db
+            .prepare(
+                `UPDATE image_processing_tasks
+                 SET state = 'failed', failure_event_id = run_id, error_code = 'processor_failed',
+                     error_message = 'Failed', failure_reported_at = NULL
+                 WHERE job_id = ?`,
+            )
+            .bind(createdBody.job.id)
+            .run()
+
+        let skipFirstPendingCheck = true
+        const raceDb = {
+            prepare(sql: string) {
+                if (
+                    skipFirstPendingCheck &&
+                    sql.includes('FROM image_processing_tasks') &&
+                    sql.includes('failure_reported_at IS NULL') &&
+                    sql.includes('LIMIT 1')
+                ) {
+                    skipFirstPendingCheck = false
+                    return {
+                        bind: () => ({
+                            first: async () => null,
+                        }),
+                    }
+                }
+                return db.prepare(sql)
+            },
+            batch: db.batch.bind(db),
+        } as unknown as D1Database
+
+        const backendFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            expect(String(input)).toBe(`https://example.test/api/image-uploads/${createdBody.job.id}/retry`)
+            expect(init?.method).toBe('POST')
+            const headers = new Headers(init?.headers)
+            expect(headers.get('x-csrf-token')).toBe(csrfToken)
+            return Response.json({job: {id: createdBody.job.id, state: 'waiting'}}, {status: 202})
+        })
+
+        const retried = await call(
+            retryImageUpload,
+            {
+                method: 'POST',
+                path: `/api/image-uploads/${createdBody.job.id}/retry`,
+                params: {jobId: createdBody.job.id},
+                headers: {'idempotency-key': 'retry-race-key'},
+                sessionToken,
+                csrfToken,
+            },
+            {DB: raceDb, HONO: {fetch: backendFetch}, IMAGE_PROCESSING_DLQ: undefined},
+        )
+
+        expect(retried.status).toBe(202)
+        expect(backendFetch).toHaveBeenCalledOnce()
+        expect(skipFirstPendingCheck).toBe(false)
     })
 
     it('protects image upload jobs from other users', async () => {

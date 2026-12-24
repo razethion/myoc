@@ -8,6 +8,7 @@ import {
     getImageUploadBatchStatus,
     getImageUploadStatus,
     hasUnreportedImageTaskFailures,
+    IMAGE_UPLOAD_FAILURE_REPORT_PENDING_ERROR,
     ImageUploadConflictError,
     ImageUploadKindSchema,
     ImageUploadQuotaError,
@@ -124,17 +125,10 @@ export async function handleRetryImageUpload(c: ApiContext): Promise<Response> {
         return jsonResponse(ErrorResponseSchema, {error: 'Authentication required'}, 401)
     }
 
-    if (c.env.HONO && (await hasUnreportedImageTaskFailures(c.env.DB, c.param('jobId')))) {
-        const retryUrl = new URL(`/api/image-uploads/${encodeURIComponent(c.param('jobId'))}/retry`, c.url)
-        const headers = new Headers(c.request.headers)
-        headers.delete('content-length')
-        headers.delete('expect')
-        headers.delete('transfer-encoding')
+    const backend = c.env.HONO
 
-        return await c.env.HONO.fetch(retryUrl.toString(), {
-            headers,
-            method: 'POST',
-        })
+    if (backend && (await hasUnreportedImageTaskFailures(c.env.DB, c.param('jobId')))) {
+        return await delegateRetryToBackend(c, backend, currentUser.csrfToken)
     }
 
     const limited = await enforceImageUploadRateLimits(c, currentUser.id)
@@ -158,6 +152,10 @@ export async function handleRetryImageUpload(c: ApiContext): Promise<Response> {
 
         return jsonResponse(ImageUploadResponseSchema, {job, statusUrl: c.url.pathname.replace(/\/retry$/, '')}, 202)
     } catch (error) {
+        if (backend && error instanceof ImageUploadConflictError && error.message === IMAGE_UPLOAD_FAILURE_REPORT_PENDING_ERROR) {
+            return await delegateRetryToBackend(c, backend, currentUser.csrfToken)
+        }
+
         const mapped = imageUploadErrorResponse(c, error)
 
         if (mapped) {
@@ -166,6 +164,20 @@ export async function handleRetryImageUpload(c: ApiContext): Promise<Response> {
 
         throw error
     }
+}
+
+async function delegateRetryToBackend(c: ApiContext, backend: Fetcher, csrfToken: string): Promise<Response> {
+    const retryUrl = new URL(`/api/image-uploads/${encodeURIComponent(c.param('jobId'))}/retry`, c.url)
+    const headers = new Headers(c.request.headers)
+    headers.delete('content-length')
+    headers.delete('expect')
+    headers.delete('transfer-encoding')
+    headers.set('x-csrf-token', csrfToken)
+
+    return await backend.fetch(retryUrl.toString(), {
+        headers,
+        method: 'POST',
+    })
 }
 
 export async function handleCancelImageUpload(c: ApiContext): Promise<Response> {

@@ -17,6 +17,7 @@ function createQueue(): Queue {
 function createEnv(overrides: Partial<Bindings> = {}): Bindings {
     return {
         DB: db,
+        IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(),
         IMAGE_PROCESSING_QUEUE: createQueue(),
         MEDIA_BUCKET: createMockR2Bucket(),
         MEDIA_PUBLIC_BASE_URL: 'https://m.myoc.art',
@@ -77,20 +78,39 @@ describe('image upload API', () => {
         expect(response.status).toBe(401)
     })
 
-    it('scopes internal queue handoff to the service binding and upload messages', async () => {
+    it('scopes internal queue handoff to the service binding, pending outbox work, and rate limits', async () => {
         const processingQueue = createQueue()
         const env = createEnv({IMAGE_PROCESSING_QUEUE: processingQueue})
-        const taskId = crypto.randomUUID()
-        const uploadMessage = {version: 1, kind: 'upload', taskId}
         const headers = {'content-type': 'application/json'}
+        const unknownMessage = {version: 1, kind: 'upload', taskId: crypto.randomUUID()}
 
         const external = await apiRoutes.request(
             'https://example.com/internal/image-queue/upload',
-            {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+            {method: 'POST', headers, body: JSON.stringify(unknownMessage)},
             env,
         )
         expect(external.status).toBe(404)
         expect(vi.mocked(processingQueue.send)).not.toHaveBeenCalled()
+
+        const noOutbox = await apiRoutes.request(
+            'https://myoc-backend/internal/image-queue/upload',
+            {method: 'POST', headers, body: JSON.stringify(unknownMessage)},
+            env,
+        )
+        expect(noOutbox.status).toBe(409)
+        expect(vi.mocked(processingQueue.send)).not.toHaveBeenCalled()
+
+        await seedAuthenticatedUser({id: 'user-1'}, sessionToken)
+        const seedEnv = createEnv({IMAGE_PROCESSING_QUEUE: createQueue()})
+        const created = (await (await postUpload(seedEnv)).json()) as {job: {id: string}}
+        const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [created.job.id], db)
+        if (!task) throw new Error('Expected an image processing task')
+        const taskId = task.id
+        const uploadMessage = {version: 1, kind: 'upload', taskId}
+        await db
+            .prepare("UPDATE image_queue_outbox SET state = 'pending', next_attempt_at = '2000-01-01 00:00:00' WHERE task_id = ?")
+            .bind(taskId)
+            .run()
 
         const maintenance = await apiRoutes.request(
             'https://myoc-backend/internal/image-queue/upload',
@@ -111,7 +131,38 @@ describe('image upload API', () => {
         )
         expect(acceptedUpload.status).toBe(202)
         expect(vi.mocked(processingQueue.send)).toHaveBeenCalledWith(uploadMessage, {contentType: 'json'})
+        await expect(queryOne('SELECT state FROM image_queue_outbox WHERE task_id = ?', [taskId], db)).resolves.toEqual({
+            state: 'sent',
+        })
 
+        const duplicate = await apiRoutes.request(
+            'https://myoc-backend/internal/image-queue/upload',
+            {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+            env,
+        )
+        expect(duplicate.status).toBe(409)
+
+        await db
+            .prepare(
+                "UPDATE image_queue_outbox SET state = 'pending', sent_at = NULL, next_attempt_at = '2999-01-01 00:00:00' WHERE task_id = ?",
+            )
+            .bind(taskId)
+            .run()
+        vi.mocked(processingQueue.send).mockClear()
+        const notDue = await apiRoutes.request(
+            'https://myoc-backend/internal/image-queue/upload',
+            {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+            env,
+        )
+        expect(notDue.status).toBe(409)
+        expect(vi.mocked(processingQueue.send)).not.toHaveBeenCalled()
+
+        await db
+            .prepare(
+                "UPDATE image_queue_outbox SET state = 'pending', sent_at = NULL, next_attempt_at = '2000-01-01 00:00:00' WHERE task_id = ?",
+            )
+            .bind(taskId)
+            .run()
         const unavailableEnv = createEnv({
             IMAGE_PROCESSING_QUEUE: {
                 send: vi.fn(async () => {
@@ -126,6 +177,18 @@ describe('image upload API', () => {
         )
         expect(unavailable.status).toBe(503)
         await expect(unavailable.json()).resolves.toEqual({error: 'Image processing queue is unavailable'})
+
+        const limitedEnv = createEnv({
+            IMAGE_PROCESSING_QUEUE: processingQueue,
+            IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(false),
+        })
+        const limited = await apiRoutes.request(
+            'https://myoc-backend/internal/image-queue/upload',
+            {method: 'POST', headers, body: JSON.stringify(uploadMessage)},
+            limitedEnv,
+        )
+        expect(limited.status).toBe(429)
+        expect(limited.headers.get('retry-after')).toBe('60')
     })
 
     it('creates, reads, caches, lists, and cancels an upload job', async () => {

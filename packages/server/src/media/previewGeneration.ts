@@ -16,6 +16,7 @@ const GALLERY_PREVIEW_CONTAINER_MAX_ATTEMPTS = 3
 const GALLERY_PREVIEW_CONTAINER_RETRY_DELAY_MS = 1_000
 const GALLERY_NSFW_BLUR_MAX_WIDTH = 960
 export const MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT = 8
+export const WEB_IMAGE_PROCESSING_CONTAINER_COUNT = 4
 const INTERNAL_IMAGE_PROCESSING_BASE_URL = 'https://myoc-backend/api/internal/image-processing'
 
 type PreviewGeneratorEnv = PreviewGeneratorBindings
@@ -370,10 +371,11 @@ async function withPreviewContainerRetry<T>(
 ): Promise<T> {
     assertPreviewContainerConfigured(env)
 
+    const containerCount = env.HONO ? WEB_IMAGE_PROCESSING_CONTAINER_COUNT : MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT
     const maxAttempts = options.maxAttempts ?? GALLERY_PREVIEW_CONTAINER_MAX_ATTEMPTS
     const firstContainerIndex = options.containerIndex ?? mediaPreviewContainerIndex(routingKey)
-    const containerIndices = Array.from({length: Math.max(MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT, maxAttempts)}, (_, offset) =>
-        normalizeContainerIndex(firstContainerIndex + offset, MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT),
+    const containerIndices = Array.from({length: Math.max(containerCount, maxAttempts)}, (_, offset) =>
+        normalizeContainerIndex(firstContainerIndex + offset, containerCount),
     )
     let processingAttempts = 0
     let lastError: unknown = new Error('No preview container was selected.')

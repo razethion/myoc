@@ -63,6 +63,7 @@ import {
     isAnimatedImageContentType,
 } from '../media/url'
 import {type CurrentUser, toSqlTimestamp} from '../session'
+import {fallbackToLegacyBackendForImageProcessing} from './legacyBackend'
 import type {ApiBindings, ApiContext} from './types'
 
 type CharacterRouteContext = ApiContext
@@ -547,6 +548,12 @@ export async function handleSaveFolderPlacements(c: CharacterRouteContext): Prom
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive cleanup/fallback paths. */
 export async function handleCreateFolder(c: CharacterRouteContext): Promise<Response> {
+    const legacyResponse = await fallbackToLegacyBackendForImageProcessing(c)
+
+    if (legacyResponse) {
+        return legacyResponse
+    }
+
     const currentUser = await c.getCurrentUser()
 
     if (!currentUser) {
@@ -694,6 +701,12 @@ export async function handleUpdateFolder(c: CharacterRouteContext): Promise<Resp
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive parameter fallbacks. */
 export async function handleUpdateFolderImage(c: CharacterRouteContext): Promise<Response> {
+    const legacyResponse = await fallbackToLegacyBackendForImageProcessing(c)
+
+    if (legacyResponse) {
+        return legacyResponse
+    }
+
     const contentLength = Number(c.header('content-length') ?? 0)
 
     if (contentLength > PROFILE_IMAGE_MAX_MULTIPART_REQUEST_BYTES) {
@@ -850,6 +863,12 @@ export async function handleDeleteFolder(c: CharacterRouteContext): Promise<Resp
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive DB cleanup paths. */
 export async function handleCreateCharacter(c: CharacterRouteContext): Promise<Response> {
+    const legacyResponse = await fallbackToLegacyBackendForImageProcessing(c)
+
+    if (legacyResponse) {
+        return legacyResponse
+    }
+
     const currentUser = await c.getCurrentUser()
 
     if (!currentUser) {
@@ -1015,6 +1034,12 @@ export async function handleUpdateCharacter(c: CharacterRouteContext): Promise<R
 }
 
 export async function handleUpdateCharacterProfileImage(c: CharacterRouteContext): Promise<Response> {
+    const legacyResponse = await fallbackToLegacyBackendForImageProcessing(c)
+
+    if (legacyResponse) {
+        return legacyResponse
+    }
+
     const contentLength = Number(c.header('content-length') ?? 0)
 
     if (contentLength > PROFILE_IMAGE_MAX_MULTIPART_REQUEST_BYTES) {
@@ -1080,6 +1105,12 @@ export async function handleUpdateCharacterProfileImage(c: CharacterRouteContext
 
 /* istanbul ignore next -- route behavior is covered by integration tests; remaining branches are defensive DB cleanup paths. */
 export async function handleSaveHeightChart(c: CharacterRouteContext): Promise<Response> {
+    const legacyResponse = await fallbackToLegacyBackendForImageProcessing(c)
+
+    if (legacyResponse) {
+        return legacyResponse
+    }
+
     const owned = await requireOwnedCharacterMultipartForm(c, HEIGHT_CHART_MAX_MULTIPART_REQUEST_BYTES, 'Height chart image')
 
     if (owned instanceof Response) {

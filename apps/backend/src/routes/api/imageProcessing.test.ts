@@ -1,4 +1,5 @@
 import {describe, expect, it, vi} from 'vitest'
+import {createMockRateLimit} from '../../test/mockRateLimit'
 import type {Bindings} from '../../types/bindings'
 import {apiRoutes} from '../api'
 
@@ -12,6 +13,7 @@ function createContainer(response: () => Response = () => new Response('processe
 
 function createEnv(overrides: Partial<Bindings> = {}): Bindings {
     return {
+        IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(),
         MYOC_DOCKER_SHARP_CONTAINER: createContainer().namespace,
         PREVIEW_PROCESSOR_TOKEN: 'internal-token',
         ...overrides,
@@ -19,6 +21,16 @@ function createEnv(overrides: Partial<Bindings> = {}): Bindings {
 }
 
 describe('internal image processing API', () => {
+    it('advertises internal image processing availability only to the service binding', async () => {
+        const env = createEnv()
+        const external = await apiRoutes.request('https://example.com/internal/image-processing', {method: 'GET'}, env)
+        expect(external.status).toBe(404)
+
+        const internal = await apiRoutes.request('https://myoc-backend/internal/image-processing', {method: 'GET'}, env)
+        expect(internal.status).toBe(200)
+        await expect(internal.json()).resolves.toEqual({ok: true})
+    })
+
     it('restricts proxied image operations to the internal service binding', async () => {
         const container = createContainer()
         const env = createEnv({MYOC_DOCKER_SHARP_CONTAINER: container.namespace})
@@ -53,6 +65,7 @@ describe('internal image processing API', () => {
     })
 
     it.each([
+        ['4', 'square'],
         ['8', 'square'],
         ['-1', 'square'],
         ['missing', 'square'],
@@ -67,6 +80,21 @@ describe('internal image processing API', () => {
         )
 
         expect(response.status).toBe(400)
+        expect(container.fetch).not.toHaveBeenCalled()
+    })
+
+    it('rate limits Web-originated processing requests and reserves remaining Sharp slots for backend work', async () => {
+        const container = createContainer()
+        const limited = await apiRoutes.request(
+            'https://myoc-backend/internal/image-processing/3/images/preview',
+            {method: 'POST'},
+            createEnv({
+                MYOC_DOCKER_SHARP_CONTAINER: container.namespace,
+                IMAGE_PROCESSING_INTERNAL_RATE_LIMITER: createMockRateLimit(false),
+            }),
+        )
+        expect(limited.status).toBe(429)
+        expect(limited.headers.get('retry-after')).toBe('60')
         expect(container.fetch).not.toHaveBeenCalled()
     })
 

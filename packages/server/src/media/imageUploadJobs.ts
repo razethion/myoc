@@ -157,6 +157,8 @@ type CreateGalleryJobInput = {
 }
 
 export class ImageUploadConflictError extends Error {}
+
+export const IMAGE_UPLOAD_FAILURE_REPORT_PENDING_ERROR = 'The image upload failure report is pending. Try again later.'
 export class ImageUploadValidationError extends Error {}
 export class ImageUploadQuotaError extends Error {}
 
@@ -484,7 +486,7 @@ export async function retryImageUploadJob(
     }
 
     if (await hasUnreportedImageTaskFailures(env.DB, jobId)) {
-        throw new ImageUploadConflictError('The image upload failure report is pending. Try again later.')
+        throw new ImageUploadConflictError(IMAGE_UPLOAD_FAILURE_REPORT_PENDING_ERROR)
     }
 
     const tasks = await env.DB.prepare(

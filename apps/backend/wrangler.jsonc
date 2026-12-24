@@ -158,6 +158,14 @@
         "limit": 20,
         "period": 60
       }
+    },
+    {
+      "name": "IMAGE_PROCESSING_INTERNAL_RATE_LIMITER",
+      "namespace_id": "539139907",
+      "simple": {
+        "limit": 120,
+        "period": 60
+      }
     }
   ],
   "r2_buckets": [

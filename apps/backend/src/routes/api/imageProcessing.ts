@@ -1,17 +1,36 @@
 import {Hono} from 'hono'
-import {isInternalServiceRequest} from '../../lib/http/internalService'
+import {checkInternalRateLimit, isInternalServiceRequest} from '../../lib/http/internalService'
 import {jsonResponse} from '../../lib/http/jsonResponse'
-import {ErrorResponseSchema} from '../../lib/http/responseSchemas'
-import {MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT} from '../../lib/media/previewGeneration'
+import {ErrorResponseSchema, OkResponseSchema} from '../../lib/http/responseSchemas'
+import {WEB_IMAGE_PROCESSING_CONTAINER_COUNT} from '../../lib/media/previewGeneration'
 import type {Bindings} from '../../types/bindings'
 
 const ALLOWED_IMAGE_OPERATIONS = new Set(['preview', 'blur', 'square', 'height-chart'])
 
 export const imageProcessingRoutes = new Hono<{Bindings: Bindings}>()
 
+imageProcessingRoutes.get('/', (c) => {
+    if (!isInternalServiceRequest(c.req.raw)) {
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Not found'}, 404)
+    }
+
+    return jsonResponse(c, OkResponseSchema, {ok: true})
+})
+
 imageProcessingRoutes.post('/:containerIndex/images/:operation', async (c) => {
     if (!isInternalServiceRequest(c.req.raw)) {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Not found'}, 404)
+    }
+
+    const rateLimit = await checkInternalRateLimit(c.env, 'image-processing-proxy')
+
+    if (rateLimit === 'unavailable') {
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Image processing service is unavailable'}, 503)
+    }
+
+    if (rateLimit === 'limited') {
+        c.header('Retry-After', '60')
+        return jsonResponse(c, ErrorResponseSchema, {error: 'Too many image processing requests'}, 429)
     }
 
     const containerIndex = Number(c.req.param('containerIndex'))
@@ -20,7 +39,7 @@ imageProcessingRoutes.post('/:containerIndex/images/:operation', async (c) => {
     if (
         !Number.isInteger(containerIndex) ||
         containerIndex < 0 ||
-        containerIndex >= MEDIA_PREVIEW_TOTAL_CONTAINER_COUNT ||
+        containerIndex >= WEB_IMAGE_PROCESSING_CONTAINER_COUNT ||
         !ALLOWED_IMAGE_OPERATIONS.has(operation)
     ) {
         return jsonResponse(c, ErrorResponseSchema, {error: 'Invalid image processing request'}, 400)

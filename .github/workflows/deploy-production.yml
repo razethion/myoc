@@ -61,8 +61,43 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          npx wrangler r2 bucket lifecycle remove myoc multipart-abort || true
-          npx wrangler r2 bucket lifecycle add myoc multipart-abort --abort-multipart-days 1 --force
+          node --input-type=module <<'NODE'
+          const accountId = process.env.CLOUDFLARE_ACCOUNT_ID
+          const apiToken = process.env.CLOUDFLARE_API_TOKEN
+          const bucket = 'myoc'
+          const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${bucket}/lifecycle`
+          const headers = {authorization: `Bearer ${apiToken}`, 'content-type': 'application/json'}
+
+          const getResponse = await fetch(endpoint, {headers})
+          const getBody = await getResponse.json()
+          if (!getResponse.ok || !getBody.success) {
+            console.error('Reading R2 lifecycle rules failed', {status: getResponse.status, errors: getBody.errors})
+            process.exit(1)
+          }
+
+          const rules = Array.isArray(getBody.result?.rules) ? getBody.result.rules : []
+          const rule = {
+            id: 'multipart-abort',
+            enabled: true,
+            conditions: {prefix: ''},
+            abortMultipartUploadsTransition: {condition: {maxAge: 24 * 60 * 60, type: 'Age'}},
+          }
+          const nextRules = rules.some((existing) => existing.id === rule.id)
+            ? rules.map((existing) => (existing.id === rule.id ? rule : existing))
+            : [...rules, rule]
+
+          const putResponse = await fetch(endpoint, {
+            method: 'PUT',
+            headers,
+            body: JSON.stringify({rules: nextRules}),
+          })
+          const putBody = await putResponse.json()
+          if (!putResponse.ok || !putBody.success) {
+            console.error('Updating R2 lifecycle rules failed', {status: putResponse.status, errors: putBody.errors})
+            process.exit(1)
+          }
+          console.log(`Ensured lifecycle rule ${rule.id} on R2 bucket ${bucket}.`)
+          NODE
 
       - name: Migrate production D1
         env:
