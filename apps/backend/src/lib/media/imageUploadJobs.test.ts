@@ -2259,7 +2259,13 @@ describe('image upload jobs', () => {
         expect(await queryOne<{generation: number}>('SELECT generation FROM image_upload_jobs WHERE id = ?', [job.id], db)).toEqual({
             generation: 2,
         })
-        expect(queuedMessages(setup.lanes)).toHaveLength(4)
+        const queued = queuedMessages(setup.lanes)
+        expect(queued).toHaveLength(4)
+        for (const message of queued.slice(-2)) await consumeQueued(setup.env, message)
+        await expect(getImageUploadStatus(db, 'user-1', job.id)).resolves.toMatchObject({state: 'ready', error: null})
+        expect(await queryOne<{id: string}>('SELECT id FROM character_media WHERE id = ?', ['media-retry'], db)).toEqual({
+            id: 'media-retry',
+        })
     })
     it('rejects a square upload when the account is at the active job limit', async () => {
         await seedUser({id: 'user-1'})
