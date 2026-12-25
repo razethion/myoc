@@ -1,6 +1,6 @@
 import type {PreviewGeneratorBindings} from './bindings'
 import {readGalleryImageDimensions} from './imageMetadata'
-import {generateSquareImageWithContainer, type SQUARE_IMAGE_CONTENT_TYPE} from './previewGeneration'
+import {generateSquareImageWithContainer, PreviewAdmissionError, type SQUARE_IMAGE_CONTENT_TYPE} from './previewGeneration'
 
 const PROFILE_IMAGE_SIZE = 512
 const PROFILE_IMAGE_MAX_BYTES = 2 * 1024 * 1024
@@ -56,6 +56,7 @@ export async function normalizeProfileImagePayload(
     label: string,
     env: PreviewGeneratorBindings,
     admissionToken?: string,
+    refreshAdmissionToken?: () => Promise<string | undefined>,
 ): Promise<
     | NormalizedProfileImagePayload
     | {
@@ -84,9 +85,13 @@ export async function normalizeProfileImagePayload(
         const normalized = await generateSquareImageWithContainer(env, image.bytes, crypto.randomUUID(), {
             sourceContentType,
             admissionToken,
+            refreshAdmissionToken,
         })
         return {...normalized, source: {bytes: image.bytes, contentType: sourceContentType}}
-    } catch {
+    } catch (error) {
+        if (error instanceof PreviewAdmissionError && (admissionToken !== undefined || refreshAdmissionToken !== undefined)) {
+            throw error
+        }
         return {error: PROFILE_IMAGE_UNEXPECTED_MEDIA_ERROR, status: 400}
     }
 }

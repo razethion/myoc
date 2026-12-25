@@ -435,19 +435,30 @@ async function validateProfileImageWithAdmission(
     subject: string,
 ): Promise<ValidatedProfileImage | Response> {
     let admissionToken: string | undefined
+    let refreshAdmissionToken: (() => Promise<string | undefined>) | undefined
     if (file && !(file instanceof File && file.size === 0)) {
         const admission = await acquireImageAdmission(c, currentUser, 'square', subject)
         if (admission.response) {
             return admission.response
         }
         admissionToken = admission.token
+        refreshAdmissionToken = admissionToken
+            ? imageAdmissionRefresher(c, currentUser, 'square', subject, undefined, admissionToken)
+            : undefined
     }
 
-    const result = await validateProfileImage(c.env, file, label, admissionToken)
-    if ('error' in result) {
-        return jsonResponse(ErrorResponseSchema, {error: result.error}, result.status)
+    try {
+        const result = await validateProfileImage(c.env, file, label, admissionToken, refreshAdmissionToken)
+        if ('error' in result) {
+            return jsonResponse(ErrorResponseSchema, {error: result.error}, result.status)
+        }
+        return result
+    } catch (error) {
+        if (error instanceof PreviewAdmissionError) {
+            return previewAdmissionErrorResponse(error)
+        }
+        throw error
     }
-    return result
 }
 
 async function validateOptionalFolderImage(
@@ -5061,6 +5072,7 @@ async function validateProfileImage(
     file: File | JsonProfileImage | null,
     label = 'Character profile image',
     admissionToken?: string,
+    refreshAdmissionToken?: () => Promise<string | undefined>,
 ): Promise<
     | ValidatedProfileImage
     | {
@@ -5078,7 +5090,7 @@ async function validateProfileImage(
         return profileImage
     }
 
-    const normalized = await normalizeProfileImagePayload(profileImage, label, env, admissionToken)
+    const normalized = await normalizeProfileImagePayload(profileImage, label, env, admissionToken, refreshAdmissionToken)
 
     if ('error' in normalized) {
         return normalized

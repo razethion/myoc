@@ -208,6 +208,55 @@ describe('SvelteKit character API routes', () => {
         expect(new Headers(imageRequests[0]?.init?.headers).get('authorization')).toBeNull()
     })
 
+    it('returns renewal admission status and Retry-After for an expired character profile image admission', async () => {
+        const csrfToken = await seedOwner()
+        const mediaBucket = createMockR2Bucket()
+        let admissionCalls = 0
+        let imageCalls = 0
+        const backendFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(String(input))
+            if (url.pathname === '/api/internal/image-processing') {
+                return Response.json({ok: true})
+            }
+            if (url.pathname === '/api/internal/image-processing/admit') {
+                admissionCalls += 1
+                if (admissionCalls === 1) {
+                    return Response.json({token: 'expired-admission-token'})
+                }
+                expect(new Headers(init?.headers).get('x-image-renewal')).toBe('expired-admission-token')
+                return Response.json({error: 'Too many image processing requests'}, {status: 429, headers: {'retry-after': '60'}})
+            }
+            if (url.pathname.includes('/images/square')) {
+                imageCalls += 1
+                expect(new Headers(init?.headers).get('x-image-admission')).toBe('expired-admission-token')
+                return Response.json({error: 'Invalid image processing admission'}, {status: 403})
+            }
+            throw new Error(`Unexpected backend request: ${url.pathname}`)
+        })
+
+        const response = await call(
+            createCharacter as typeof CreateCharacterHandler,
+            {
+                method: 'POST',
+                path: '/api/characters',
+                body: JSON.stringify({name: 'Aster', folderId: 'root', profileImageData: createPngDataUrl(512, 512)}),
+                headers: {'content-type': 'application/json'},
+                sessionToken,
+                csrfToken,
+            },
+            {MEDIA_BUCKET: mediaBucket, HONO: {fetch: backendFetch}},
+        )
+
+        expect(response.status).toBe(429)
+        expect(response.headers.get('retry-after')).toBe('60')
+        expect(admissionCalls).toBe(2)
+        expect(imageCalls).toBe(1)
+        await expect(response.json()).resolves.toEqual({error: 'Image processing admission could not be renewed'})
+        expect(await queryOne<{count: number}>('SELECT COUNT(*) AS count FROM characters WHERE name = ?', ['Aster'])).toMatchObject({
+            count: 0,
+        })
+    })
+
     it('saves an uploaded height chart image through backend image processing', async () => {
         const csrfToken = await seedOwner()
         await seedCharacter({id: 'char-1', name: 'Aster', userId: 'owner'})
