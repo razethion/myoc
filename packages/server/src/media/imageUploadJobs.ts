@@ -569,20 +569,23 @@ export async function retryImageUploadJob(
     ]
 
     for (const task of tasks.results) {
+        // A retry gets a new task identity so queue messages from the previous run
+        // cannot claim the new work, while keeping the v1 upload message format.
         const nextRunId = crypto.randomUUID()
+        const nextTaskId = crypto.randomUUID()
         statements.push(
             env.DB.prepare(
-                `UPDATE image_processing_tasks
-                 SET run_id = ?, state = 'queued', sharp_attempts = 0, lease_id = NULL,
-                     lease_expires_at = NULL, last_enqueued_at = NULL, output_json = NULL,
-                     error_code = NULL, error_message = NULL, failure_event_id = NULL,
-                     failure_reported_at = NULL, updated_at = ?
+                `INSERT INTO image_processing_tasks (
+                     id, job_id, source_id, run_id, recipe, container_slot, state, sharp_attempts, created_at, updated_at
+                 )
+                 SELECT ?, ?, source_id, ?, recipe, container_slot, 'queued', 0, ?, ?
+                 FROM image_processing_tasks
                  WHERE id = ? AND run_id = ?
                    AND EXISTS (
                        SELECT 1 FROM image_upload_jobs
                        WHERE id = ? AND generation = ? AND state = 'queued' AND last_retry_idempotency_key = ?
                    )`,
-            ).bind(nextRunId, nowText, task.id, task.run_id, jobId, nextGeneration, idempotencyKey),
+            ).bind(nextTaskId, jobId, nextRunId, nowText, nowText, task.id, task.run_id, jobId, nextGeneration, idempotencyKey),
             env.DB.prepare(
                 `DELETE FROM image_queue_outbox
                  WHERE task_id = ? AND state = 'pending'
@@ -590,7 +593,16 @@ export async function retryImageUploadJob(
                        SELECT 1 FROM image_processing_tasks
                        WHERE id = ? AND run_id = ?
                    )`,
-            ).bind(task.id, task.id, nextRunId),
+            ).bind(task.id, nextTaskId, nextRunId),
+            env.DB.prepare(
+                `UPDATE image_queue_outbox
+                 SET task_id = ?
+                 WHERE task_id = ? AND state = 'sent'
+                   AND EXISTS (
+                       SELECT 1 FROM image_processing_tasks
+                       WHERE id = ? AND run_id = ?
+                   )`,
+            ).bind(nextTaskId, task.id, nextTaskId, nextRunId),
             env.DB.prepare(
                 `DELETE FROM image_processing_attempts
                  WHERE task_id = ?
@@ -598,7 +610,15 @@ export async function retryImageUploadJob(
                        SELECT 1 FROM image_processing_tasks
                        WHERE id = ? AND run_id = ?
                    )`,
-            ).bind(task.id, task.id, nextRunId),
+            ).bind(task.id, nextTaskId, nextRunId),
+            env.DB.prepare(
+                `DELETE FROM image_processing_tasks
+                 WHERE id = ?
+                   AND EXISTS (
+                       SELECT 1 FROM image_processing_tasks
+                       WHERE id = ? AND run_id = ?
+                   )`,
+            ).bind(task.id, nextTaskId, nextRunId),
             env.DB.prepare(
                 `INSERT INTO image_queue_outbox (id, task_id, container_slot, state, next_attempt_at, created_at)
                  SELECT ?, ?, ?, 'pending', ?, ?
@@ -606,7 +626,7 @@ export async function retryImageUploadJob(
                      SELECT 1 FROM image_processing_tasks
                      WHERE id = ? AND run_id = ? AND state = 'queued'
                  )`,
-            ).bind(crypto.randomUUID(), task.id, task.container_slot, nowText, nowText, task.id, nextRunId),
+            ).bind(crypto.randomUUID(), nextTaskId, task.container_slot, nowText, nowText, nextTaskId, nextRunId),
             ...(task.output_json ? cleanupStatementsForOutput(env.DB, jobId, task.output_json, now) : []),
         )
     }
@@ -682,7 +702,7 @@ export async function consumeImageUploadProcessingMessage(
 }
 
 type ImageUploadDispatchResult = {sent: number; deferred: number}
-type OutboxDispatchRow = {id: string; task_id: string; job_id: string; run_id: string}
+type OutboxDispatchRow = {id: string; task_id: string; job_id: string}
 type OutboxDispatchOutcome = 'sent' | 'deferred' | 'skipped'
 
 async function dispatchImageUploadOutbox(
@@ -692,7 +712,7 @@ async function dispatchImageUploadOutbox(
 ): Promise<ImageUploadDispatchResult> {
     const nowText = toSqlTimestamp(now)
     const rows = await env.DB.prepare(
-        `SELECT outbox.id, outbox.task_id, tasks.job_id, tasks.run_id
+        `SELECT outbox.id, outbox.task_id, tasks.job_id
          FROM image_queue_outbox AS outbox
          JOIN image_processing_tasks AS tasks ON tasks.id = outbox.task_id
          WHERE outbox.state = 'pending'
@@ -723,18 +743,14 @@ async function dispatchDirectOutboxRow(
 ): Promise<OutboxDispatchOutcome> {
     const nowText = toSqlTimestamp(now)
     const claimExpiresAt = toSqlTimestamp(new Date(currentTime().getTime() + IMAGE_OUTBOX_CLAIM_MS))
-    const message = {version: 1, kind: 'upload', taskId: row.task_id, runId: row.run_id} satisfies ImageUploadProcessingMessage
+    const message = {version: 1, kind: 'upload', taskId: row.task_id} satisfies ImageUploadProcessingMessage
     const claim = await env.DB.prepare(
         `UPDATE image_queue_outbox
          SET sent_at = ?
          WHERE id = ? AND state = 'pending' AND next_attempt_at <= ?
-           AND (sent_at IS NULL OR sent_at <= ?)
-           AND EXISTS (
-               SELECT 1 FROM image_processing_tasks
-               WHERE id = ? AND run_id = ?
-           )`,
+           AND (sent_at IS NULL OR sent_at <= ?)`,
     )
-        .bind(claimExpiresAt, row.id, nowText, nowText, row.task_id, row.run_id)
+        .bind(claimExpiresAt, row.id, nowText, nowText)
         .run()
 
     if (claim.meta.changes === 0) return 'skipped'
@@ -750,8 +766,8 @@ async function dispatchDirectOutboxRow(
             env.DB.prepare(
                 `UPDATE image_processing_tasks
                  SET last_enqueued_at = ?, updated_at = ?
-                 WHERE id = ? AND state = 'queued' AND run_id = ?`,
-            ).bind(nowText, nowText, row.task_id, row.run_id),
+                 WHERE id = ? AND state = 'queued'`,
+            ).bind(nowText, nowText, row.task_id),
         ])
         return 'sent'
     } catch (error) {
@@ -773,7 +789,7 @@ async function dispatchDirectOutboxRow(
 
 async function dispatchHandoffOutboxRow(env: MediaRuntimeBindings, row: OutboxDispatchRow, now: Date): Promise<OutboxDispatchOutcome> {
     const nowText = toSqlTimestamp(now)
-    const message = {version: 1, kind: 'upload', taskId: row.task_id, runId: row.run_id} satisfies ImageUploadProcessingMessage
+    const message = {version: 1, kind: 'upload', taskId: row.task_id} satisfies ImageUploadProcessingMessage
 
     try {
         await sendUploadProcessingMessage(env, message, row.id)
@@ -1094,7 +1110,6 @@ async function processImageTask(
          SET state = 'processing', lease_id = ?, lease_expires_at = ?, updated_at = ?
          WHERE id = ?
            AND state = 'queued'
-           AND (? IS NULL OR run_id = ?)
            AND sharp_attempts < ?
            AND EXISTS (
                SELECT 1 FROM image_upload_jobs
@@ -1104,16 +1119,7 @@ async function processImageTask(
            )
          RETURNING id`,
     )
-        .bind(
-            leaseId,
-            leaseExpiresAt,
-            toSqlTimestamp(now),
-            message.taskId,
-            message.runId ?? null,
-            message.runId ?? null,
-            IMAGE_TASK_MAX_SHARP_ATTEMPTS,
-            toSqlTimestamp(now),
-        )
+        .bind(leaseId, leaseExpiresAt, toSqlTimestamp(now), message.taskId, IMAGE_TASK_MAX_SHARP_ATTEMPTS, toSqlTimestamp(now))
         .first<{id: string}>()
 
     if (!claim) {

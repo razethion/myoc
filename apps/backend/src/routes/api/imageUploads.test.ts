@@ -82,7 +82,7 @@ describe('image upload API', () => {
         const processingQueue = createQueue()
         const env = createEnv({IMAGE_PROCESSING_QUEUE: processingQueue})
         const headers = {'content-type': 'application/json'}
-        const unknownMessage = {version: 1, kind: 'upload', taskId: crypto.randomUUID(), runId: crypto.randomUUID()}
+        const unknownMessage = {version: 1, kind: 'upload', taskId: crypto.randomUUID()}
 
         const external = await apiRoutes.request(
             'https://example.com/internal/image-queue/upload',
@@ -103,44 +103,17 @@ describe('image upload API', () => {
         await seedAuthenticatedUser({id: 'user-1'}, sessionToken)
         const seedEnv = createEnv({IMAGE_PROCESSING_QUEUE: createQueue()})
         const created = (await (await postUpload(seedEnv)).json()) as {job: {id: string}}
-        const task = await queryOne<{id: string; run_id: string}>(
-            'SELECT id, run_id FROM image_processing_tasks WHERE job_id = ?',
-            [created.job.id],
-            db,
-        )
+        const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [created.job.id], db)
         if (!task) throw new Error('Expected an image processing task')
         const taskId = task.id
         const outbox = await queryOne<{id: string}>('SELECT id FROM image_queue_outbox WHERE task_id = ?', [taskId], db)
         if (!outbox) throw new Error('Expected an image queue outbox row')
-        const uploadMessage = {version: 1, kind: 'upload', taskId, runId: task.run_id}
+        const uploadMessage = {version: 1, kind: 'upload', taskId}
         const handoffBody = JSON.stringify({outboxId: outbox.id, message: uploadMessage})
         await db
             .prepare("UPDATE image_queue_outbox SET state = 'pending', next_attempt_at = '2000-01-01 00:00:00' WHERE task_id = ?")
             .bind(taskId)
             .run()
-
-        const missingRun = await apiRoutes.request(
-            'https://myoc-backend/internal/image-queue/upload',
-            {method: 'POST', headers, body: JSON.stringify({outboxId: outbox.id, message: {version: 1, kind: 'upload', taskId}})},
-            env,
-        )
-        expect(missingRun.status).toBe(400)
-        expect(vi.mocked(processingQueue.send)).not.toHaveBeenCalled()
-
-        const staleRun = await apiRoutes.request(
-            'https://myoc-backend/internal/image-queue/upload',
-            {
-                method: 'POST',
-                headers,
-                body: JSON.stringify({
-                    outboxId: outbox.id,
-                    message: {...uploadMessage, runId: crypto.randomUUID()},
-                }),
-            },
-            env,
-        )
-        expect(staleRun.status).toBe(409)
-        expect(vi.mocked(processingQueue.send)).not.toHaveBeenCalled()
 
         const maintenance = await apiRoutes.request(
             'https://myoc-backend/internal/image-queue/upload',
@@ -232,11 +205,7 @@ describe('image upload API', () => {
         await seedAuthenticatedUser({id: 'user-1'}, sessionToken)
         const seedEnv = createEnv({IMAGE_PROCESSING_QUEUE: createQueue()})
         const created = (await (await postUpload(seedEnv)).json()) as {job: {id: string}}
-        const task = await queryOne<{id: string; run_id: string}>(
-            'SELECT id, run_id FROM image_processing_tasks WHERE job_id = ?',
-            [created.job.id],
-            db,
-        )
+        const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [created.job.id], db)
         if (!task) throw new Error('Expected an image processing task')
         await db
             .prepare(
@@ -248,7 +217,7 @@ describe('image upload API', () => {
         if (!outboxRow) throw new Error('Expected an image queue outbox row')
         const processingQueue = createQueue()
         const env = createEnv({IMAGE_PROCESSING_QUEUE: processingQueue})
-        const uploadMessage = {version: 1, kind: 'upload', taskId: task.id, runId: task.run_id}
+        const uploadMessage = {version: 1, kind: 'upload', taskId: task.id}
         const handoffBody = JSON.stringify({outboxId: outboxRow.id, message: uploadMessage})
         const headers = {'content-type': 'application/json'}
 

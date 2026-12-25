@@ -1856,7 +1856,7 @@ describe('image upload jobs', () => {
         ).toEqual({state: 'sent', sent_at: '2026-09-04 12:00:11'})
     })
 
-    it('retires pending outbox rows and carries the new run id on retry', async () => {
+    it('rotates the task identity and retires pending outbox rows on retry', async () => {
         await seedUser({id: 'user-1'})
         const setup = createEnv()
         const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -1889,22 +1889,27 @@ describe('image upload jobs', () => {
 
             await retryImageUploadJob(setup.env, 'user-1', job.id, 'outbox-retry-run-key', now)
 
+            const updated = await queryOne<{id: string; run_id: string}>(
+                'SELECT id, run_id FROM image_processing_tasks WHERE job_id = ?',
+                [job.id],
+                db,
+            )
+            expect(updated?.id).not.toBe(task.id)
+            expect(updated?.run_id).not.toBe(task.run_id)
             const rows = await queryAll<{id: string; state: string}>(
                 'SELECT id, state FROM image_queue_outbox WHERE task_id = ? ORDER BY created_at, id',
-                [task.id],
+                [updated?.id],
                 db,
             )
             expect(rows).toHaveLength(1)
             expect(rows[0]?.id).not.toBe(oldOutbox.id)
             expect(rows[0]?.state).toBe('sent')
-            const updated = await queryOne<{run_id: string}>('SELECT run_id FROM image_processing_tasks WHERE id = ?', [task.id], db)
-            expect(updated?.run_id).not.toBe(task.run_id)
             const retryMessage = firstQueuedMessage(setup.lanes)
-            expect(retryMessage.body).toMatchObject({
-                version: 1,
-                kind: 'upload',
-                taskId: task.id,
-                runId: updated?.run_id,
+            expect(retryMessage.body).toMatchObject({version: 1, kind: 'upload', taskId: updated?.id})
+            expect(
+                await queryOne<{count: number}>('SELECT COUNT(*) AS count FROM image_queue_outbox WHERE task_id = ?', [task.id], db),
+            ).toEqual({
+                count: 0,
             })
         } finally {
             error.mockRestore()
@@ -1912,10 +1917,10 @@ describe('image upload jobs', () => {
         }
     })
 
-    it('ignores an upload message from an earlier task run', async () => {
+    it('ignores an upload message for a task replaced by retry', async () => {
         await seedUser({id: 'user-1'})
         const setup = createEnv()
-        await createSquareImageUploadJob(setup.env, {
+        const job = await createSquareImageUploadJob(setup.env, {
             userId: 'user-1',
             kind: 'user-profile',
             targetId: 'user-1',
@@ -1924,11 +1929,23 @@ describe('image upload jobs', () => {
             now,
         })
         const queued = firstQueuedMessage(setup.lanes)
-        const task = await queryOne<{id: string; run_id: string}>('SELECT id, run_id FROM image_processing_tasks', [], db)
-        if (!task) throw new Error('Expected an image processing task')
-        expect(queued.body).toMatchObject({taskId: task.id, runId: task.run_id})
-        const nextRunId = crypto.randomUUID()
-        await db.prepare('UPDATE image_processing_tasks SET run_id = ? WHERE id = ?').bind(nextRunId, task.id).run()
+        const oldTask = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [job.id], db)
+        if (!oldTask) throw new Error('Expected an image processing task')
+        expect(queued.body).toMatchObject({taskId: oldTask.id})
+        await db
+            .prepare(
+                "UPDATE image_upload_jobs SET state = 'failed', error_code = 'processor_failed', error_message = 'failed' WHERE id = ?",
+            )
+            .bind(job.id)
+            .run()
+        await retryImageUploadJob(setup.env, 'user-1', job.id, 'outbox-stale-run-key', now)
+        const freshTask = await queryOne<{id: string; state: string}>(
+            'SELECT id, state FROM image_processing_tasks WHERE job_id = ?',
+            [job.id],
+            db,
+        )
+        expect(freshTask?.id).not.toBe(oldTask.id)
+        expect(freshTask?.state).toBe('queued')
 
         const delivery = await consumeQueued(setup.env, queued)
 
@@ -1936,8 +1953,8 @@ describe('image upload jobs', () => {
         expect(delivery.retry).not.toHaveBeenCalled()
         expect(setup.container.fetch).not.toHaveBeenCalled()
         expect(
-            await queryOne<{state: string; run_id: string}>('SELECT state, run_id FROM image_processing_tasks WHERE id = ?', [task.id], db),
-        ).toEqual({state: 'queued', run_id: nextRunId})
+            await queryOne<{id: string; state: string}>('SELECT id, state FROM image_processing_tasks WHERE id = ?', [freshTask?.id], db),
+        ).toEqual({id: freshTask?.id, state: 'queued'})
     })
 
     it('does not create another pending outbox row for a stale task that already has pending work', async () => {

@@ -5,7 +5,6 @@ const ImageUploadProcessingMessageSchema = z
         version: z.literal(1),
         kind: z.literal('upload'),
         taskId: z.uuid(),
-        runId: z.string().min(1).max(128).optional(),
     })
     .strict()
 

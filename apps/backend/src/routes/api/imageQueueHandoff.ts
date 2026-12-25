@@ -46,10 +46,6 @@ imageQueueHandoffRoutes.post('/upload', async (c) => {
     }
 
     const {outboxId, message} = parsed.data
-    if (!message.runId) {
-        return jsonResponse(c, ErrorResponseSchema, {error: 'Invalid upload processing message'}, 400)
-    }
-
     const nowDate = new Date()
     const now = toSqlTimestamp(nowDate)
     const claimExpiresAt = toSqlTimestamp(new Date(nowDate.getTime() + IMAGE_OUTBOX_CLAIM_MS))
@@ -60,13 +56,9 @@ imageQueueHandoffRoutes.post('/upload', async (c) => {
            AND task_id = ?
            AND state = 'pending'
            AND next_attempt_at <= ?
-           AND (sent_at IS NULL OR sent_at <= ?)
-           AND EXISTS (
-               SELECT 1 FROM image_processing_tasks
-               WHERE id = ? AND run_id = ?
-           )`,
+           AND (sent_at IS NULL OR sent_at <= ?)`,
     )
-        .bind(claimExpiresAt, outboxId, message.taskId, now, now, message.taskId, message.runId)
+        .bind(claimExpiresAt, outboxId, message.taskId, now, now)
         .run()
 
     if (claim.meta.changes === 0) {
@@ -84,8 +76,8 @@ imageQueueHandoffRoutes.post('/upload', async (c) => {
             c.env.DB.prepare(
                 `UPDATE image_processing_tasks
                  SET last_enqueued_at = ?, updated_at = ?
-                 WHERE id = ? AND state = 'queued' AND run_id = ?`,
-            ).bind(now, now, message.taskId, message.runId),
+                 WHERE id = ? AND state = 'queued'`,
+            ).bind(now, now, message.taskId),
         ])
     } catch (error) {
         const nextAttempt = toSqlTimestamp(new Date(nowDate.getTime() + 5_000))
