@@ -187,35 +187,73 @@ jobs:
           const bucket = 'myoc'
           const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${bucket}/lifecycle`
           const headers = {authorization: `Bearer ${apiToken}`, 'content-type': 'application/json'}
-
-          const getResponse = await fetch(endpoint, {headers})
-          const getBody = await getResponse.json()
-          if (!getResponse.ok || !getBody.success) {
-            console.error('Reading R2 lifecycle rules failed', {status: getResponse.status, errors: getBody.errors})
-            process.exit(1)
-          }
-
-          const rules = Array.isArray(getBody.result?.rules) ? getBody.result.rules : []
-          console.log(`Current R2 lifecycle policy for ${bucket}: ${JSON.stringify(rules)}`)
           const rule = {
             id: 'multipart-abort',
             enabled: true,
             conditions: {prefix: ''},
             abortMultipartUploadsTransition: {condition: {maxAge: days * 24 * 60 * 60, type: 'Age'}},
           }
-          const nextRules = rules.some((existing) => existing.id === rule.id)
-            ? rules.map((existing) => (existing.id === rule.id ? rule : existing))
-            : [...rules, rule]
 
-          const putResponse = await fetch(endpoint, {
-            method: 'PUT',
-            headers,
-            body: JSON.stringify({rules: nextRules}),
-          })
-          const putBody = await putResponse.json()
-          if (!putResponse.ok || !putBody.success) {
-            console.error('Updating R2 lifecycle rules failed', {status: putResponse.status, errors: putBody.errors})
-            process.exit(1)
+          const sortValue = (value) => {
+            if (Array.isArray(value)) return value.map(sortValue)
+            if (value && typeof value === 'object') {
+              return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortValue(value[key])]))
+            }
+            return value
           }
-          console.log(`Ensured lifecycle rule ${rule.id} on R2 bucket ${bucket} with a ${days}-day abort age.`)
+          const canonicalRules = (rules) =>
+            JSON.stringify(sortValue([...rules].sort((left, right) => String(left?.id ?? '').localeCompare(String(right?.id ?? '')))))
+          const readRules = async () => {
+            const response = await fetch(endpoint, {headers})
+            const body = await response.json()
+            if (!response.ok || !body.success) {
+              console.error('Reading R2 lifecycle rules failed', {status: response.status, errors: body.errors})
+              process.exit(1)
+            }
+            return {etag: response.headers.get('etag'), rules: Array.isArray(body.result?.rules) ? body.result.rules : []}
+          }
+          const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
+
+          for (let attempt = 1; attempt <= 5; attempt += 1) {
+            const snapshot = await readRules()
+            console.log(`Current R2 lifecycle policy for ${bucket}: ${JSON.stringify(snapshot.rules)}`)
+            const nextRules = snapshot.rules.some((existing) => existing.id === rule.id)
+              ? snapshot.rules.map((existing) => (existing.id === rule.id ? rule : existing))
+              : [...snapshot.rules, rule]
+            const confirm = await readRules()
+            if (canonicalRules(confirm.rules) !== canonicalRules(snapshot.rules)) {
+              console.warn(`R2 lifecycle policy changed while preparing the update (attempt ${attempt}); retrying.`)
+              await sleep(500)
+              continue
+            }
+
+            const putHeaders = {...headers}
+            if (confirm.etag) putHeaders['if-match'] = confirm.etag
+            const putResponse = await fetch(endpoint, {
+              method: 'PUT',
+              headers: putHeaders,
+              body: JSON.stringify({rules: nextRules}),
+            })
+            const putBody = await putResponse.json()
+            if (putResponse.status === 412) {
+              console.warn(`R2 lifecycle policy rejected the stale update (attempt ${attempt}); retrying.`)
+              await sleep(500)
+              continue
+            }
+            if (!putResponse.ok || !putBody.success) {
+              console.error('Updating R2 lifecycle rules failed', {status: putResponse.status, errors: putBody.errors})
+              process.exit(1)
+            }
+
+            const verified = await readRules()
+            if (canonicalRules(verified.rules) !== canonicalRules(nextRules)) {
+              console.warn(`R2 lifecycle policy changed during the update (attempt ${attempt}); retrying.`)
+              await sleep(500)
+              continue
+            }
+            console.log(`Ensured lifecycle rule ${rule.id} on R2 bucket ${bucket} with a ${days}-day abort age.`)
+            process.exit(0)
+          }
+          console.error('R2 lifecycle policy changed repeatedly; refusing to overwrite concurrent updates.')
+          process.exit(1)
           NODE
