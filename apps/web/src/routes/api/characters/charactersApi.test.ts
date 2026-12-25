@@ -854,6 +854,7 @@ describe('SvelteKit character API routes', () => {
                 version: 1,
                 kind: 'upload',
                 taskId: expect.any(String),
+                runId: expect.any(String),
             },
         })
 

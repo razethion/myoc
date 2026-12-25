@@ -134,6 +134,7 @@ type CreateSquareJobInput = {
     batchId?: string | null
     bytes: Uint8Array
     now?: Date
+    currentTime?: () => Date
 }
 
 export type CompletedGalleryJobSource = {
@@ -156,6 +157,7 @@ type CreateGalleryJobInput = {
     nsfwArtist: string
     sources: CompletedGalleryJobSource[]
     now?: Date
+    currentTime?: () => Date
 }
 
 export class ImageUploadConflictError extends Error {}
@@ -285,7 +287,7 @@ export async function createGalleryImageUploadJob(env: MediaRuntimeBindings, inp
         throw await uploadLimitError(env.DB, input.userId)
     }
 
-    logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now))
+    logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now, input.currentTime ?? (() => new Date())))
     const created = await getOwnedImageUploadJob(env.DB, input.userId, jobId)
     if (!created) {
         await deleteR2Objects(
@@ -397,7 +399,7 @@ export async function createSquareImageUploadJob(env: MediaRuntimeBindings, inpu
         throw error
     }
 
-    logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now))
+    logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now, input.currentTime ?? (() => new Date())))
     const created = await getOwnedImageUploadJob(env.DB, input.userId, jobId)
 
     if (!created) {
@@ -468,6 +470,7 @@ export async function retryImageUploadJob(
     jobId: string,
     idempotencyKey: string,
     now = new Date(),
+    currentTime: () => Date = () => new Date(),
 ): Promise<ImageUploadStatus | null> {
     const job = await getOwnedImageUploadJob(env.DB, userId, jobId)
 
@@ -581,6 +584,14 @@ export async function retryImageUploadJob(
                    )`,
             ).bind(nextRunId, nowText, task.id, task.run_id, jobId, nextGeneration, idempotencyKey),
             env.DB.prepare(
+                `DELETE FROM image_queue_outbox
+                 WHERE task_id = ? AND state = 'pending'
+                   AND EXISTS (
+                       SELECT 1 FROM image_processing_tasks
+                       WHERE id = ? AND run_id = ?
+                   )`,
+            ).bind(task.id, task.id, nextRunId),
+            env.DB.prepare(
                 `INSERT INTO image_queue_outbox (id, task_id, container_slot, state, next_attempt_at, created_at)
                  SELECT ?, ?, ?, 'pending', ?, ?
                  WHERE EXISTS (
@@ -598,7 +609,7 @@ export async function retryImageUploadJob(
         return await retryActivationStatus(env.DB, userId, jobId, idempotencyKey, job.generation)
     }
 
-    logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now))
+    logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now, currentTime))
     return await getImageUploadStatus(env.DB, userId, jobId)
 }
 
@@ -663,15 +674,19 @@ export async function consumeImageUploadProcessingMessage(
 }
 
 type ImageUploadDispatchResult = {sent: number; deferred: number}
-type OutboxDispatchRow = {id: string; task_id: string; job_id: string | null}
+type OutboxDispatchRow = {id: string; task_id: string; job_id: string; run_id: string}
 type OutboxDispatchOutcome = 'sent' | 'deferred' | 'skipped'
 
-async function dispatchImageUploadOutbox(env: MediaRuntimeBindings, now: Date): Promise<ImageUploadDispatchResult> {
+async function dispatchImageUploadOutbox(
+    env: MediaRuntimeBindings,
+    now: Date,
+    currentTime: () => Date = () => new Date(),
+): Promise<ImageUploadDispatchResult> {
     const nowText = toSqlTimestamp(now)
     const rows = await env.DB.prepare(
-        `SELECT outbox.id, outbox.task_id, tasks.job_id
+        `SELECT outbox.id, outbox.task_id, tasks.job_id, tasks.run_id
          FROM image_queue_outbox AS outbox
-         LEFT JOIN image_processing_tasks AS tasks ON tasks.id = outbox.task_id
+         JOIN image_processing_tasks AS tasks ON tasks.id = outbox.task_id
          WHERE outbox.state = 'pending'
            AND outbox.next_attempt_at <= ?
            AND (outbox.sent_at IS NULL OR outbox.sent_at <= ?)
@@ -682,14 +697,9 @@ async function dispatchImageUploadOutbox(env: MediaRuntimeBindings, now: Date): 
         .all<OutboxDispatchRow>()
     let sent = 0
     let deferred = 0
-    const dispatchStartedAt = Date.now()
 
     for (const row of rows.results) {
-        const claimBase = new Date(now.getTime() + Math.max(0, Date.now() - dispatchStartedAt))
-        const claimExpiresAt = toSqlTimestamp(new Date(claimBase.getTime() + IMAGE_OUTBOX_CLAIM_MS))
-        const outcome = env.HONO
-            ? await dispatchHandoffOutboxRow(env, row, now)
-            : await dispatchDirectOutboxRow(env, row, now, claimExpiresAt)
+        const outcome = env.HONO ? await dispatchHandoffOutboxRow(env, row, now) : await dispatchDirectOutboxRow(env, row, now, currentTime)
         if (outcome === 'sent') sent += 1
         if (outcome === 'deferred') deferred += 1
     }
@@ -701,17 +711,22 @@ async function dispatchDirectOutboxRow(
     env: MediaRuntimeBindings,
     row: OutboxDispatchRow,
     now: Date,
-    claimExpiresAt: string,
+    currentTime: () => Date,
 ): Promise<OutboxDispatchOutcome> {
     const nowText = toSqlTimestamp(now)
-    const message = {version: 1, kind: 'upload', taskId: row.task_id} satisfies ImageUploadProcessingMessage
+    const claimExpiresAt = toSqlTimestamp(new Date(currentTime().getTime() + IMAGE_OUTBOX_CLAIM_MS))
+    const message = {version: 1, kind: 'upload', taskId: row.task_id, runId: row.run_id} satisfies ImageUploadProcessingMessage
     const claim = await env.DB.prepare(
         `UPDATE image_queue_outbox
          SET sent_at = ?
          WHERE id = ? AND state = 'pending' AND next_attempt_at <= ?
-           AND (sent_at IS NULL OR sent_at <= ?)`,
+           AND (sent_at IS NULL OR sent_at <= ?)
+           AND EXISTS (
+               SELECT 1 FROM image_processing_tasks
+               WHERE id = ? AND run_id = ?
+           )`,
     )
-        .bind(claimExpiresAt, row.id, nowText, nowText)
+        .bind(claimExpiresAt, row.id, nowText, nowText, row.task_id, row.run_id)
         .run()
 
     if (claim.meta.changes === 0) return 'skipped'
@@ -727,8 +742,8 @@ async function dispatchDirectOutboxRow(
             env.DB.prepare(
                 `UPDATE image_processing_tasks
                  SET last_enqueued_at = ?, updated_at = ?
-                 WHERE id = ? AND state = 'queued'`,
-            ).bind(nowText, nowText, row.task_id),
+                 WHERE id = ? AND state = 'queued' AND run_id = ?`,
+            ).bind(nowText, nowText, row.task_id, row.run_id),
         ])
         return 'sent'
     } catch (error) {
@@ -750,7 +765,7 @@ async function dispatchDirectOutboxRow(
 
 async function dispatchHandoffOutboxRow(env: MediaRuntimeBindings, row: OutboxDispatchRow, now: Date): Promise<OutboxDispatchOutcome> {
     const nowText = toSqlTimestamp(now)
-    const message = {version: 1, kind: 'upload', taskId: row.task_id} satisfies ImageUploadProcessingMessage
+    const message = {version: 1, kind: 'upload', taskId: row.task_id, runId: row.run_id} satisfies ImageUploadProcessingMessage
 
     try {
         await sendUploadProcessingMessage(env, message, row.id)
@@ -802,11 +817,15 @@ function logDeferredImageDispatch(result: ImageUploadDispatchResult): void {
     )
 }
 
-export async function reconcileImageUploads(env: MediaRuntimeBindings, now = new Date()): Promise<void> {
+export async function reconcileImageUploads(
+    env: MediaRuntimeBindings,
+    now = new Date(),
+    currentTime: () => Date = () => new Date(),
+): Promise<void> {
     const nowText = toSqlTimestamp(now)
     const staleText = toSqlTimestamp(new Date(now.getTime() - IMAGE_TASK_STALE_MS))
     const recoveryDeadline = toSqlTimestamp(new Date(now.getTime() + IMAGE_OUTBOX_DEADLINE_RECOVERY_MS))
-    const maxPlausibleClaimExpiry = toSqlTimestamp(new Date(now.getTime() + IMAGE_OUTBOX_CLAIM_MS + 5_000))
+    const maxPlausibleClaimExpiry = toSqlTimestamp(new Date(currentTime().getTime() + IMAGE_OUTBOX_CLAIM_MS + 5_000))
     await env.DB.prepare(
         `UPDATE image_queue_outbox
          SET sent_at = NULL
@@ -823,7 +842,7 @@ export async function reconcileImageUploads(env: MediaRuntimeBindings, now = new
     )
         .bind(maxPlausibleClaimExpiry, recoveryDeadline)
         .run()
-    logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now))
+    logDeferredImageDispatch(await dispatchImageUploadOutbox(env, now, currentTime))
 
     const expired = await env.DB.prepare(
         `SELECT id, container_slot
@@ -1067,6 +1086,7 @@ async function processImageTask(
          SET state = 'processing', lease_id = ?, lease_expires_at = ?, updated_at = ?
          WHERE id = ?
            AND state = 'queued'
+           AND (? IS NULL OR run_id = ?)
            AND sharp_attempts < ?
            AND EXISTS (
                SELECT 1 FROM image_upload_jobs
@@ -1076,7 +1096,16 @@ async function processImageTask(
            )
          RETURNING id`,
     )
-        .bind(leaseId, leaseExpiresAt, toSqlTimestamp(now), message.taskId, IMAGE_TASK_MAX_SHARP_ATTEMPTS, toSqlTimestamp(now))
+        .bind(
+            leaseId,
+            leaseExpiresAt,
+            toSqlTimestamp(now),
+            message.taskId,
+            message.runId ?? null,
+            message.runId ?? null,
+            IMAGE_TASK_MAX_SHARP_ATTEMPTS,
+            toSqlTimestamp(now),
+        )
         .first<{id: string}>()
 
     if (!claim) {

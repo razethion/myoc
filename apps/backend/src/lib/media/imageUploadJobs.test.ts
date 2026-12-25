@@ -1696,6 +1696,237 @@ describe('image upload jobs', () => {
         expect(outbox).toEqual({state: 'pending', sent_at: '2026-09-04 12:00:05'})
     })
 
+    it('sets the direct outbox claim expiry from the claim start time', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        let claimedAt: string | null = null
+        setup.env.IMAGE_PROCESSING_QUEUE = {
+            send: vi.fn(async () => {
+                const row = await queryOne<{sent_at: string | null}>('SELECT sent_at FROM image_queue_outbox', [], db)
+                claimedAt = row?.sent_at ?? null
+            }),
+        } as unknown as Bindings['IMAGE_PROCESSING_QUEUE']
+
+        await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'outbox-claim-start',
+            bytes: await pngBytes(),
+            now,
+            currentTime: () => new Date('2026-09-04T12:00:11Z'),
+        })
+
+        expect(claimedAt).toBe('2026-09-04 12:00:21')
+        expect((await queryOne<{sent_at: string | null}>('SELECT sent_at FROM image_queue_outbox', [], db))?.sent_at).toBe(
+            '2026-09-04 12:00:00',
+        )
+    })
+
+    it('preserves a valid live claim written after dispatch elapsed beyond the recovery margin', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        const job = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'outbox-elapsed-recovery',
+            bytes: await pngBytes(),
+            now,
+        })
+        for (const lane of setup.lanes) lane.messages.length = 0
+        const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [job.id], db)
+        if (!task) throw new Error('Expected an image processing task')
+        await db
+            .prepare(
+                "UPDATE image_queue_outbox SET state = 'pending', sent_at = '2026-09-04 12:00:16', next_attempt_at = '2000-01-01 00:00:00' WHERE task_id = ?",
+            )
+            .bind(task.id)
+            .run()
+        await db.prepare("UPDATE image_upload_jobs SET deadline_at = '2026-09-04 12:01:00' WHERE id = ?").bind(job.id).run()
+
+        await reconcileImageUploads(setup.env, now, () => new Date('2026-09-04T12:00:06Z'))
+
+        expect(queuedMessages(setup.lanes)).toHaveLength(0)
+        const outbox = await queryOne<{state: string; sent_at: string | null}>(
+            'SELECT state, sent_at FROM image_queue_outbox WHERE task_id = ?',
+            [task.id],
+            db,
+        )
+        expect(outbox).toEqual({state: 'pending', sent_at: '2026-09-04 12:00:16'})
+    })
+
+    it('keeps a reclaimed outbox claim pending until its own send completes', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        const clock = {current: now}
+        const currentTime = () => clock.current
+        let sends = 0
+        let releaseFirst!: () => void
+        let releaseSecond!: () => void
+        let markFirstStarted!: () => void
+        let markSecondStarted!: () => void
+        const firstStarted = new Promise<void>((resolve) => {
+            markFirstStarted = resolve
+        })
+        const secondStarted = new Promise<void>((resolve) => {
+            markSecondStarted = resolve
+        })
+        const firstGate = new Promise<void>((resolve) => {
+            releaseFirst = resolve
+        })
+        const secondGate = new Promise<void>((resolve) => {
+            releaseSecond = resolve
+        })
+        setup.env.IMAGE_PROCESSING_QUEUE = {
+            send: vi.fn(async () => {
+                sends += 1
+                if (sends === 1) {
+                    markFirstStarted()
+                    await firstGate
+                    return
+                }
+                markSecondStarted()
+                await secondGate
+            }),
+        } as unknown as Bindings['IMAGE_PROCESSING_QUEUE']
+
+        const creating = createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'outbox-held-completion',
+            bytes: await pngBytes(),
+            now,
+            currentTime,
+        })
+        await firstStarted
+        const task = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks', [], db)
+        if (!task) throw new Error('Expected an image processing task')
+        expect(
+            await queryOne<{state: string; sent_at: string | null}>(
+                'SELECT state, sent_at FROM image_queue_outbox WHERE task_id = ?',
+                [task.id],
+                db,
+            ),
+        ).toEqual({state: 'pending', sent_at: '2026-09-04 12:00:10'})
+
+        clock.current = new Date(now.getTime() + 11_000)
+        const reconciling = reconcileImageUploads(setup.env, clock.current, currentTime)
+        await secondStarted
+        expect(
+            await queryOne<{state: string; sent_at: string | null}>(
+                'SELECT state, sent_at FROM image_queue_outbox WHERE task_id = ?',
+                [task.id],
+                db,
+            ),
+        ).toEqual({state: 'pending', sent_at: '2026-09-04 12:00:21'})
+
+        releaseFirst()
+        await creating
+        expect(
+            await queryOne<{state: string; sent_at: string | null}>(
+                'SELECT state, sent_at FROM image_queue_outbox WHERE task_id = ?',
+                [task.id],
+                db,
+            ),
+        ).toEqual({state: 'pending', sent_at: '2026-09-04 12:00:21'})
+
+        releaseSecond()
+        await reconciling
+        expect(
+            await queryOne<{state: string; sent_at: string | null}>(
+                'SELECT state, sent_at FROM image_queue_outbox WHERE task_id = ?',
+                [task.id],
+                db,
+            ),
+        ).toEqual({state: 'sent', sent_at: '2026-09-04 12:00:11'})
+    })
+
+    it('retires pending outbox rows and carries the new run id on retry', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+        try {
+            vi.mocked(setup.env.IMAGE_PROCESSING_QUEUE.send).mockRejectedValueOnce(new Error('Queue unavailable'))
+            const job = await createSquareImageUploadJob(setup.env, {
+                userId: 'user-1',
+                kind: 'user-profile',
+                targetId: 'user-1',
+                idempotencyKey: 'outbox-retry-run',
+                bytes: await pngBytes(),
+                now,
+            })
+            const task = await queryOne<{id: string; run_id: string}>(
+                'SELECT id, run_id FROM image_processing_tasks WHERE job_id = ?',
+                [job.id],
+                db,
+            )
+            if (!task) throw new Error('Expected an image processing task')
+            const oldOutbox = await queryOne<{id: string}>('SELECT id FROM image_queue_outbox WHERE task_id = ?', [task.id], db)
+            if (!oldOutbox) throw new Error('Expected a pending outbox row')
+            await db
+                .prepare(
+                    "UPDATE image_upload_jobs SET state = 'failed', error_code = 'processor_failed', error_message = 'failed' WHERE id = ?",
+                )
+                .bind(job.id)
+                .run()
+
+            await retryImageUploadJob(setup.env, 'user-1', job.id, 'outbox-retry-run-key', now)
+
+            const rows = await queryAll<{id: string; state: string}>(
+                'SELECT id, state FROM image_queue_outbox WHERE task_id = ? ORDER BY created_at, id',
+                [task.id],
+                db,
+            )
+            expect(rows).toHaveLength(1)
+            expect(rows[0]?.id).not.toBe(oldOutbox.id)
+            expect(rows[0]?.state).toBe('sent')
+            const updated = await queryOne<{run_id: string}>('SELECT run_id FROM image_processing_tasks WHERE id = ?', [task.id], db)
+            expect(updated?.run_id).not.toBe(task.run_id)
+            const retryMessage = firstQueuedMessage(setup.lanes)
+            expect(retryMessage.body).toMatchObject({
+                version: 1,
+                kind: 'upload',
+                taskId: task.id,
+                runId: updated?.run_id,
+            })
+        } finally {
+            error.mockRestore()
+            warn.mockRestore()
+        }
+    })
+
+    it('ignores an upload message from an earlier task run', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'outbox-stale-run-message',
+            bytes: await pngBytes(),
+            now,
+        })
+        const queued = firstQueuedMessage(setup.lanes)
+        const task = await queryOne<{id: string; run_id: string}>('SELECT id, run_id FROM image_processing_tasks', [], db)
+        if (!task) throw new Error('Expected an image processing task')
+        expect(queued.body).toMatchObject({taskId: task.id, runId: task.run_id})
+        const nextRunId = crypto.randomUUID()
+        await db.prepare('UPDATE image_processing_tasks SET run_id = ? WHERE id = ?').bind(nextRunId, task.id).run()
+
+        const delivery = await consumeQueued(setup.env, queued)
+
+        expect(delivery.ack).toHaveBeenCalledOnce()
+        expect(delivery.retry).not.toHaveBeenCalled()
+        expect(setup.container.fetch).not.toHaveBeenCalled()
+        expect(
+            await queryOne<{state: string; run_id: string}>('SELECT state, run_id FROM image_processing_tasks WHERE id = ?', [task.id], db),
+        ).toEqual({state: 'queued', run_id: nextRunId})
+    })
+
     it('does not create another pending outbox row for a stale task that already has pending work', async () => {
         await seedUser({id: 'user-1'})
         const setup = createEnv()

@@ -38,6 +38,23 @@ function loadWith<E>(
     return withEnv({...env, DB: db, MEDIA_PUBLIC_BASE_URL: mediaBaseUrl}, () => load(event as never)) as Promise<Record<string, unknown>>
 }
 
+function loadWithoutDatabase<E>(
+    load: (event: E) => unknown,
+    path: string,
+    params: Record<string, string>,
+): Promise<Record<string, unknown>> {
+    const url = new URL(path, 'https://example.test')
+    const event: LoaderEvent = {
+        cookies: {get: () => undefined, set: () => {}},
+        params,
+        url,
+    }
+
+    return withEnv({...env, DB: undefined, MEDIA_PUBLIC_BASE_URL: mediaBaseUrl}, () => load(event as never)) as Promise<
+        Record<string, unknown>
+    >
+}
+
 async function expectRedirect(run: () => unknown, location: string): Promise<void> {
     try {
         await run()
@@ -53,6 +70,14 @@ describe('SvelteKit character studio pages', () => {
         await expectRedirect(() => loadWith(loadCharacters, '/characters', {}), '/login')
         await expectRedirect(() => loadWith(loadSettings, '/edit/char-1', {characterId: 'char-1'}), '/login')
         await expectRedirect(() => loadWith(loadHeightChart, '/edit/char-1/height-chart', {characterId: 'char-1'}), '/login')
+    })
+
+    it('returns 503 when the database binding is missing before redirecting guests', async () => {
+        await expect(loadWithoutDatabase(loadCharacters, '/characters', {})).rejects.toMatchObject({status: 503})
+        await expect(loadWithoutDatabase(loadSettings, '/edit/char-1', {characterId: 'char-1'})).rejects.toMatchObject({status: 503})
+        await expect(loadWithoutDatabase(loadHeightChart, '/edit/char-1/height-chart', {characterId: 'char-1'})).rejects.toMatchObject({
+            status: 503,
+        })
     })
 
     it('loads folders, characters, placements and uploaded image count for the studio', async () => {

@@ -5,16 +5,16 @@ import {readCurrentUser} from '../../../../lib/server/currentUser'
 import type {PageServerLoad} from './$types'
 
 export const load: PageServerLoad = async ({cookies, params, url}) => {
-    const currentUser = await readCurrentUser(cookies, url.protocol === 'https:')
-
-    if (!currentUser) {
-        redirect(302, '/login')
-    }
-
     const db = env.DB
 
     if (!db) {
         error(503, 'The character service is unavailable.')
+    }
+
+    const currentUser = await readCurrentUser(cookies, url.protocol === 'https:')
+
+    if (!currentUser) {
+        redirect(302, '/login')
     }
 
     const character = await getCharacterHeightChartEditorCharacter(db, currentUser.id, params.characterId, env.MEDIA_PUBLIC_BASE_URL)
