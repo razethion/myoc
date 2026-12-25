@@ -594,12 +594,27 @@ describe('image upload jobs', () => {
         ])
         expect(await queryAll<{message_id: string}>('SELECT message_id FROM admin_error_logs', [], db)).toHaveLength(1)
 
+        const oldTask = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [job.id], db)
+        const oldSentOutbox = await queryOne<{id: string}>('SELECT id FROM image_queue_outbox WHERE task_id = ?', [oldTask?.id], db)
+
         const [retried, duplicateRetry] = await Promise.all([
             retryImageUploadJob(setup.env, 'user-1', job.id, 'retry-run-1', now),
             retryImageUploadJob(setup.env, 'user-1', job.id, 'retry-run-1', now),
         ])
         expect(duplicateRetry).toEqual(retried)
-        expect(await queryAll('SELECT id FROM image_queue_outbox', [], db)).toHaveLength(2)
+        const newTask = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [job.id], db)
+        expect(newTask?.id).not.toBe(oldTask?.id)
+        expect(await queryOne('SELECT id FROM image_processing_tasks WHERE id = ?', [oldTask?.id], db)).toBeNull()
+        const outboxRows = await queryAll<{id: string; task_id: string; state: string}>(
+            'SELECT id, task_id, state FROM image_queue_outbox ORDER BY created_at, id',
+            [],
+            db,
+        )
+        expect(outboxRows).toHaveLength(2)
+        expect(outboxRows.every((row) => row.task_id === newTask?.id)).toBe(true)
+        expect(outboxRows).toEqual(
+            expect.arrayContaining([expect.objectContaining({id: oldSentOutbox?.id, task_id: newTask?.id, state: 'sent'})]),
+        )
         expect(await queryAll('SELECT id FROM image_processing_attempts', [], db)).toEqual([])
         expect(retried).toMatchObject({state: 'waiting'})
         await expect(retryImageUploadJob(setup.env, 'user-1', job.id, 'retry-run-1', now)).resolves.toEqual(retried)
@@ -1911,6 +1926,11 @@ describe('image upload jobs', () => {
             ).toEqual({
                 count: 0,
             })
+            expect(
+                await queryOne<{count: number}>('SELECT COUNT(*) AS count FROM image_processing_tasks WHERE id = ?', [task.id], db),
+            ).toEqual({
+                count: 0,
+            })
         } finally {
             error.mockRestore()
             warn.mockRestore()
@@ -1955,6 +1975,26 @@ describe('image upload jobs', () => {
         expect(
             await queryOne<{id: string; state: string}>('SELECT id, state FROM image_processing_tasks WHERE id = ?', [freshTask?.id], db),
         ).toEqual({id: freshTask?.id, state: 'queued'})
+    })
+
+    it('processes a queued upload message that includes an ignored legacy runId field', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv()
+        const job = await createSquareImageUploadJob(setup.env, {
+            userId: 'user-1',
+            kind: 'user-profile',
+            targetId: 'user-1',
+            idempotencyKey: 'outbox-legacy-run-message',
+            bytes: await pngBytes(),
+            now,
+        })
+        const queued = firstQueuedMessage(setup.lanes)
+        const legacy = {body: {...queued.body, runId: crypto.randomUUID()}} as QueuedMessage
+
+        const delivery = await consumeQueued(setup.env, legacy)
+
+        expect(delivery.ack).toHaveBeenCalledOnce()
+        await expect(getImageUploadStatus(db, 'user-1', job.id)).resolves.toMatchObject({state: 'ready', error: null})
     })
 
     it('does not create another pending outbox row for a stale task that already has pending work', async () => {

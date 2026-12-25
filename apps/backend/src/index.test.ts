@@ -121,6 +121,10 @@ describe('worker queue handler', () => {
 
     it.each([
         [{version: 1, kind: 'upload', taskId: '00000000-0000-4000-8000-000000000001'}, consumeImageUploadProcessingMessage],
+        [
+            {version: 1, kind: 'upload', taskId: '00000000-0000-4000-8000-000000000002', runId: 'legacy-upload-run'},
+            consumeImageUploadProcessingMessage,
+        ],
         [{version: 1, kind: 'media-regeneration', taskId: 'preview-task', runId: 'preview-run'}, consumeMediaPreviewRegenerationMessage],
         [
             {version: 1, kind: 'thumbnail-regeneration', taskId: 'thumbnail-task', runId: 'thumbnail-run'},
