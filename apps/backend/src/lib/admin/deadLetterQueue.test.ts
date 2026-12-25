@@ -2,6 +2,7 @@ import {describe, expect, it, vi} from 'vitest'
 import worker from '../../index'
 import {queryOne, seedUser, useTestDatabase} from '../../test/d1'
 import type {Bindings} from '../../types/bindings'
+import {retryImageUploadJob} from '../media/imageUploadJobs'
 import {consumeImageProcessingDeadLetterQueue} from './deadLetterQueue'
 import {getAdminErrorLogs} from './errorLog'
 
@@ -121,6 +122,29 @@ describe('dead-letter queue consumers', () => {
             }),
         ])
         expect(await imageStates(jobId, taskId)).toEqual({job: {state: 'processing'}, task: {state: 'processing'}})
+    })
+
+    it('keeps job attribution for an upload message whose task was replaced by retry', async () => {
+        const {jobId, taskId} = await seedImageTask({job: 'failed', task: 'failed'})
+        const retryEnv = {DB: db, IMAGE_PROCESSING_QUEUE: imageProcessingQueue} as Bindings
+        await retryImageUploadJob(retryEnv, 'dlq-user', jobId, 'dlq-retry-key', now)
+        const delivery = createDelivery({version: 1, kind: 'upload', taskId})
+
+        await consumeImageProcessingDeadLetterQueue(batch(delivery.message), dlqEnv, () => now)
+
+        expect(delivery.ack).toHaveBeenCalledOnce()
+        expect(await getAdminErrorLogs(db)).toEqual([
+            expect.objectContaining({
+                source: 'image-processing',
+                messageId: delivery.id,
+                jobId,
+                taskId,
+                errorCode: 'queue_delivery_exhausted',
+            }),
+        ])
+        expect(
+            await queryOne<{state: string; job_id: string}>('SELECT state, job_id FROM image_processing_tasks WHERE id = ?', [taskId], db),
+        ).toEqual({state: 'canceled', job_id: jobId})
     })
 
     it('records a stale enriched image upload failure without changing the newer task or job state', async () => {

@@ -602,26 +602,38 @@ describe('image upload jobs', () => {
             retryImageUploadJob(setup.env, 'user-1', job.id, 'retry-run-1', now),
         ])
         expect(duplicateRetry).toEqual(retried)
-        const newTask = await queryOne<{id: string}>('SELECT id FROM image_processing_tasks WHERE job_id = ?', [job.id], db)
+        const newTask = await queryOne<{id: string}>(
+            "SELECT id FROM image_processing_tasks WHERE job_id = ? AND state = 'queued'",
+            [job.id],
+            db,
+        )
         expect(newTask?.id).not.toBe(oldTask?.id)
-        expect(await queryOne('SELECT id FROM image_processing_tasks WHERE id = ?', [oldTask?.id], db)).toBeNull()
+        expect(
+            await queryOne<{job_id: string; state: string}>(
+                'SELECT job_id, state FROM image_processing_tasks WHERE id = ?',
+                [oldTask?.id],
+                db,
+            ),
+        ).toEqual({job_id: job.id, state: 'canceled'})
         const outboxRows = await queryAll<{id: string; task_id: string; state: string}>(
             'SELECT id, task_id, state FROM image_queue_outbox ORDER BY created_at, id',
             [],
             db,
         )
         expect(outboxRows).toHaveLength(2)
-        expect(outboxRows.every((row) => row.task_id === newTask?.id)).toBe(true)
         expect(outboxRows).toEqual(
-            expect.arrayContaining([expect.objectContaining({id: oldSentOutbox?.id, task_id: newTask?.id, state: 'sent'})]),
+            expect.arrayContaining([
+                expect.objectContaining({id: oldSentOutbox?.id, task_id: oldTask?.id, state: 'sent'}),
+                expect.objectContaining({task_id: newTask?.id, state: 'sent'}),
+            ]),
         )
         expect(await queryAll('SELECT id FROM image_processing_attempts', [], db)).toEqual([])
         expect(retried).toMatchObject({state: 'waiting'})
         await expect(retryImageUploadJob(setup.env, 'user-1', job.id, 'retry-run-1', now)).resolves.toEqual(retried)
         expect(
             await queryOne<{failure_event_id: string | null; failure_reported_at: string | null}>(
-                'SELECT failure_event_id, failure_reported_at FROM image_processing_tasks',
-                [],
+                'SELECT failure_event_id, failure_reported_at FROM image_processing_tasks WHERE id = ?',
+                [newTask?.id],
                 db,
             ),
         ).toEqual({failure_event_id: null, failure_reported_at: null})
@@ -1905,7 +1917,7 @@ describe('image upload jobs', () => {
             await retryImageUploadJob(setup.env, 'user-1', job.id, 'outbox-retry-run-key', now)
 
             const updated = await queryOne<{id: string; run_id: string}>(
-                'SELECT id, run_id FROM image_processing_tasks WHERE job_id = ?',
+                "SELECT id, run_id FROM image_processing_tasks WHERE job_id = ? AND state = 'queued'",
                 [job.id],
                 db,
             )
@@ -1927,10 +1939,12 @@ describe('image upload jobs', () => {
                 count: 0,
             })
             expect(
-                await queryOne<{count: number}>('SELECT COUNT(*) AS count FROM image_processing_tasks WHERE id = ?', [task.id], db),
-            ).toEqual({
-                count: 0,
-            })
+                await queryOne<{job_id: string; state: string}>(
+                    'SELECT job_id, state FROM image_processing_tasks WHERE id = ?',
+                    [task.id],
+                    db,
+                ),
+            ).toEqual({job_id: job.id, state: 'canceled'})
         } finally {
             error.mockRestore()
             warn.mockRestore()
@@ -1960,7 +1974,7 @@ describe('image upload jobs', () => {
             .run()
         await retryImageUploadJob(setup.env, 'user-1', job.id, 'outbox-stale-run-key', now)
         const freshTask = await queryOne<{id: string; state: string}>(
-            'SELECT id, state FROM image_processing_tasks WHERE job_id = ?',
+            "SELECT id, state FROM image_processing_tasks WHERE job_id = ? AND state = 'queued'",
             [job.id],
             db,
         )
@@ -1975,6 +1989,13 @@ describe('image upload jobs', () => {
         expect(
             await queryOne<{id: string; state: string}>('SELECT id, state FROM image_processing_tasks WHERE id = ?', [freshTask?.id], db),
         ).toEqual({id: freshTask?.id, state: 'queued'})
+        expect(
+            await queryOne<{job_id: string; state: string}>(
+                'SELECT job_id, state FROM image_processing_tasks WHERE id = ?',
+                [oldTask.id],
+                db,
+            ),
+        ).toEqual({job_id: job.id, state: 'canceled'})
     })
 
     it('processes a queued upload message that includes an ignored legacy runId field', async () => {
@@ -2224,7 +2245,7 @@ describe('image upload jobs', () => {
 
         expect(
             await queryAll<{state: string; sharp_attempts: number}>(
-                'SELECT state, sharp_attempts FROM image_processing_tasks ORDER BY recipe',
+                "SELECT state, sharp_attempts FROM image_processing_tasks WHERE state != 'canceled' ORDER BY recipe",
                 [],
                 db,
             ),
@@ -2232,6 +2253,9 @@ describe('image upload jobs', () => {
             {state: 'queued', sharp_attempts: 0},
             {state: 'queued', sharp_attempts: 0},
         ])
+        expect(
+            await queryOne<{count: number}>("SELECT COUNT(*) AS count FROM image_processing_tasks WHERE state = 'canceled'", [], db),
+        ).toEqual({count: 2})
         expect(await queryOne<{generation: number}>('SELECT generation FROM image_upload_jobs WHERE id = ?', [job.id], db)).toEqual({
             generation: 2,
         })
