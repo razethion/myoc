@@ -235,12 +235,14 @@ jobs:
             if (condition.maxAge !== undefined && Number(condition.maxAge) !== rule.abortMultipartUploadsTransition.condition.maxAge) {
               return false
             }
+            if ((existing.conditions?.prefix ?? '') !== rule.conditions.prefix) return false
             return true
           }
           const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
 
-          // Cloudflare's R2 lifecycle API replaces the full rule list without conditional headers.
-          // Re-read before writing, verify after writing, and retry bounded conflicts and transient failures.
+          // Cloudflare's R2 lifecycle API replaces the full rule list without conditional headers, so other
+          // lifecycle writers must not run during this step. Concurrent edits after the confirmation read can
+          // be overwritten. Re-read before writing, verify after writing, and retry bounded conflicts and transient failures.
           for (let attempt = 1; attempt <= 5; attempt += 1) {
             const snapshot = await readRules()
             if (snapshot.error) {
