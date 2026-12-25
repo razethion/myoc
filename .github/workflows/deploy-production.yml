@@ -7,7 +7,13 @@ on:
         required: false
       CLOUDFLARE_ACCOUNT_ID:
         required: false
+      PREVIEW_PROCESSOR_TOKEN:
+        required: true
       RECENT_FEED_CURSOR_SECRET:
+        required: true
+      R2_ACCESS_KEY_ID:
+        required: true
+      R2_SECRET_ACCESS_KEY:
         required: true
 
 permissions:
@@ -67,17 +73,26 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: npm run deploy --workspace @myoc/backend -- --message "GitHub Actions ${HEAD_SHA}"
 
-      - name: Provision recent feed cursor secret
+      # Secret writes are sequential across Workers. If one Worker write fails after the other succeeds,
+      # rerunning this job writes the same trimmed values to both Workers and restores consistency.
+      - name: Provision Worker secrets
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PREVIEW_PROCESSOR_TOKEN: ${{ secrets.PREVIEW_PROCESSOR_TOKEN }}
           RECENT_FEED_CURSOR_SECRET: ${{ secrets.RECENT_FEED_CURSOR_SECRET }}
         run: |
           if ! node -e 'const secret = (process.env.RECENT_FEED_CURSOR_SECRET ?? "").trim(); process.exit(new TextEncoder().encode(secret).byteLength >= 32 ? 0 : 1)'; then
             echo "RECENT_FEED_CURSOR_SECRET must be at least 32 bytes after trimming." >&2
             exit 1
           fi
-          printf '%s' "$RECENT_FEED_CURSOR_SECRET" | npx wrangler secret put RECENT_FEED_CURSOR_SECRET --config apps/web/wrangler.jsonc
+          if ! node -e 'const secret = (process.env.PREVIEW_PROCESSOR_TOKEN ?? "").trim(); process.exit(new TextEncoder().encode(secret).byteLength >= 32 ? 0 : 1)'; then
+            echo "PREVIEW_PROCESSOR_TOKEN must be at least 32 bytes after trimming." >&2
+            exit 1
+          fi
+          node -e 'process.stdout.write((process.env.RECENT_FEED_CURSOR_SECRET ?? "").trim())' | npx wrangler secret put RECENT_FEED_CURSOR_SECRET --config apps/backend/wrangler.jsonc
+          node -e 'process.stdout.write((process.env.RECENT_FEED_CURSOR_SECRET ?? "").trim())' | npx wrangler secret put RECENT_FEED_CURSOR_SECRET --config apps/web/wrangler.jsonc
+          node -e 'process.stdout.write((process.env.PREVIEW_PROCESSOR_TOKEN ?? "").trim())' | npx wrangler secret put PREVIEW_PROCESSOR_TOKEN --config apps/backend/wrangler.jsonc
 
       - name: Deploy production SvelteKit Worker
         env:
@@ -85,3 +100,214 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           HEAD_SHA: ${{ github.sha }}
         run: npm run deploy --workspace @myoc/web -- --message "GitHub Actions ${HEAD_SHA}"
+
+      # Apply the multipart cleanup rule only after both Workers deploy. The abort age exceeds the
+      # longest in-memory upload session expectation while still cleaning abandoned multipart uploads.
+      # Removing the rule is a separate operation.
+      - name: Ensure media bucket aborts incomplete multipart uploads
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_DEFAULT_REGION: auto
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MULTIPART_ABORT_DAYS: '7'
+          R2_ENDPOINT: https://${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+        run: |
+          set -euo pipefail
+          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "::error::R2 access keys are required to verify existing multipart uploads before applying the lifecycle rule."
+            exit 1
+          fi
+          MULTIPART_ABORT_DAYS="$MULTIPART_ABORT_DAYS" R2_ENDPOINT="$R2_ENDPOINT" node --input-type=module <<'NODE'
+          import {execFileSync} from 'node:child_process'
+
+          const days = Number.parseInt(process.env.MULTIPART_ABORT_DAYS ?? '', 10)
+          if (!Number.isInteger(days) || days <= 0) {
+            console.error('Multipart abort age must be a positive integer number of days.')
+            process.exit(1)
+          }
+
+          const endpoint = process.env.R2_ENDPOINT
+          const uploads = []
+          let keyMarker = ''
+          let uploadIdMarker = ''
+          let isTruncated = false
+          do {
+            const args = [
+              's3api',
+              'list-multipart-uploads',
+              '--bucket',
+              'myoc',
+              '--endpoint-url',
+              endpoint,
+              '--max-uploads',
+              '1000',
+              '--output',
+              'json',
+              '--no-paginate',
+            ]
+            if (keyMarker) args.push('--key-marker', keyMarker)
+            if (uploadIdMarker) args.push('--upload-id-marker', uploadIdMarker)
+            const page = JSON.parse(execFileSync('aws', args, {encoding: 'utf8'}))
+            if (Array.isArray(page.Uploads)) uploads.push(...page.Uploads)
+            keyMarker = page.NextKeyMarker ?? ''
+            uploadIdMarker = page.NextUploadIdMarker ?? ''
+            isTruncated = Boolean(page.IsTruncated)
+            if (isTruncated && !keyMarker && !uploadIdMarker) {
+              console.error('Multipart upload listing is truncated without a continuation marker; review existing uploads manually.')
+              process.exit(1)
+            }
+          } while (isTruncated)
+
+          const cutoff = Date.now() - days * 24 * 60 * 60 * 1000
+          const stale = uploads.filter((upload) => {
+            const initiated = Date.parse(upload.Initiated ?? '')
+            return !Number.isFinite(initiated) || initiated <= cutoff
+          })
+
+          if (stale.length > 0) {
+            console.error(`Existing multipart uploads older than ${days} days must be reviewed before applying the lifecycle rule:`)
+            for (const upload of stale.slice(0, 20)) {
+              console.error({key: upload.Key, uploadId: upload.UploadId, initiated: upload.Initiated})
+            }
+            console.error(`Found ${stale.length} stale multipart uploads in total.`)
+            console.error('Review the listed uploads and, only after confirming they are abandoned, abort each explicitly:')
+            console.error(`aws s3api abort-multipart-upload --bucket myoc --key "<KEY>" --upload-id "<UPLOAD_ID>" --endpoint-url "${endpoint}"`)
+            console.error('Then rerun the production deployment.')
+            process.exit(1)
+          }
+
+          console.log(`Verified ${uploads.length} existing multipart uploads; none are older than ${days} days.`)
+          NODE
+          MULTIPART_ABORT_DAYS="$MULTIPART_ABORT_DAYS" node --input-type=module <<'NODE'
+          const days = Number.parseInt(process.env.MULTIPART_ABORT_DAYS, 10)
+          const accountId = process.env.CLOUDFLARE_ACCOUNT_ID
+          const apiToken = process.env.CLOUDFLARE_API_TOKEN
+          const bucket = 'myoc'
+          const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${bucket}/lifecycle`
+          const headers = {authorization: `Bearer ${apiToken}`, 'content-type': 'application/json'}
+          const rule = {
+            id: 'multipart-abort',
+            enabled: true,
+            conditions: {prefix: ''},
+            abortMultipartUploadsTransition: {condition: {maxAge: days * 24 * 60 * 60, type: 'Age'}},
+          }
+
+          const sortValue = (value) => {
+            if (Array.isArray(value)) return value.map(sortValue)
+            if (value && typeof value === 'object') {
+              return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortValue(value[key])]))
+            }
+            return value
+          }
+          const canonicalRules = (rules) =>
+            JSON.stringify(sortValue([...rules].sort((left, right) => String(left?.id ?? '').localeCompare(String(right?.id ?? '')))))
+          const parseJson = async (response) => {
+            const text = await response.text().catch(() => '')
+            if (!text) return null
+            try {
+              return JSON.parse(text)
+            } catch {
+              return null
+            }
+          }
+          const readRules = async () => {
+            try {
+              const response = await fetch(endpoint, {headers})
+              const body = await parseJson(response)
+              if (!response.ok) {
+                return {error: `status ${response.status}`}
+              }
+              if (!body?.success) {
+                return {error: response.status === 200 ? 'unparseable response' : `status ${response.status}`}
+              }
+              return {rules: Array.isArray(body.result?.rules) ? body.result.rules : []}
+            } catch (error) {
+              return {error: error instanceof Error ? error.message : String(error)}
+            }
+          }
+          const ruleMatches = (rules) => {
+            const existing = rules.find((candidate) => candidate?.id === rule.id)
+            if (!existing || existing.enabled === false) return false
+            const condition = existing.abortMultipartUploadsTransition?.condition
+            if (!condition || (condition.type !== undefined && condition.type !== 'Age')) return false
+            if (condition.maxAge !== undefined && Number(condition.maxAge) !== rule.abortMultipartUploadsTransition.condition.maxAge) {
+              return false
+            }
+            if ((existing.conditions?.prefix ?? '') !== rule.conditions.prefix) return false
+            return true
+          }
+          const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
+
+          // Cloudflare's R2 lifecycle API replaces the full rule list without conditional headers, so other
+          // lifecycle writers must not run during this step. Concurrent edits after the confirmation read can
+          // be overwritten. Re-read before writing, verify after writing, and retry bounded conflicts and transient failures.
+          for (let attempt = 1; attempt <= 5; attempt += 1) {
+            const snapshot = await readRules()
+            if (snapshot.error) {
+              console.warn(`Reading R2 lifecycle rules failed (attempt ${attempt}): ${snapshot.error}; retrying.`)
+              await sleep(500)
+              continue
+            }
+            console.log(`Current R2 lifecycle policy for ${bucket}: ${JSON.stringify(snapshot.rules)}`)
+            const nextRules = snapshot.rules.some((existing) => existing.id === rule.id)
+              ? snapshot.rules.map((existing) => (existing.id === rule.id ? rule : existing))
+              : [...snapshot.rules, rule]
+            const confirm = await readRules()
+            if (confirm.error) {
+              console.warn(`Confirming R2 lifecycle rules failed (attempt ${attempt}): ${confirm.error}; retrying.`)
+              await sleep(500)
+              continue
+            }
+            if (canonicalRules(confirm.rules) !== canonicalRules(snapshot.rules)) {
+              console.warn(`R2 lifecycle policy changed while preparing the update (attempt ${attempt}); retrying.`)
+              await sleep(500)
+              continue
+            }
+
+            let putResponse
+            try {
+              putResponse = await fetch(endpoint, {
+                method: 'PUT',
+                headers,
+                body: JSON.stringify({rules: nextRules}),
+              })
+            } catch (error) {
+              console.warn(
+                `Updating R2 lifecycle rules failed (attempt ${attempt}): ${error instanceof Error ? error.message : String(error)}; retrying.`,
+              )
+              await sleep(500)
+              continue
+            }
+            const putBody = await parseJson(putResponse)
+            if (!putResponse.ok || putBody?.success === false) {
+              if (putResponse.status >= 500 || putResponse.status === 429) {
+                console.warn(`Updating R2 lifecycle rules failed transiently (attempt ${attempt}): status ${putResponse.status}; retrying.`)
+                await sleep(500)
+                continue
+              }
+              console.error('Updating R2 lifecycle rules failed', {
+                status: putResponse.status,
+                errors: putBody?.errors ?? null,
+              })
+              process.exit(1)
+            }
+
+            const verified = await readRules()
+            if (verified.error) {
+              console.warn(`Verifying R2 lifecycle rules failed (attempt ${attempt}): ${verified.error}; retrying.`)
+              await sleep(500)
+              continue
+            }
+            if (!ruleMatches(verified.rules)) {
+              console.warn(`R2 lifecycle rule was not retained after the update (attempt ${attempt}); retrying.`)
+              await sleep(500)
+              continue
+            }
+            console.log(`Ensured lifecycle rule ${rule.id} on R2 bucket ${bucket} with a ${days}-day abort age.`)
+            process.exit(0)
+          }
+          console.error('R2 lifecycle policy could not be updated consistently after 5 attempts.')
+          process.exit(1)
+          NODE

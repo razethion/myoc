@@ -1,7 +1,7 @@
 import {writeAscii, writeUint16Be, writeUint16Le, writeUint24Le, writeUint32Be, writeUint32Le} from './binaryWriters'
 
 export function createWebpFile(width = 512, height = 512, type = 'image/webp', name = 'profile-image.webp'): File {
-    return new File([createWebpBytes(width, height)], name, {
+    return new File([createWebpBytes(width, height) as unknown as string], name, {
         type,
     })
 }
@@ -19,43 +19,43 @@ export function createMalformedWebpFile(name = 'profile-image.webp'): File {
 }
 
 export function createPngFile(width = 100, height = 80, type = 'image/png', name = 'gallery.png'): File {
-    return new File([createPngBytes(width, height)], name, {
+    return new File([createPngBytes(width, height) as unknown as string], name, {
         type,
     })
 }
 
 export function createGifFile(width = 100, height = 80, name = 'gallery.gif'): File {
-    return new File([createGifBytes(width, height)], name, {
+    return new File([createGifBytes(width, height) as unknown as string], name, {
         type: 'image/gif',
     })
 }
 
 export function createJpegFile(width = 100, height = 80, name = 'gallery.jpg'): File {
-    return new File([createJpegBytes(width, height)], name, {
+    return new File([createJpegBytes(width, height) as unknown as string], name, {
         type: 'image/jpeg',
     })
 }
 
 export function createExifOrientationJpegFile(width = 100, height = 80, orientation = 6, name = 'gallery.jpg'): File {
-    return new File([createExifOrientationJpegBytes(width, height, orientation)], name, {
+    return new File([createExifOrientationJpegBytes(width, height, orientation) as unknown as string], name, {
         type: 'image/jpeg',
     })
 }
 
 export function createBigEndianExifOrientationJpegFile(width = 100, height = 80, orientation = 6, name = 'gallery.jpg'): File {
-    return new File([createExifOrientationJpegBytes(width, height, orientation, false)], name, {
+    return new File([createExifOrientationJpegBytes(width, height, orientation, false) as unknown as string], name, {
         type: 'image/jpeg',
     })
 }
 
 export function createJpegFileWithExifWithoutOrientation(width = 100, height = 80, name = 'gallery.jpg'): File {
-    return new File([createExifJpegBytes(width, height, null, true)], name, {
+    return new File([createExifJpegBytes(width, height, null, true) as unknown as string], name, {
         type: 'image/jpeg',
     })
 }
 
 export function createAvifFile(width = 100, height = 80, name = 'gallery.avif'): File {
-    return new File([createAvifBytes(width, height)], name, {
+    return new File([createAvifBytes(width, height) as unknown as string], name, {
         type: 'image/avif',
     })
 }

@@ -1,5 +1,5 @@
 import {parseHeightChartJson} from './heightChart'
-import {characterMediaImageUrl, characterMediaPreviewImageUrl} from './media'
+import {characterMediaImageUrl, characterMediaPreviewImageUrl} from './media/url'
 
 function userProfileUrl(username: string): string {
     return `/u/${encodeURIComponent(username)}`

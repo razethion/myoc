@@ -158,6 +158,30 @@
         "limit": 20,
         "period": 60
       }
+    },
+    {
+      "name": "IMAGE_PROCESSING_INTERNAL_RATE_LIMITER",
+      "namespace_id": "539139907",
+      "simple": {
+        "limit": 120,
+        "period": 60
+      }
+    },
+    {
+      "name": "IMAGE_PROCESSING_ADMISSION_RATE_LIMITER",
+      "namespace_id": "539139908",
+      "simple": {
+        "limit": 4,
+        "period": 60
+      }
+    },
+    {
+      "name": "IMAGE_PROCESSING_ADMISSION_CALLER_RATE_LIMITER",
+      "namespace_id": "539139909",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
     }
   ],
   "r2_buckets": [

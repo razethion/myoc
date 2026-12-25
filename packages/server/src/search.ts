@@ -6,7 +6,7 @@ import {
     type SearchUserResult,
 } from '@myoc/contracts/search'
 import {fallbackAvatarDataUrl} from './avatar'
-import {characterProfileImageUrl, profilePhotoUrl} from './media'
+import {characterProfileImageUrl, profilePhotoUrl} from './media/url'
 
 const SEARCH_QUERY_MAX_LENGTH = 80
 const SEARCH_USER_PAGE_SIZE = 4

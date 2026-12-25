@@ -5,7 +5,7 @@ import {
     characterMediaPreviewImageUrl,
     isAnimatedImageContentType,
     profilePhotoUrl,
-} from './media'
+} from './media/url'
 import type {ProfileGalleryTab, ProfileMedia} from './profilePages'
 
 export const GALLERY_MAX_IMAGES_PER_ROW = 5

@@ -658,6 +658,21 @@ jobs:
                 namespace_id: `6${process.env.PR_NUMBER}06`,
                 simple: { limit: 20, period: 60 },
               },
+              {
+                name: 'IMAGE_PROCESSING_INTERNAL_RATE_LIMITER',
+                namespace_id: `6${process.env.PR_NUMBER}07`,
+                simple: { limit: 120, period: 60 },
+              },
+              {
+                name: 'IMAGE_PROCESSING_ADMISSION_RATE_LIMITER',
+                namespace_id: `6${process.env.PR_NUMBER}08`,
+                simple: { limit: 4, period: 60 },
+              },
+              {
+                name: 'IMAGE_PROCESSING_ADMISSION_CALLER_RATE_LIMITER',
+                namespace_id: `6${process.env.PR_NUMBER}09`,
+                simple: { limit: 30, period: 60 },
+              },
             ],
             r2_buckets: [
               {
@@ -676,7 +691,10 @@ jobs:
             compatibility_date: '2026-09-01',
             compatibility_flags: ['nodejs_als'],
             workers_dev: true,
-            vars: { MEDIA_PUBLIC_BASE_URL: process.env.MEDIA_BASE_URL },
+            vars: {
+              IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
+              MEDIA_PUBLIC_BASE_URL: process.env.MEDIA_BASE_URL,
+            },
             d1_databases: backendConfig.d1_databases,
             kv_namespaces: [
               {
@@ -684,6 +702,10 @@ jobs:
                 id: process.env.CACHE_ID,
               },
             ],
+            r2_buckets: backendConfig.r2_buckets,
+            ratelimits: backendConfig.ratelimits.filter((limit) =>
+              limit.name.startsWith('IMAGE_UPLOAD_'),
+            ),
             observability: {
               logs: {
                 enabled: true,
@@ -762,35 +784,50 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
           PR_NUMBER: ${{ needs.prepare.outputs.pull_request }}
+          PREVIEW_PROCESSOR_TOKEN: ${{ secrets.PREVIEW_PROCESSOR_TOKEN }}
           WRANGLER: ${{ steps.wrangler.outputs.path }}
         working-directory: ${{ runner.temp }}/myoc-dev-control
         run: |
           set -euo pipefail
-          trap 'rm -f processor-token.txt cursor-secret.txt preview-secrets.json' EXIT
+          trap 'rm -f preview-secrets-backend.json preview-secrets-web.json' EXIT
 
-          openssl rand -hex 32 > processor-token.txt
-          openssl rand -hex 32 > cursor-secret.txt
-          processor_token="$(tr -d '\n' < processor-token.txt)"
-          cursor_secret="$(tr -d '\n' < cursor-secret.txt)"
+          processor_token="$(node -e "
+            const crypto = require('node:crypto');
+            const secret = (process.env.PREVIEW_PROCESSOR_TOKEN ?? '').trim();
+            if (secret.length < 32) {
+              console.error('PREVIEW_PROCESSOR_TOKEN must be set for preview deployments.');
+              process.exit(1);
+            }
+            process.stdout.write(crypto.createHmac('sha256', secret).update('myoc-preview-processor:' + process.env.PR_NUMBER).digest('hex'));
+          ")"
+          cursor_secret="$(node -e "
+            const crypto = require('node:crypto');
+            const secret = (process.env.PREVIEW_PROCESSOR_TOKEN ?? '').trim();
+            if (secret.length < 32) {
+              console.error('PREVIEW_PROCESSOR_TOKEN must be set for preview deployments.');
+              process.exit(1);
+            }
+            process.stdout.write(crypto.createHmac('sha256', secret).update('myoc-preview-cursor:' + process.env.PR_NUMBER).digest('hex'));
+          ")"
           echo "::add-mask::$processor_token"
           echo "::add-mask::$cursor_secret"
 
-          node -e "
+          PROCESSOR_TOKEN="$processor_token" CURSOR_SECRET="$cursor_secret" node -e "
             const fs = require('node:fs');
-            const token = fs.readFileSync('processor-token.txt', 'utf8').trim();
-            const cursorSecret = fs.readFileSync('cursor-secret.txt', 'utf8').trim();
-            const secrets = {
-              PREVIEW_PROCESSOR_TOKEN: token,
-              RECENT_FEED_CURSOR_SECRET: cursorSecret,
-            };
-            fs.writeFileSync('preview-secrets.json', JSON.stringify(secrets));
+            fs.writeFileSync('preview-secrets-backend.json', JSON.stringify({
+              PREVIEW_PROCESSOR_TOKEN: process.env.PROCESSOR_TOKEN,
+              RECENT_FEED_CURSOR_SECRET: process.env.CURSOR_SECRET,
+            }));
+            fs.writeFileSync('preview-secrets-web.json', JSON.stringify({
+              RECENT_FEED_CURSOR_SECRET: process.env.CURSOR_SECRET,
+            }));
           "
 
           if [ -f artifact/web/cloudflare/_worker.js ]; then
-            "$WRANGLER" deploy --config wrangler.backend-preview.jsonc --secrets-file preview-secrets.json --no-bundle --message "Approved dev preview backend $HEAD_SHA"
-            "$WRANGLER" deploy --config wrangler.web-preview.jsonc --secrets-file preview-secrets.json --no-bundle --message "Approved dev preview web $HEAD_SHA" 2>&1 | tee wrangler-preview.log
+            "$WRANGLER" deploy --config wrangler.backend-preview.jsonc --secrets-file preview-secrets-backend.json --no-bundle --message "Approved dev preview backend $HEAD_SHA"
+            "$WRANGLER" deploy --config wrangler.web-preview.jsonc --secrets-file preview-secrets-web.json --no-bundle --message "Approved dev preview web $HEAD_SHA" 2>&1 | tee wrangler-preview.log
           else
-            "$WRANGLER" deploy --config wrangler.backend-preview.jsonc --secrets-file preview-secrets.json --no-bundle --message "Approved dev preview $HEAD_SHA" 2>&1 | tee wrangler-preview.log
+            "$WRANGLER" deploy --config wrangler.backend-preview.jsonc --secrets-file preview-secrets-backend.json --no-bundle --message "Approved dev preview $HEAD_SHA" 2>&1 | tee wrangler-preview.log
           fi
 
           preview_url="$(node -e "

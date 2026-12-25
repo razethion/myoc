@@ -1,6 +1,6 @@
 import type {NavbarData} from '@myoc/contracts/navbar'
 import {fallbackAvatarDataUrl} from './avatar'
-import {profilePhotoUrl} from './media'
+import {profilePhotoUrl} from './media/url'
 import {APP_VERSION, RELEASE_NOTES} from './releases'
 import {type CurrentUser, canModerateImages} from './session'
 

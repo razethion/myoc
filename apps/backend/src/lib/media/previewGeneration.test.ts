@@ -8,11 +8,26 @@ import {
     generateNsfwBlurImage,
     generateSquareImageWithContainer,
     mediaPreviewContainerIndex,
+    PreviewAdmissionError,
     repairAvifColorWithContainer,
     repairIconColorWithContainer,
 } from './previewGeneration'
 
 const sourceUrl = 'https://media.example.test/original.png'
+
+function expectedBackendSequence(options: {containerIndex?: number; maxAttempts?: number} = {}): string[] {
+    const start = mediaPreviewContainerIndex(sourceUrl)
+    const normalizedFirst = ((((options.containerIndex ?? start) - 4) % 4) + 4) % 4
+    const count = Math.max(4, options.maxAttempts ?? 3)
+    const primary = Array.from({length: count}, (_, offset) => `myoc-docker-sharp-${4 + ((normalizedFirst + offset) % 4)}`)
+    const web = Array.from({length: 4}, (_, offset) => `myoc-docker-sharp-${(normalizedFirst + offset) % 4}`)
+    return [...primary, ...web]
+}
+
+function expectedWebContainerIndices(): number[] {
+    const normalizedFirst = mediaPreviewContainerIndex(sourceUrl) % 4
+    return Array.from({length: 4}, (_, offset) => (normalizedFirst + offset) % 4)
+}
 
 afterEach(() => {
     vi.useRealTimers()
@@ -144,8 +159,7 @@ describe('generateMediaPreviewWithContainer', () => {
             height: 80,
         })
 
-        expect(requestedContainers).toHaveLength(4)
-        expect(new Set(requestedContainers).size).toBe(4)
+        expect(requestedContainers).toEqual(expectedBackendSequence({maxAttempts: 1}).slice(0, 4))
     })
 
     it('reports busy after all background capacity is in use', async () => {
@@ -159,7 +173,7 @@ describe('generateMediaPreviewWithContainer', () => {
             'Container preview failed with 429',
         )
 
-        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 8}, (_, index) => `myoc-docker-sharp-${index}`)))
+        expect(requestedContainers).toEqual(expectedBackendSequence({maxAttempts: 4}))
     })
 
     it('reports busy after all interactive capacity is in use', async () => {
@@ -173,10 +187,10 @@ describe('generateMediaPreviewWithContainer', () => {
             'Container preview failed with 429',
         )
 
-        expect(new Set(requestedContainers)).toEqual(new Set(Array.from({length: 8}, (_, index) => `myoc-docker-sharp-${index}`)))
+        expect(requestedContainers).toEqual(expectedBackendSequence({maxAttempts: 4}))
     })
 
-    it('uses the whole pool when a caller supplies a starting container', async () => {
+    it('uses the backend container range first when a caller supplies a starting container', async () => {
         const requestedContainers: string[] = []
         const env = routedPreviewEnvironment(async (containerName) => {
             requestedContainers.push(containerName)
@@ -187,8 +201,382 @@ describe('generateMediaPreviewWithContainer', () => {
             'Container preview failed with 429',
         )
 
+        expect(requestedContainers).toEqual(expectedBackendSequence({containerIndex: 7, maxAttempts: 4}))
         expect(requestedContainers[0]).toBe('myoc-docker-sharp-7')
-        expect(new Set(requestedContainers).size).toBe(8)
+    })
+
+    it('hands busy Web container work to backend overflow containers', async () => {
+        const requests: Array<{url: string; headers: Headers}> = []
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+                if (url.pathname.includes('/overflow/')) {
+                    return avifResponse(100, 80)
+                }
+                return new Response(null, {
+                    status: 429,
+                    headers: {'x-image-overflow-token': 'overflow-token'},
+                })
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+
+        await expect(
+            generateMediaPreviewWithContainer(env, sourceUrl, {width: 100, height: 80}, {admissionToken: 'admission-token'}),
+        ).resolves.toMatchObject({width: 100, height: 80})
+
+        const webRequests = requests.filter((request) => !request.url.includes('/overflow/'))
+        expect(webRequests.map((request) => request.url)).toEqual(
+            expectedWebContainerIndices().map(
+                (containerIndex) => `https://myoc-backend/api/internal/image-processing/${containerIndex}/images/preview`,
+            ),
+        )
+        expect(webRequests.every((request) => request.headers.get('x-image-admission') === 'admission-token')).toBe(true)
+        const overflowRequest = requests.find((request) => request.url.includes('/overflow/'))
+        expect(overflowRequest?.url).toMatch(/\/overflow\/[4-7]\/images\/preview$/)
+        expect(overflowRequest?.headers.get('x-image-overflow')).toBe('overflow-token')
+    })
+
+    it('uses backend overflow after mixed busy and transient Web failures', async () => {
+        vi.useFakeTimers()
+        const requests: Array<{url: string; headers: Headers}> = []
+        const webResponses = [
+            new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token-first'}}),
+            new Response(null, {status: 503}),
+            new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token-latest'}}),
+            new Response(null, {status: 503}),
+        ]
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+                if (url.pathname.includes('/overflow/')) {
+                    return avifResponse(100, 80)
+                }
+                return webResponses.shift() ?? new Response(null, {status: 503})
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        const generation = generateMediaPreviewWithContainer(env, sourceUrl, {width: 100, height: 80}, {admissionToken: 'admission-token'})
+
+        await vi.runAllTimersAsync()
+
+        await expect(generation).resolves.toMatchObject({width: 100, height: 80})
+        expect(requests.some((request) => request.url.includes('/overflow/'))).toBe(true)
+        expect(requests.find((request) => request.url.includes('/overflow/'))?.headers.get('x-image-overflow')).toBe(
+            'overflow-token-latest',
+        )
+    })
+
+    it('refreshes an expired admission token and retries the conversion', async () => {
+        const requests: Array<{url: string; headers: Headers}> = []
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+                if (headers.get('x-image-admission') === 'fresh-admission-token') {
+                    return avifResponse(100, 80)
+                }
+                return Response.json({error: 'Invalid image processing admission'}, {status: 403})
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        const refreshAdmissionToken = vi.fn(async () => 'fresh-admission-token')
+
+        await expect(
+            generateMediaPreviewWithContainer(
+                env,
+                sourceUrl,
+                {width: 100, height: 80},
+                {admissionToken: 'expired-admission-token', refreshAdmissionToken},
+            ),
+        ).resolves.toMatchObject({width: 100, height: 80})
+
+        expect(refreshAdmissionToken).toHaveBeenCalledOnce()
+        expect(requests.map((request) => request.headers.get('x-image-admission'))).toEqual([
+            'expired-admission-token',
+            'fresh-admission-token',
+        ])
+    })
+
+    it('renews admission and obtains a fresh overflow token after overflow admission expiry', async () => {
+        const requests: Array<{url: string; headers: Headers}> = []
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+
+                if (url.pathname.includes('/overflow/')) {
+                    if (headers.get('x-image-overflow') === 'overflow-token-fresh') {
+                        return avifResponse(100, 80)
+                    }
+                    return Response.json({error: 'Invalid image overflow admission'}, {status: 403})
+                }
+
+                if (headers.get('x-image-admission') === 'fresh-admission-token') {
+                    return new Response(null, {
+                        status: 429,
+                        headers: {'x-image-overflow-token': 'overflow-token-fresh'},
+                    })
+                }
+
+                return new Response(null, {
+                    status: 429,
+                    headers: {'x-image-overflow-token': 'overflow-token-old'},
+                })
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        const refreshAdmissionToken = vi.fn(async () => 'fresh-admission-token')
+
+        await expect(
+            generateMediaPreviewWithContainer(
+                env,
+                sourceUrl,
+                {width: 100, height: 80},
+                {admissionToken: 'old-admission-token', refreshAdmissionToken},
+            ),
+        ).resolves.toMatchObject({width: 100, height: 80})
+
+        expect(refreshAdmissionToken).toHaveBeenCalledOnce()
+        const overflowRequests = requests.filter((request) => request.url.includes('/overflow/'))
+        expect(overflowRequests.map((request) => request.headers.get('x-image-overflow'))).toEqual([
+            'overflow-token-old',
+            'overflow-token-fresh',
+        ])
+        expect(
+            requests.filter((request) => !request.url.includes('/overflow/')).map((request) => request.headers.get('x-image-admission')),
+        ).toEqual(['old-admission-token', 'old-admission-token', 'old-admission-token', 'old-admission-token', 'fresh-admission-token'])
+    })
+
+    it('propagates renewal admission status and Retry-After', async () => {
+        const hono = {
+            fetch: vi.fn(async () => Response.json({error: 'Invalid image processing admission'}, {status: 403})),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        const refreshAdmissionToken = vi.fn(async () => {
+            throw new PreviewAdmissionError('Image processing admission could not be renewed', 429, '60')
+        })
+
+        await expect(
+            generateMediaPreviewWithContainer(
+                env,
+                sourceUrl,
+                {width: 100, height: 80},
+                {admissionToken: 'expired-admission-token', refreshAdmissionToken},
+            ),
+        ).rejects.toMatchObject({status: 429, retryAfter: '60'})
+    })
+
+    it('renews admission again when a later conversion attempt expires', async () => {
+        vi.useFakeTimers()
+        const requests: Array<{url: string; headers: Headers}> = []
+        let tokenOneRequests = 0
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+                const admission = headers.get('x-image-admission')
+
+                if (admission === 'admission-token-0') {
+                    return Response.json({error: 'Invalid image processing admission'}, {status: 403})
+                }
+
+                if (admission === 'admission-token-1') {
+                    tokenOneRequests += 1
+                    if (tokenOneRequests === 1) {
+                        return new Response(null, {status: 503})
+                    }
+                    return Response.json({error: 'Invalid image processing admission'}, {status: 403})
+                }
+
+                if (admission === 'admission-token-2') {
+                    return avifResponse(100, 80)
+                }
+
+                return Response.json({error: 'Invalid image processing admission'}, {status: 403})
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        let refreshCount = 0
+        const refreshAdmissionToken = vi.fn(async () => {
+            refreshCount += 1
+            return `admission-token-${refreshCount}`
+        })
+        const generation = generateMediaPreviewWithContainer(
+            env,
+            sourceUrl,
+            {width: 100, height: 80},
+            {admissionToken: 'admission-token-0', refreshAdmissionToken},
+        )
+
+        await vi.runAllTimersAsync()
+
+        await expect(generation).resolves.toMatchObject({width: 100, height: 80})
+        expect(refreshAdmissionToken).toHaveBeenCalledTimes(2)
+        expect(requests.map((request) => request.headers.get('x-image-admission'))).toEqual([
+            'admission-token-0',
+            'admission-token-1',
+            'admission-token-1',
+            'admission-token-2',
+        ])
+    })
+
+    it('counts overflow recovery processing failures and tries the next backend slot', async () => {
+        vi.useFakeTimers()
+        const requests: Array<{url: string; headers: Headers}> = []
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+
+                if (url.pathname.includes('/overflow/')) {
+                    if (url.pathname.includes('/overflow/5/')) {
+                        return avifResponse(100, 80)
+                    }
+                    return Response.json({error: 'Invalid image overflow admission'}, {status: 403})
+                }
+
+                if (headers.get('x-image-admission') === 'fresh-admission-token') {
+                    return new Response(null, {status: 500})
+                }
+
+                return new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token-old'}})
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        const refreshAdmissionToken = vi.fn(async () => 'fresh-admission-token')
+        const generation = generateMediaPreviewWithContainer(
+            env,
+            sourceUrl,
+            {width: 100, height: 80},
+            {admissionToken: 'old-admission-token', refreshAdmissionToken},
+        )
+
+        await vi.runAllTimersAsync()
+
+        await expect(generation).resolves.toMatchObject({width: 100, height: 80})
+        expect(refreshAdmissionToken).toHaveBeenCalledOnce()
+        expect(
+            requests
+                .filter((request) => request.headers.get('x-image-admission') === 'fresh-admission-token')
+                .map((request) => new URL(request.url).pathname),
+        ).toEqual([`/api/internal/image-processing/${expectedWebContainerIndices()[0]}/images/preview`])
+        expect(requests.filter((request) => request.url.includes('/overflow/')).map((request) => new URL(request.url).pathname)).toEqual([
+            '/api/internal/image-processing/overflow/4/images/preview',
+            '/api/internal/image-processing/overflow/5/images/preview',
+        ])
+    })
+
+    it('respects the retry budget after overflow recovery processing failures', async () => {
+        vi.useFakeTimers()
+        const requests: Array<{url: string; headers: Headers}> = []
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+
+                if (url.pathname.includes('/overflow/')) {
+                    return Response.json({error: 'Invalid image overflow admission'}, {status: 403})
+                }
+
+                if (headers.get('x-image-admission') === 'fresh-admission-token') {
+                    return new Response(null, {status: 500})
+                }
+
+                return new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token-old'}})
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        const refreshAdmissionToken = vi.fn(async () => 'fresh-admission-token')
+        const generation = generateMediaPreviewWithContainer(
+            env,
+            sourceUrl,
+            {width: 100, height: 80},
+            {maxAttempts: 2, admissionToken: 'old-admission-token', refreshAdmissionToken},
+        )
+        const expectation = expect(generation).rejects.toThrow('Container preview failed with 500')
+
+        await vi.runAllTimersAsync()
+
+        await expectation
+        expect(refreshAdmissionToken).toHaveBeenCalledTimes(2)
+        expect(
+            requests
+                .filter((request) => request.headers.get('x-image-admission') === 'fresh-admission-token')
+                .map((request) => new URL(request.url).pathname),
+        ).toEqual(
+            expectedWebContainerIndices()
+                .slice(0, 2)
+                .map((containerIndex) => `/api/internal/image-processing/${containerIndex}/images/preview`),
+        )
+        expect(requests.filter((request) => request.url.includes('/overflow/')).map((request) => new URL(request.url).pathname)).toEqual([
+            '/api/internal/image-processing/overflow/4/images/preview',
+            '/api/internal/image-processing/overflow/5/images/preview',
+        ])
+    })
+
+    it('keeps validation errors final during overflow recovery', async () => {
+        const requests: Array<{url: string; headers: Headers}> = []
+        const hono = {
+            fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(String(input))
+                const headers = new Headers(init?.headers)
+                requests.push({url: url.href, headers})
+
+                if (url.pathname.includes('/overflow/')) {
+                    return Response.json({error: 'Invalid image overflow admission'}, {status: 403})
+                }
+
+                if (headers.get('x-image-admission') === 'fresh-admission-token') {
+                    return new Response(null, {status: 400})
+                }
+
+                return new Response(null, {status: 429, headers: {'x-image-overflow-token': 'overflow-token-old'}})
+            }),
+        }
+        const env = {HONO: hono, PREVIEW_PROCESSOR_TOKEN: 'test-token'} as unknown as Parameters<
+            typeof generateMediaPreviewWithContainer
+        >[0]
+        const refreshAdmissionToken = vi.fn(async () => 'fresh-admission-token')
+
+        await expect(
+            generateMediaPreviewWithContainer(
+                env,
+                sourceUrl,
+                {width: 100, height: 80},
+                {admissionToken: 'old-admission-token', refreshAdmissionToken},
+            ),
+        ).rejects.toThrow('Container preview failed with 400')
+
+        expect(refreshAdmissionToken).toHaveBeenCalledOnce()
+        expect(requests.filter((request) => request.url.includes('/overflow/')).map((request) => new URL(request.url).pathname)).toEqual([
+            '/api/internal/image-processing/overflow/4/images/preview',
+        ])
     })
 
     it('retries a non-Error container failure', async () => {
@@ -312,7 +700,7 @@ describe('mediaPreviewContainerIndex', () => {
     it('maps the same key to one stable configured container', () => {
         const first = mediaPreviewContainerIndex('media-1:sfw')
 
-        expect(first).toBeGreaterThanOrEqual(0)
+        expect(first).toBeGreaterThanOrEqual(4)
         expect(first).toBeLessThan(8)
         expect(mediaPreviewContainerIndex('media-1:sfw')).toBe(first)
     })

@@ -231,4 +231,18 @@ describe('SvelteKit and legacy route dispatch', () => {
 
         expect(response.status).toBe(503)
     })
+
+    it('does not forward internal API routes to the legacy service binding', async () => {
+        const request = new Request('https://example.test/api/internal/image-queue/upload', {
+            method: 'POST',
+            body: JSON.stringify({version: 1, kind: 'upload', taskId: crypto.randomUUID()}),
+        })
+        const fetch = vi.fn()
+
+        const response = await dispatchWithEnv({HONO: {fetch}}, request, null)
+
+        expect(response.status).toBe(404)
+        expect(fetch).not.toHaveBeenCalled()
+        await expect(response.json()).resolves.toEqual({error: 'Not found'})
+    })
 })
