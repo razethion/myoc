@@ -17,7 +17,7 @@ export const load: PageServerLoad = async ({cookies, params, url}) => {
         error(503, 'The character service is unavailable.')
     }
 
-    const data = await getCharacterSettingsData(db, currentUser.id, params.characterId)
+    const data = await getCharacterSettingsData(db, currentUser.id, params.characterId, env.MEDIA_PUBLIC_BASE_URL)
 
     if (!data) {
         error(404, 'That character does not exist or you do not have access to edit it.')

@@ -1,5 +1,12 @@
 import {parseHeightChartJson} from './heightChart'
-import {characterFolderImageUrl, characterHeightChartImageUrl, characterProfileImageUrl} from './media/url'
+import {
+    characterFolderImageUrl,
+    characterHeightChartImageUrl,
+    characterMediaImageUrl,
+    characterMediaPreviewImageUrl,
+    characterProfileImageUrl,
+    isAnimatedImageContentType,
+} from './media/url'
 import {
     getProfileCharacters,
     getProfileFolderPlacements,
@@ -51,9 +58,16 @@ export type CharacterSettingsCharacter = {
     description: string
 }
 
+export type CharacterSettingsMedia = ProfileMedia & {
+    sfwImageUrl: string | null
+    nsfwImageUrl: string | null
+    sfwPreviewImageUrl: string | null
+    nsfwPreviewImageUrl: string | null
+}
+
 export type CharacterSettingsData = {
     character: CharacterSettingsCharacter
-    media: ProfileMedia[]
+    media: CharacterSettingsMedia[]
     galleryTabs: ProfileGalleryTab[]
 }
 
@@ -171,7 +185,48 @@ export async function getCharacterSettingsCharacter(
     }
 }
 
-export async function getCharacterSettingsData(db: D1Database, userId: string, characterId: string): Promise<CharacterSettingsData | null> {
+function settingsMediaWithUrls(mediaBaseUrl: string, userId: string, characterId: string, media: ProfileMedia): CharacterSettingsMedia {
+    return {
+        ...media,
+        sfwImageUrl: media.sfwImageKey
+            ? characterMediaImageUrl(mediaBaseUrl, userId, characterId, media.id, media.sfwImageKey, 'sfw', media.sfwContentType)
+            : null,
+        nsfwImageUrl: media.nsfwImageKey
+            ? characterMediaImageUrl(mediaBaseUrl, userId, characterId, media.id, media.nsfwImageKey, 'nsfw', media.nsfwContentType)
+            : null,
+        sfwPreviewImageUrl:
+            media.sfwPreviewImageKey && (!isAnimatedImageContentType(media.sfwContentType) || media.sfwPreviewAnimated)
+                ? characterMediaPreviewImageUrl(
+                      mediaBaseUrl,
+                      userId,
+                      characterId,
+                      media.id,
+                      media.sfwPreviewImageKey,
+                      'sfw',
+                      media.sfwPreviewContentType,
+                  )
+                : null,
+        nsfwPreviewImageUrl:
+            media.nsfwPreviewImageKey && (!isAnimatedImageContentType(media.nsfwContentType) || media.nsfwPreviewAnimated)
+                ? characterMediaPreviewImageUrl(
+                      mediaBaseUrl,
+                      userId,
+                      characterId,
+                      media.id,
+                      media.nsfwPreviewImageKey,
+                      'nsfw',
+                      media.nsfwPreviewContentType,
+                  )
+                : null,
+    }
+}
+
+export async function getCharacterSettingsData(
+    db: D1Database,
+    userId: string,
+    characterId: string,
+    mediaBaseUrl: string,
+): Promise<CharacterSettingsData | null> {
     const character = await getCharacterSettingsCharacter(db, userId, characterId)
 
     if (!character) {
@@ -185,7 +240,7 @@ export async function getCharacterSettingsData(db: D1Database, userId: string, c
 
     return {
         character,
-        media,
+        media: media.map((item) => settingsMediaWithUrls(mediaBaseUrl, character.userId, character.id, item)),
         galleryTabs: includeUnplacedMediaInGalleryTabs(media, galleryTabs),
     }
 }
