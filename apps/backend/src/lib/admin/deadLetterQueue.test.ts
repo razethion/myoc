@@ -144,7 +144,7 @@ describe('dead-letter queue consumers', () => {
         ])
         expect(
             await queryOne<{state: string; job_id: string}>('SELECT state, job_id FROM image_processing_tasks WHERE id = ?', [taskId], db),
-        ).toEqual({state: 'canceled', job_id: jobId})
+        ).toEqual({state: 'ready', job_id: jobId})
     })
 
     it('records a stale enriched image upload failure without changing the newer task or job state', async () => {

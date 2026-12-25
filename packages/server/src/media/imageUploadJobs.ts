@@ -486,9 +486,7 @@ export async function retryImageUploadJob(
         throw new ImageUploadConflictError('Only a failed upload can be retried')
     }
 
-    if (env.IMAGE_PROCESSING_DLQ) {
-        await reportPendingImageTaskFailures(env, {jobId})
-    }
+    await reportPendingImageTaskFailures(env, {jobId})
 
     if (await hasUnreportedImageTaskFailures(env.DB, jobId)) {
         throw new ImageUploadConflictError(IMAGE_UPLOAD_FAILURE_REPORT_PENDING_ERROR)
@@ -498,7 +496,7 @@ export async function retryImageUploadJob(
         `SELECT id, run_id, container_slot, output_json
          FROM image_processing_tasks
          WHERE job_id = ?
-           AND state IN ('queued', 'processing', 'failed')
+           AND state != 'ready'
            AND EXISTS (
                SELECT 1 FROM image_upload_jobs
                WHERE id = ? AND state = 'failed' AND generation = ?
@@ -581,7 +579,7 @@ export async function retryImageUploadJob(
                  SELECT ?, ?, source_id, ?, recipe, container_slot, 'queued', 0, ?, ?
                  FROM image_processing_tasks
                  WHERE id = ? AND run_id = ?
-                   AND state IN ('queued', 'processing', 'failed')
+                   AND state != 'ready'
                    AND EXISTS (
                        SELECT 1 FROM image_upload_jobs
                        WHERE id = ? AND generation = ? AND state = 'queued' AND last_retry_idempotency_key = ?
@@ -605,9 +603,9 @@ export async function retryImageUploadJob(
             ).bind(task.id, nextTaskId, nextRunId),
             env.DB.prepare(
                 `UPDATE image_processing_tasks
-                 SET state = 'canceled', sharp_attempts = 0, lease_id = NULL, lease_expires_at = NULL,
-                     last_enqueued_at = NULL, output_json = NULL, error_code = NULL, error_message = NULL,
-                     failure_event_id = NULL, failure_reported_at = NULL, updated_at = ?
+                 SET state = 'ready', sharp_attempts = 0, lease_id = NULL, lease_expires_at = NULL,
+                     last_enqueued_at = NULL, output_json = '{"rating":"retired"}', error_code = NULL,
+                     error_message = NULL, failure_event_id = NULL, failure_reported_at = NULL, updated_at = ?
                  WHERE id = ? AND run_id = ?
                    AND EXISTS (
                        SELECT 1 FROM image_processing_tasks
@@ -1422,9 +1420,7 @@ async function publishGalleryJobIfReady(env: MediaRuntimeBindings, jobId: string
         return false
     }
 
-    const pending = await env.DB.prepare(
-        `SELECT COUNT(*) AS count FROM image_processing_tasks WHERE job_id = ? AND state NOT IN ('ready', 'canceled')`,
-    )
+    const pending = await env.DB.prepare(`SELECT COUNT(*) AS count FROM image_processing_tasks WHERE job_id = ? AND state != 'ready'`)
         .bind(jobId)
         .first<number>('count')
 
@@ -2204,7 +2200,9 @@ async function reportPendingImageTaskFailures(
                 errorCode: failure.error_code,
                 error: failure.error_message.slice(0, 2_000),
             } satisfies ImageProcessingFailureMessage
-            await sendUploadFailureMessage(env, failureMessage)
+            if (env.IMAGE_PROCESSING_DLQ) {
+                await sendUploadFailureMessage(env, failureMessage)
+            }
             await env.DB.prepare(
                 `UPDATE image_processing_tasks
                  SET failure_reported_at = CURRENT_TIMESTAMP

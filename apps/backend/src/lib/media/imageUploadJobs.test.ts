@@ -614,7 +614,7 @@ describe('image upload jobs', () => {
                 [oldTask?.id],
                 db,
             ),
-        ).toEqual({job_id: job.id, state: 'canceled'})
+        ).toEqual({job_id: job.id, state: 'ready'})
         const outboxRows = await queryAll<{id: string; task_id: string; state: string}>(
             'SELECT id, task_id, state FROM image_queue_outbox ORDER BY created_at, id',
             [],
@@ -1944,7 +1944,7 @@ describe('image upload jobs', () => {
                     [task.id],
                     db,
                 ),
-            ).toEqual({job_id: job.id, state: 'canceled'})
+            ).toEqual({job_id: job.id, state: 'ready'})
         } finally {
             error.mockRestore()
             warn.mockRestore()
@@ -1995,7 +1995,7 @@ describe('image upload jobs', () => {
                 [oldTask.id],
                 db,
             ),
-        ).toEqual({job_id: job.id, state: 'canceled'})
+        ).toEqual({job_id: job.id, state: 'ready'})
     })
 
     it('processes a queued upload message that includes an ignored legacy runId field', async () => {
@@ -2110,6 +2110,37 @@ describe('image upload jobs', () => {
             expect(
                 await queryOne<{failure_reported_at: string | null}>('SELECT failure_reported_at FROM image_processing_tasks', [], db),
             ).not.toEqual({failure_reported_at: null})
+        } finally {
+            error.mockRestore()
+        }
+    })
+
+    it('marks a pending failure report and retries when no dead-letter producer is configured', async () => {
+        await seedUser({id: 'user-1'})
+        const setup = createEnv(() => new Response('invalid', {status: 422}))
+        vi.mocked(setup.deadLetter.queue.send).mockRejectedValueOnce(new Error('Failure queue unavailable'))
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+        try {
+            const job = await createSquareImageUploadJob(setup.env, {
+                userId: 'user-1',
+                kind: 'user-profile',
+                targetId: 'user-1',
+                idempotencyKey: 'failure-report-without-dlq',
+                bytes: await pngBytes(),
+                now,
+            })
+            await consumeQueued(setup.env, firstQueuedMessage(setup.lanes))
+            expect(
+                await queryOne<{failure_reported_at: string | null}>('SELECT failure_reported_at FROM image_processing_tasks', [], db),
+            ).toEqual({failure_reported_at: null})
+            const noDlqEnv = {...setup.env, IMAGE_PROCESSING_DLQ: undefined} as unknown as Bindings
+
+            const retried = await retryImageUploadJob(noDlqEnv, 'user-1', job.id, 'retry-without-dlq', now)
+
+            expect(retried).toMatchObject({state: 'waiting'})
+            expect(await queryAll<{message_id: string}>('SELECT message_id FROM admin_error_logs', [], db)).toHaveLength(1)
+            expect(queuedMessages(setup.lanes)).toHaveLength(2)
         } finally {
             error.mockRestore()
         }
@@ -2245,7 +2276,7 @@ describe('image upload jobs', () => {
 
         expect(
             await queryAll<{state: string; sharp_attempts: number}>(
-                "SELECT state, sharp_attempts FROM image_processing_tasks WHERE state != 'canceled' ORDER BY recipe",
+                "SELECT state, sharp_attempts FROM image_processing_tasks WHERE state != 'ready' ORDER BY recipe",
                 [],
                 db,
             ),
@@ -2254,8 +2285,12 @@ describe('image upload jobs', () => {
             {state: 'queued', sharp_attempts: 0},
         ])
         expect(
-            await queryOne<{count: number}>("SELECT COUNT(*) AS count FROM image_processing_tasks WHERE state = 'canceled'", [], db),
-        ).toEqual({count: 2})
+            await queryAll<{output_json: string}>(
+                "SELECT output_json FROM image_processing_tasks WHERE state = 'ready' ORDER BY output_json",
+                [],
+                db,
+            ),
+        ).toEqual([{output_json: '{"rating":"retired"}'}, {output_json: '{"rating":"retired"}'}])
         expect(await queryOne<{generation: number}>('SELECT generation FROM image_upload_jobs WHERE id = ?', [job.id], db)).toEqual({
             generation: 2,
         })
