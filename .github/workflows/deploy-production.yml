@@ -203,12 +203,24 @@ jobs:
           }
           const canonicalRules = (rules) =>
             JSON.stringify(sortValue([...rules].sort((left, right) => String(left?.id ?? '').localeCompare(String(right?.id ?? '')))))
+          const parseJson = async (response) => {
+            const text = await response.text().catch(() => '')
+            if (!text) return null
+            try {
+              return JSON.parse(text)
+            } catch {
+              return null
+            }
+          }
           const readRules = async () => {
             try {
               const response = await fetch(endpoint, {headers})
-              const body = await response.json().catch(() => null)
-              if (!response.ok || !body?.success) {
+              const body = await parseJson(response)
+              if (!response.ok) {
                 return {error: `status ${response.status}`}
+              }
+              if (!body?.success) {
+                return {error: response.status === 200 ? 'unparseable response' : `status ${response.status}`}
               }
               return {rules: Array.isArray(body.result?.rules) ? body.result.rules : []}
             } catch (error) {
@@ -217,15 +229,18 @@ jobs:
           }
           const ruleMatches = (rules) => {
             const existing = rules.find((candidate) => candidate?.id === rule.id)
-            return (
-              existing?.enabled === true &&
-              (existing.conditions?.prefix ?? '') === '' &&
-              existing.abortMultipartUploadsTransition?.condition?.type === 'Age' &&
-              existing.abortMultipartUploadsTransition?.condition?.maxAge === rule.abortMultipartUploadsTransition.condition.maxAge
-            )
+            if (!existing || existing.enabled === false) return false
+            const condition = existing.abortMultipartUploadsTransition?.condition
+            if (!condition || (condition.type !== undefined && condition.type !== 'Age')) return false
+            if (condition.maxAge !== undefined && Number(condition.maxAge) !== rule.abortMultipartUploadsTransition.condition.maxAge) {
+              return false
+            }
+            return true
           }
           const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
 
+          // Cloudflare's R2 lifecycle API replaces the full rule list without conditional headers.
+          // Re-read before writing, verify after writing, and retry bounded conflicts and transient failures.
           for (let attempt = 1; attempt <= 5; attempt += 1) {
             const snapshot = await readRules()
             if (snapshot.error) {
@@ -249,13 +264,27 @@ jobs:
               continue
             }
 
-            const putResponse = await fetch(endpoint, {
-              method: 'PUT',
-              headers,
-              body: JSON.stringify({rules: nextRules}),
-            })
-            const putBody = await putResponse.json().catch(() => null)
-            if (!putResponse.ok || !putBody?.success) {
+            let putResponse
+            try {
+              putResponse = await fetch(endpoint, {
+                method: 'PUT',
+                headers,
+                body: JSON.stringify({rules: nextRules}),
+              })
+            } catch (error) {
+              console.warn(
+                `Updating R2 lifecycle rules failed (attempt ${attempt}): ${error instanceof Error ? error.message : String(error)}; retrying.`,
+              )
+              await sleep(500)
+              continue
+            }
+            const putBody = await parseJson(putResponse)
+            if (!putResponse.ok || putBody?.success === false) {
+              if (putResponse.status >= 500 || putResponse.status === 429) {
+                console.warn(`Updating R2 lifecycle rules failed transiently (attempt ${attempt}): status ${putResponse.status}; retrying.`)
+                await sleep(500)
+                continue
+              }
               console.error('Updating R2 lifecycle rules failed', {
                 status: putResponse.status,
                 errors: putBody?.errors ?? null,
