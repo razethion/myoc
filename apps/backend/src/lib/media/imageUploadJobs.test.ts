@@ -556,9 +556,15 @@ describe('image upload jobs', () => {
         })
     })
 
-    it('records three temporary processor failures and then permits an explicit retry run', async () => {
+    it('records three temporary processor failures and then completes an explicit retry run', async () => {
         await seedUser({id: 'user-1'})
-        const setup = createEnv(() => new Response('failed', {status: 503}))
+        let containerCalls = 0
+        const setup = createEnv(() => {
+            containerCalls += 1
+            return containerCalls <= 3
+                ? new Response('failed', {status: 503})
+                : new Response(createAvifBytes(512, 512), {headers: {'content-type': 'image/avif'}})
+        })
         const job = await createSquareImageUploadJob(setup.env, {
             userId: 'user-1',
             kind: 'user-profile',
@@ -594,6 +600,7 @@ describe('image upload jobs', () => {
         ])
         expect(duplicateRetry).toEqual(retried)
         expect(await queryAll('SELECT id FROM image_queue_outbox', [], db)).toHaveLength(2)
+        expect(await queryAll('SELECT id FROM image_processing_attempts', [], db)).toEqual([])
         expect(retried).toMatchObject({state: 'waiting'})
         await expect(retryImageUploadJob(setup.env, 'user-1', job.id, 'retry-run-1', now)).resolves.toEqual(retried)
         expect(
@@ -603,6 +610,12 @@ describe('image upload jobs', () => {
                 db,
             ),
         ).toEqual({failure_event_id: null, failure_reported_at: null})
+
+        const retriedQueued = queuedMessages(setup.lanes).at(-1)
+        if (!retriedQueued) throw new Error('Expected the retried upload message')
+        expect((await consumeQueued(setup.env, retriedQueued)).ack).toHaveBeenCalledOnce()
+        await expect(getImageUploadStatus(db, 'user-1', job.id)).resolves.toMatchObject({state: 'ready', error: null})
+        expect(await queryAll('SELECT id FROM image_processing_attempts', [], db)).toHaveLength(1)
     })
 
     it('rejects one of two concurrent retries that use different keys', async () => {

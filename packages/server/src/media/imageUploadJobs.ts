@@ -592,6 +592,14 @@ export async function retryImageUploadJob(
                    )`,
             ).bind(task.id, task.id, nextRunId),
             env.DB.prepare(
+                `DELETE FROM image_processing_attempts
+                 WHERE task_id = ?
+                   AND EXISTS (
+                       SELECT 1 FROM image_processing_tasks
+                       WHERE id = ? AND run_id = ?
+                   )`,
+            ).bind(task.id, task.id, nextRunId),
+            env.DB.prepare(
                 `INSERT INTO image_queue_outbox (id, task_id, container_slot, state, next_attempt_at, created_at)
                  SELECT ?, ?, ?, 'pending', ?, ?
                  WHERE EXISTS (
