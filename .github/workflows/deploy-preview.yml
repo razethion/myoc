@@ -658,6 +658,21 @@ jobs:
                 namespace_id: `6${process.env.PR_NUMBER}06`,
                 simple: { limit: 20, period: 60 },
               },
+              {
+                name: 'IMAGE_PROCESSING_INTERNAL_RATE_LIMITER',
+                namespace_id: `6${process.env.PR_NUMBER}07`,
+                simple: { limit: 120, period: 60 },
+              },
+              {
+                name: 'IMAGE_PROCESSING_ADMISSION_RATE_LIMITER',
+                namespace_id: `6${process.env.PR_NUMBER}08`,
+                simple: { limit: 4, period: 60 },
+              },
+              {
+                name: 'IMAGE_PROCESSING_ADMISSION_CALLER_RATE_LIMITER',
+                namespace_id: `6${process.env.PR_NUMBER}09`,
+                simple: { limit: 30, period: 60 },
+              },
             ],
             r2_buckets: [
               {
@@ -676,7 +691,10 @@ jobs:
             compatibility_date: '2026-09-01',
             compatibility_flags: ['nodejs_als'],
             workers_dev: true,
-            vars: { MEDIA_PUBLIC_BASE_URL: process.env.MEDIA_BASE_URL },
+            vars: {
+              IMAGE_UPLOAD_ASYNC_ENABLED: 'true',
+              MEDIA_PUBLIC_BASE_URL: process.env.MEDIA_BASE_URL,
+            },
             d1_databases: backendConfig.d1_databases,
             kv_namespaces: [
               {
@@ -684,6 +702,10 @@ jobs:
                 id: process.env.CACHE_ID,
               },
             ],
+            r2_buckets: backendConfig.r2_buckets,
+            ratelimits: backendConfig.ratelimits.filter((limit) =>
+              limit.name.startsWith('IMAGE_UPLOAD_'),
+            ),
             observability: {
               logs: {
                 enabled: true,
